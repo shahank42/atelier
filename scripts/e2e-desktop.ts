@@ -12,7 +12,7 @@ const fail = (message: string): never => {
   throw new Error(`desktop e2e: ${message}`)
 }
 
-const build = Bun.spawnSync(["cargo", "build", "-p", "atelier-desktop"], { cwd: join(root, "client"), stdio: ["ignore", "inherit", "inherit"] })
+const build = Bun.spawnSync(["cargo", "build", "--workspace"], { cwd: join(root, "client"), stdio: ["ignore", "inherit", "inherit"] })
 if (build.exitCode !== 0) fail("cargo build failed")
 
 const server = Bun.spawn(["bun", join(root, "packages/server/src/main.ts")], {

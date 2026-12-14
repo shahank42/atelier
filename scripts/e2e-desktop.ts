@@ -47,8 +47,10 @@ try {
     "--snap", settingsShot
   ], { env: { ...process.env, ATELIER_API: api, ATELIER_PREFS: prefs }, stdio: ["ignore", "inherit", "inherit"] })
   if (settings.exitCode !== 0) fail(`settings run exited with ${settings.exitCode}`)
-  const saved = JSON.parse(readFileSync(prefs, "utf8")) as { appearance?: string }
-  if (saved.appearance !== "dark") fail(`Ctrl+, then Dark should save appearance "dark", got ${JSON.stringify(saved)}`)
+  const saved = JSON.parse(readFileSync(prefs, "utf8")) as { appearance?: string; zoom?: number }
+  if (saved.appearance !== "dark" || saved.zoom !== 1.25) {
+    fail(`Ctrl+, then Dark then Ctrl+= twice should save dark at 1.25, got ${JSON.stringify(saved)}`)
+  }
 
   const dump = JSON.parse(readFileSync(tree, "utf8")) as { warnings: Array<unknown> }
   const rendered = new Set<string>()

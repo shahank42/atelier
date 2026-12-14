@@ -3,13 +3,14 @@
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
-use client_core::{Api, Appearance, Cmd, Intent, Model, Msg};
+use client_core::{Api, Appearance, Cmd, Intent, Model, Msg, ZOOM_LEVELS};
 use rune::prefs::Prefs;
 use rune::{AppSpec, Cx, El, Key, KeyEvent, TextEdit, Tx, Waker, col, row};
 use ui::{Draft, Host, Theme, space};
 
 const NARROW_BELOW: f32 = 760.0;
 const APPEARANCE: &str = "appearance";
+const ZOOM: &str = "zoom";
 
 struct State {
     model: Model,
@@ -31,6 +32,10 @@ impl Default for State {
             std::env::var("ATELIER_PREFS").map_or_else(|_| Prefs::open("atelier"), Prefs::at);
         let model = Model {
             appearance: prefs.get(APPEARANCE).unwrap_or_default(),
+            zoom: prefs
+                .get::<f32>(ZOOM)
+                .unwrap_or(1.0)
+                .clamp(ZOOM_LEVELS[0], ZOOM_LEVELS[ZOOM_LEVELS.len() - 1]),
             ..Model::default()
         };
         Self {
@@ -57,10 +62,14 @@ impl State {
 
     fn run(&mut self, cmds: Vec<Cmd>) {
         for cmd in cmds {
-            if let Cmd::SaveAppearance(appearance) = cmd {
-                if let Err(err) = self.prefs.set(APPEARANCE, &appearance) {
-                    self.model.notice =
-                        Some(format!("couldn't save your appearance choice: {err}"));
+            let saved = match cmd {
+                Cmd::SaveAppearance(appearance) => Some(self.prefs.set(APPEARANCE, &appearance)),
+                Cmd::SaveZoom(zoom) => Some(self.prefs.set(ZOOM, &zoom)),
+                _ => None,
+            };
+            if let Some(result) = saved {
+                if let Err(err) = result {
+                    self.model.notice = Some(format!("couldn't save your settings: {err}"));
                 }
                 continue;
             }
@@ -70,7 +79,7 @@ impl State {
                     Cmd::LoadThread(room) => Msg::ThreadLoaded(room.clone(), api.messages(&room)),
                     Cmd::CreateRoom(name) => Msg::RoomCreated(api.create_room(&name)),
                     Cmd::Send(room, body) => Msg::Sent(api.send(&room, &body)),
-                    Cmd::SaveAppearance(_) => return,
+                    Cmd::SaveAppearance(_) | Cmd::SaveZoom(_) => return,
                 };
                 Self::deliver(&outbox, waker.as_ref(), msg);
             });
@@ -118,6 +127,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         Appearance::Light => false,
         Appearance::System => cx.system_dark(),
     };
+    cx.zoom(state.model.zoom);
     let t = Theme::new(dark);
     let desk = feature_front_desk::front_desk::<State>(&t, &state.model, &state.composer);
     let shell = if cx.window_size().0 < NARROW_BELOW {
@@ -144,6 +154,9 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
 fn on_key(state: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
     let intent = match ev.key {
         _ if ev.is_command(',') => Intent::ToggleSettings,
+        _ if ev.is_command('=') || ev.is_command('+') => Intent::Zoom(1),
+        _ if ev.is_command('-') => Intent::Zoom(-1),
+        _ if ev.is_command('0') => Intent::Zoom(0),
         Key::Escape if state.model.settings_open => Intent::CloseSettings,
         _ => return false,
     };

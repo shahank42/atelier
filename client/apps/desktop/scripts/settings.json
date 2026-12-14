@@ -1,5 +1,7 @@
 {"events": [
   {"t": 0.10, "type": "tap", "key": "room-0", "wait_s": 15},
   {"t": 0.30, "type": "key", "name": ",", "cmd": true},
-  {"t": 0.50, "type": "tap", "key": "appearance/segment1", "wait_s": 5}
+  {"t": 0.50, "type": "tap", "key": "appearance/segment1", "wait_s": 5},
+  {"t": 0.70, "type": "key", "name": "=", "cmd": true},
+  {"t": 0.90, "type": "key", "name": "=", "cmd": true}
 ]}

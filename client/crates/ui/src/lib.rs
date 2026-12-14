@@ -364,7 +364,7 @@ pub fn dialog<H: Host>(t: &Theme, spec: DialogSpec<'_>, body: El, layer: &mut Ve
     let close = spec.close;
     Dialog::new(spec.key, spec.title)
         .description(spec.description)
-        .width(440.0)
+        .width(520.0)
         .fit()
         .open(spec.open)
         .on_close(move |host: &mut H| {

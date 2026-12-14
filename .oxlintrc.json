@@ -17,7 +17,6 @@
   },
   "ignorePatterns": [
     "client/**",
-    "node_modules/**",
-    "taste/**"
+    "node_modules/**"
   ]
 }

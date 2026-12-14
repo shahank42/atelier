@@ -1,8 +1,11 @@
 #![forbid(unsafe_code)]
 
-use client_core::{Appearance, Intent, Model};
+use client_core::{Appearance, Intent, Model, ZOOM_LEVELS};
 use rune::{El, col, row};
-use ui::{DialogSpec, Host, Theme, Tone, body, dialog, label, segmented, space};
+use ui::{
+    Action, ButtonKind, DialogSpec, Host, Theme, Tone, body, button, dialog, label, segmented,
+    space,
+};
 
 const APPEARANCE: &[(Appearance, &str)] = &[
     (Appearance::Light, "Light"),
@@ -33,6 +36,55 @@ pub fn mount<H: Host>(t: &Theme, model: &Model, layer: &mut Vec<El>) {
             model.appearance,
             Intent::SetAppearance,
         ));
+    let size = row()
+        .w_full()
+        .gap(space::LG)
+        .justify_between()
+        .center_y()
+        .child(
+            col()
+                .gap(2.0)
+                .child(body(t, "Text and interface size", Tone::Strong))
+                .child(label(
+                    t,
+                    "Ctrl and + or − change it, Ctrl 0 resets",
+                    Tone::Faint,
+                )),
+        )
+        .child(
+            row()
+                .gap(space::XS)
+                .center_y()
+                .child(button::<H>(
+                    t,
+                    "zoom-out",
+                    "−",
+                    ButtonKind::Quiet,
+                    model.zoom > ZOOM_LEVELS[0],
+                    Action::Dispatch(Intent::Zoom(-1)),
+                ))
+                .child(row().key("zoom-level").w(48.0).center().child(label(
+                    t,
+                    format!("{:.0}%", model.zoom * 100.0),
+                    Tone::Strong,
+                )))
+                .child(button::<H>(
+                    t,
+                    "zoom-in",
+                    "+",
+                    ButtonKind::Quiet,
+                    model.zoom < ZOOM_LEVELS[ZOOM_LEVELS.len() - 1],
+                    Action::Dispatch(Intent::Zoom(1)),
+                ))
+                .child(button::<H>(
+                    t,
+                    "zoom-reset",
+                    "Reset",
+                    ButtonKind::Quiet,
+                    (model.zoom - 1.0).abs() > f32::EPSILON,
+                    Action::Dispatch(Intent::Zoom(0)),
+                )),
+        );
     let spec = DialogSpec {
         key: "settings",
         title: "Settings",
@@ -40,5 +92,10 @@ pub fn mount<H: Host>(t: &Theme, model: &Model, layer: &mut Vec<El>) {
         open: model.settings_open,
         close: Intent::CloseSettings,
     };
-    dialog::<H>(t, spec, appearance, layer);
+    dialog::<H>(
+        t,
+        spec,
+        col().w_full().gap(space::LG).child(appearance).child(size),
+        layer,
+    );
 }

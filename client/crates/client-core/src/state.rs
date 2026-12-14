@@ -33,6 +33,23 @@ pub enum Appearance {
     System,
 }
 
+pub const ZOOM_LEVELS: [f32; 11] = [0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0];
+
+pub fn step_zoom(zoom: f32, dir: i32) -> f32 {
+    match dir.signum() {
+        0 => 1.0,
+        1 => ZOOM_LEVELS
+            .into_iter()
+            .find(|level| *level > zoom + 0.01)
+            .unwrap_or(ZOOM_LEVELS[ZOOM_LEVELS.len() - 1]),
+        _ => ZOOM_LEVELS
+            .into_iter()
+            .rev()
+            .find(|level| *level < zoom - 0.01)
+            .unwrap_or(ZOOM_LEVELS[0]),
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Intent {
     SelectRoom(RoomId),
@@ -42,6 +59,7 @@ pub enum Intent {
     ToggleSettings,
     CloseSettings,
     SetAppearance(Appearance),
+    Zoom(i32),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -54,12 +72,13 @@ pub enum Msg {
     Sent(Result<Message, ApiError>),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Cmd {
     LoadThread(RoomId),
     CreateRoom(String),
     Send(RoomId, String),
     SaveAppearance(Appearance),
+    SaveZoom(f32),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -72,6 +91,7 @@ pub struct Model {
     pub notice: Option<String>,
     pub appearance: Appearance,
     pub settings_open: bool,
+    pub zoom: f32,
 }
 
 impl Default for Model {
@@ -85,6 +105,7 @@ impl Default for Model {
             notice: None,
             appearance: Appearance::System,
             settings_open: false,
+            zoom: 1.0,
         }
     }
 }
@@ -134,6 +155,14 @@ impl Model {
             Intent::CloseSettings => {
                 self.settings_open = false;
                 Vec::new()
+            }
+            Intent::Zoom(dir) => {
+                let zoom = step_zoom(self.zoom, dir);
+                if (zoom - self.zoom).abs() < f32::EPSILON {
+                    return Vec::new();
+                }
+                self.zoom = zoom;
+                vec![Cmd::SaveZoom(zoom)]
             }
             Intent::SetAppearance(appearance) => {
                 if self.appearance == appearance {
@@ -293,6 +322,15 @@ mod tests {
                 .intent(Intent::SetAppearance(Appearance::Dark))
                 .is_empty(),
             "same choice saves nothing"
+        );
+        assert_eq!(model.intent(Intent::Zoom(1)), vec![Cmd::SaveZoom(1.1)]);
+        assert_eq!(model.intent(Intent::Zoom(0)), vec![Cmd::SaveZoom(1.0)]);
+        assert_eq!(step_zoom(2.0, 1), 2.0);
+        assert_eq!(step_zoom(0.5, -1), 0.5);
+        assert_eq!(
+            step_zoom(1.2, -1),
+            1.1,
+            "a pinch between levels steps to the nearest level"
         );
         model.intent(Intent::CloseSettings);
         assert!(!model.settings_open);

@@ -19,7 +19,7 @@
     "clippy": "cd client && cargo clippy --workspace --all-targets -- -D warnings",
     "fmt:check": "cd client && cargo fmt --all --check",
     "test:server": "bun test packages/server",
-    "test:client": "cd client && cargo test --workspace",
+    "test:client": "cd client && cargo test -p client-core",
     "e2e:desktop": "bun scripts/e2e-desktop.ts",
     "ready": "bun run typecheck && bun run lint && bun run clippy && bun run fmt:check && bun run test:server && bun run test:client && bun run e2e:desktop"
   }

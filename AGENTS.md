@@ -16,3 +16,10 @@ Gate: `bun run ready` must pass before any commit.
 | No developer jargon in the UI (agent, MCP, tool call, prompt, token) | review |
 | The desktop app talks to the live API; Ctrl+, opens Settings; theme and Ctrl +/− size persist | `bun run e2e:desktop` (headless Rune runs, tree + screenshots in `.artifacts/`) |
 | Lint | `bun run lint` (oxlint), `bun run clippy`, `bun run fmt:check` |
+
+## Workspaces
+
+This applies only when the `rift.create` tool is available (OpenCode). Other apps, such as T3 Code, keep using their own worktrees.
+
+Work that changes files does not happen in the main checkout (`~/Projects/atelier`). First create a Rift workspace (`rift.create`) and move the session into it. Read-only questions can stay in main.
+A Rift workspace is a separate clone with a detached `HEAD`: make a branch there, and push it or fetch it into main before `rift.remove`.

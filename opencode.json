@@ -1,0 +1,9 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": [
+    {
+      "package": "github:anomalyco/rift#v0.0.13::path:plugins/opencode",
+      "options": { "copyAll": true }
+    }
+  ]
+}

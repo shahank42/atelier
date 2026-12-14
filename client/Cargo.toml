@@ -1,0 +1,43 @@
+[workspace]
+resolver = "3"
+members = [
+    "apps/desktop",
+    "crates/client-core",
+    "crates/ui",
+    "features/front_desk",
+    "features/right_panel",
+    "features/rooms",
+]
+
+[workspace.package]
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "dcb89e80517ae531839e994be74476a917287b30" }
+client-core = { path = "crates/client-core" }
+ui = { path = "crates/ui" }
+feature-rooms = { path = "features/rooms" }
+feature-front-desk = { path = "features/front_desk" }
+feature-right-panel = { path = "features/right_panel" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "3", features = ["json"] }
+
+[patch.crates-io]
+wgpu = { git = "https://github.com/anomalyco/rune", rev = "dcb89e80517ae531839e994be74476a917287b30" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "dcb89e80517ae531839e994be74476a917287b30" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "dcb89e80517ae531839e994be74476a917287b30" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "dcb89e80517ae531839e994be74476a917287b30" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "dcb89e80517ae531839e994be74476a917287b30" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "dcb89e80517ae531839e994be74476a917287b30" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+unwrap_used = "deny"
+expect_used = "warn"

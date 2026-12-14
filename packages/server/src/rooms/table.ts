@@ -1,0 +1,18 @@
+import { RoomId } from "@atelier/protocol"
+import { Effect, Schema } from "effect"
+import { SqlClient } from "effect/sql"
+
+export const roomsMigration = Effect.gen(function*() {
+  const sql = yield* SqlClient.SqlClient
+  yield* sql`
+    CREATE TABLE rooms (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      lifecycle TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    )
+  `
+})
+
+export const RoomRow = Schema.Struct({ id: RoomId, name: Schema.String, lifecycle: Schema.String, createdAt: Schema.Int })
+export type RoomRow = typeof RoomRow.Type

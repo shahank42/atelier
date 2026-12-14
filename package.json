@@ -1,0 +1,26 @@
+{
+  "name": "atelier",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
+  "devDependencies": {
+    "@effect/tsgo": "0.78.0",
+    "@types/bun": "1.4.5",
+    "oxlint": "1.98.0",
+    "typescript": "7.0.2"
+  },
+  "scripts": {
+    "dev:server": "bun packages/server/src/main.ts",
+    "dev:desktop": "cd client && cargo run -p atelier-desktop",
+    "typecheck": "effect-tsgo tsc -p tsconfig.json",
+    "lint": "oxlint --deny-warnings",
+    "clippy": "cd client && cargo clippy --workspace --all-targets -- -D warnings",
+    "fmt:check": "cd client && cargo fmt --all --check",
+    "test:server": "bun test packages/server",
+    "test:client": "cd client && cargo test --workspace",
+    "e2e:desktop": "bun scripts/e2e-desktop.ts",
+    "ready": "bun run typecheck && bun run lint && bun run clippy && bun run fmt:check && bun run test:server && bun run test:client && bun run e2e:desktop"
+  }
+}

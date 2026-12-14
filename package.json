@@ -6,6 +6,7 @@
     "packages/*"
   ],
   "devDependencies": {
+    "@anomaly/tear": "^0.3.1",
     "@effect/tsgo": "0.78.0",
     "@types/bun": "1.4.5",
     "oxlint": "1.98.0",
@@ -21,6 +22,7 @@
     "test:server": "bun test packages/server",
     "test:client": "cd client && cargo test -p client-core",
     "e2e:desktop": "bun scripts/e2e-desktop.ts",
-    "ready": "bun run typecheck && bun run lint && bun run clippy && bun run fmt:check && bun run test:server && bun run test:client && bun run e2e:desktop"
+    "ready": "bun run typecheck && bun run lint && bun run clippy && bun run fmt:check && bun run test:server && bun run test:tear && bun run test:client && bun run e2e:desktop",
+    "test:tear": "cd packages/server && tear test --runs 200"
   }
 }

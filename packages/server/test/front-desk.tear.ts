@@ -1,0 +1,144 @@
+// Model test: drives the real Rooms + FrontDesk services on a real SQLite file.
+// Run: bun run test:tear   (replay a failure with the printed `--replay tpbt1_…` command)
+import type { Room, RoomId } from "@atelier/protocol"
+import { assert, choice, expect, host, test, type Choice } from "@anomaly/tear/mbt"
+import { ConfigProvider, Deferred, Effect, Layer, ManagedRuntime } from "effect"
+import { mkdtempSync } from "node:fs"
+import { join } from "node:path"
+import { databaseLayer } from "../src/core/database.ts"
+import { EventBus } from "../src/events/bus.ts"
+import { FrontDesk } from "../src/front-desk/front-desk.ts"
+import { ReplyWriter } from "../src/front-desk/reply-writer.ts"
+import { messagesMigration } from "../src/front-desk/table.ts"
+import { Rooms } from "../src/rooms/rooms.ts"
+import { roomsMigration } from "../src/rooms/table.ts"
+
+const roomNames = ["Travel", "Home"] as const
+type RoomName = (typeof roomNames)[number]
+
+type Act =
+  | { op: "send"; room: RoomName; body: string }
+  | { op: "answer"; room: RoomName }
+  | { op: "restart" }
+type Reply = "sent" | "busy" | "answered" | "nothing-pending" | "restarted"
+interface Snap { rooms: Record<string, { status: Room["status"]; thread: string[] }> }
+
+// The reply writer waits until the test answers, so "working" lasts as long as the test wants.
+class App {
+  pending = new Map<string, Deferred.Deferred<void>>()
+  runtime!: ManagedRuntime.ManagedRuntime<Rooms | FrontDesk, never>
+  ids = new Map<string, RoomId>()
+
+  constructor(readonly db: string) {}
+
+  async boot() {
+    const pending = this.pending
+    const writer = Layer.succeed(ReplyWriter, {
+      reply: (room) =>
+        Effect.gen(function*() {
+          const gate = yield* Deferred.make<void>()
+          pending.set(room.name, gate)
+          yield* Deferred.await(gate)
+          return `reply from ${room.name}`
+        })
+    })
+    const layer = FrontDesk.layer.pipe(
+      Layer.provideMerge(Rooms.layer),
+      Layer.provide([EventBus.layer, writer]),
+      Layer.provide(databaseLayer({ "0001_rooms": roomsMigration, "0002_messages": messagesMigration })),
+      Layer.provide(ConfigProvider.layer(ConfigProvider.fromEnvRecord({ ATELIER_DB: this.db }))),
+      Layer.orDie
+    )
+    this.runtime = ManagedRuntime.make(layer)
+    const rooms = await this.run(Rooms.use((r) => r.list))
+    for (const room of rooms) this.ids.set(room.name, room.id)
+  }
+
+  run<A, E>(effect: Effect.Effect<A, E, Rooms | FrontDesk>) {
+    return this.runtime.runPromise(effect)
+  }
+
+  id(name: RoomName) {
+    return this.ids.get(name)!
+  }
+}
+
+async function actOn(app: App, a: Act): Promise<Reply> {
+  switch (a.op) {
+      case "send":
+        return app.run(FrontDesk.use((f) => f.send(app.id(a.room), a.body)).pipe(
+          Effect.as("sent" as const),
+          Effect.catchTag("RoomBusy", () => Effect.succeed("busy" as const))
+        ))
+      case "answer": {
+        const gate = app.pending.get(a.room)
+        if (!gate) return "nothing-pending"
+        app.pending.delete(a.room)
+        await Effect.runPromise(Deferred.succeed(gate, undefined))
+        return "answered"
+      }
+      case "restart":
+        app.pending.clear()
+        await app.runtime.dispose()
+        await app.boot()
+        return "restarted"
+    }
+}
+
+const atelier = host<App, Act, Reply, Snap>({
+  async open(ctx) {
+    const app = new App(join(mkdtempSync(join(ctx.dataDir, "trial-")), "atelier.db"))
+    await app.boot()
+    return app
+  },
+  act: actOn,
+  // Requests in a round overlap; a restart waits for them, like a graceful shutdown.
+  async round(app, actions) {
+    const replies = await Promise.all(actions.map((a) => (a.op === "restart" ? undefined : actOn(app, a))))
+    for (const [i, a] of actions.entries()) if (a.op === "restart") replies[i] = await actOn(app, a)
+    return replies as Reply[]
+  },
+  async settle(app) {
+    // Let a released reply fiber commit before tear observes.
+    for (let i = 0; i < 20; i++) await Bun.sleep(0)
+    await app.run(Effect.yieldNow)
+  },
+  async observe(app) {
+    const rooms: Snap["rooms"] = {}
+    for (const name of roomNames) {
+      const room = await app.run(Rooms.use((r) => r.find(app.id(name))))
+      const thread = await app.run(FrontDesk.use((f) => f.messages(app.id(name))))
+      rooms[name] = { status: room.status, thread: thread.map((m) => `${m.author}: ${m.body}`) }
+    }
+    return { rooms }
+  },
+  close: (app) => app.runtime.dispose()
+})
+
+export default test<Act, { sent: number }, { atelier: typeof atelier }>({
+  id: "front-desk-lifecycle",
+  maxSteps: 12,
+  concurrency: 2,
+  hosts: { atelier },
+  state: () => ({ sent: 0 }),
+  choices(w): Choice<Act>[] {
+    return [
+      ...roomNames.map((room) => choice<Act>({ op: "send", room, body: `m${w.state.sent}` }, 2)),
+      ...roomNames.map((room) => choice<Act>({ op: "answer", room }, 2)),
+      choice<Act>({ op: "restart" })
+    ]
+  },
+  act(w, a) {
+    if (a.op === "send") w.state.sent += 1
+    w.hosts.atelier.send(a)
+  },
+  check(w) {
+    for (const [name, room] of Object.entries(w.snapshots.atelier.rooms)) {
+      room.thread.forEach((line, i) => {
+        assert(line.startsWith(i % 2 === 0 ? "you:" : "front_desk:"), "thread-alternates", `${name}: ${room.thread.join(" / ")}`)
+      })
+      const waiting = room.thread.at(-1)?.startsWith("you:") ?? false
+      expect(room.status, "working-iff-unanswered").toEqual(waiting ? "working" : "ready")
+    }
+  }
+})

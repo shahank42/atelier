@@ -1,71 +1,62 @@
 #![forbid(unsafe_code)]
 
 use client_core::{Intent, Model, RoomStatus};
-use rune::{El, TextEdit, col, el, row, text};
-use ui::{Draft, Host, caption, color, field, font, heading, pill, space};
+use rune::{El, TextEdit, col, row};
+use ui::{
+    Action, ButtonKind, Draft, Host, Theme, button, count_row, field, nav_row, panel, section,
+    space, title, working_dot,
+};
 
-pub fn rail<H: Host>(model: &Model, new_room: &TextEdit) -> El {
+pub fn rail<H: Host>(t: &Theme, model: &Model, new_room: &TextEdit) -> El {
     let mut rooms = col().key("rooms").gap(2.0);
     for (index, room) in model.rooms.iter().enumerate() {
-        let id = room.id.clone();
         let selected = model.selected.as_ref() == Some(&room.id);
-        let mut item = row()
-            .key(format!("room-{index}"))
-            .h(36.0)
-            .px(space::MD)
-            .gap(space::SM)
-            .center_y()
-            .radius(space::RADIUS)
-            .label(room.name.clone())
-            .child(
-                text(room.name.clone())
-                    .font(font::BODY)
-                    .color(color::ink())
-                    .grow(1.0)
-                    .truncate(),
-            )
-            .on_press(move |host: &mut H| {
-                host.dispatch(Intent::SelectRoom(id.clone()));
-            });
-        if selected {
-            item = item.fill(color::card()).border(1.0, color::line());
-        }
-        if room.status == RoomStatus::Working {
-            item = item.child(pill("Working", color::accent()));
-        }
-        rooms = rooms.child(item);
+        let trailing = (room.status == RoomStatus::Working).then(|| working_dot(t));
+        let action = Action::Dispatch(Intent::SelectRoom(room.id.clone()));
+        rooms = rooms.child(nav_row::<H>(
+            t,
+            format!("room-{index}"),
+            &room.name,
+            selected,
+            trailing,
+            action,
+        ));
     }
 
-    let create = field(new_room, font::BODY, "New room")
-        .key("new-room")
-        .on_edit(|host: &mut H| host.draft(Draft::NewRoom))
-        .on_submit(|host: &mut H, _| host.submit(Draft::NewRoom, Intent::CreateRoom));
-
-    col()
-        .key("rail")
-        .w(232.0)
-        .h_full()
-        .padding(space::LG)
-        .gap(space::LG)
-        .fill(color::rail())
-        .child(heading("Atelier"))
-        .child(
-            col()
-                .key("needs-you")
-                .gap(space::SM)
-                .padding(space::MD)
-                .radius(space::RADIUS)
-                .fill(color::card())
-                .child(
-                    row()
-                        .w_full()
-                        .justify_between()
-                        .center_y()
-                        .child(text("Needs You").font(font::LABEL).color(color::ink()))
-                        .child(pill("0", color::muted())),
-                ),
-        )
-        .child(caption("Rooms"))
-        .child(rooms.grow(1.0).shrink().min_h(0.0))
-        .child(el().w_full().child(create.w_full()))
+    panel(
+        t,
+        col()
+            .key("rail")
+            .w(212.0)
+            .h_full()
+            .px(10.0)
+            .py(14.0)
+            .gap(space::SM)
+            .child(row().px(10.0).pb(space::XS).child(title(t, "Atelier")))
+            .child(count_row(t, "needs-you", "Needs You", 0))
+            .child(row().px(10.0).pt(space::SM).child(section(t, "Rooms")))
+            .child(rooms.grow(1.0).shrink().min_h(0.0))
+            .child(
+                field::<H>(
+                    t,
+                    "new-room",
+                    new_room,
+                    "New room",
+                    Draft::NewRoom,
+                    Intent::CreateRoom,
+                )
+                .w_full(),
+            )
+            .child(
+                button::<H>(
+                    t,
+                    "open-settings",
+                    "Settings",
+                    ButtonKind::Quiet,
+                    true,
+                    Action::Dispatch(Intent::ToggleSettings),
+                )
+                .w_full(),
+            ),
+    )
 }

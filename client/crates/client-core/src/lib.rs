@@ -6,4 +6,4 @@ mod state;
 
 pub use api::{Api, ApiError};
 pub use protocol::{Author, Message, MessageId, Room, RoomId, RoomStatus, ServerEvent};
-pub use state::{Cmd, ConnectionState, Intent, Model, Msg, PanelTab, Thread};
+pub use state::{Appearance, Cmd, ConnectionState, Intent, Model, Msg, PanelTab, Thread};

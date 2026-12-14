@@ -7,6 +7,7 @@ members = [
     "features/front_desk",
     "features/right_panel",
     "features/rooms",
+    "features/settings",
 ]
 
 [workspace.package]
@@ -15,11 +16,13 @@ license = "MIT"
 
 [workspace.dependencies]
 rune = { git = "https://github.com/anomalyco/rune", rev = "dcb89e80517ae531839e994be74476a917287b30" }
+rune-kit = { package = "rune-kit-core", git = "https://github.com/anomalyco/rune", rev = "dcb89e80517ae531839e994be74476a917287b30", default-features = false }
 client-core = { path = "crates/client-core" }
 ui = { path = "crates/ui" }
 feature-rooms = { path = "features/rooms" }
 feature-front-desk = { path = "features/front_desk" }
 feature-right-panel = { path = "features/right_panel" }
+feature-settings = { path = "features/settings" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ureq = { version = "3", features = ["json"] }

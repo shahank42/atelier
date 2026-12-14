@@ -1,64 +1,81 @@
 #![forbid(unsafe_code)]
+#![allow(clippy::disallowed_methods)]
 
 use client_core::Intent;
-use rune::tok::type_;
-use rune::{Color, El, TextEdit, TextStyle, el, text};
-
-pub mod color {
-    use rune::Color;
-
-    pub fn canvas() -> Color {
-        Color::srgb(0xF7F1E8)
-    }
-    pub fn rail() -> Color {
-        Color::srgb(0xEFE4D3)
-    }
-    pub fn card() -> Color {
-        Color::srgb(0xFFFCF7)
-    }
-    pub fn line() -> Color {
-        Color::srgb(0xE2D5C2)
-    }
-    pub fn ink() -> Color {
-        Color::srgb(0x3B2F26)
-    }
-    pub fn muted() -> Color {
-        Color::srgb(0x8A7867)
-    }
-    pub fn accent() -> Color {
-        Color::srgb(0xC0633A)
-    }
-    pub fn accent_soft() -> Color {
-        Color::srgb(0xF3DCCB)
-    }
-    pub fn on_accent() -> Color {
-        Color::srgb(0xFFF8F1)
-    }
-    pub fn calm() -> Color {
-        Color::srgb(0x5E8C61)
-    }
-    pub fn alert() -> Color {
-        Color::srgb(0xB4553A)
-    }
-}
+use rune::{Color, El, Shadow, TextEdit, TextStyle, col, el, row, text};
+use rune_kit::{
+    Badge, BadgeVariant, Button, ButtonVariant, Dialog, Kit, SegmentedControl, TextInput,
+};
 
 pub mod space {
     pub const XS: f32 = 4.0;
     pub const SM: f32 = 8.0;
     pub const MD: f32 = 12.0;
     pub const LG: f32 = 16.0;
-    pub const XL: f32 = 24.0;
-    pub const RADIUS: f32 = 10.0;
+    pub const XL: f32 = 20.0;
 }
 
-pub mod font {
+mod font {
     use rune::TextStyle;
-    use rune::tok::type_;
 
-    pub const HEADING: TextStyle = TextStyle::new(17.0, 600.0);
-    pub const BODY: TextStyle = TextStyle::new(14.0, 400.0);
-    pub const LABEL: TextStyle = type_::LABEL;
-    pub const SMALL: TextStyle = TextStyle::new(11.0, 500.0);
+    pub const TITLE: TextStyle = TextStyle::new(15.0, 600.0);
+    pub const MESSAGE: TextStyle = TextStyle::new(14.0, 400.0);
+    pub const BODY: TextStyle = TextStyle::new(13.0, 400.0);
+    pub const LABEL: TextStyle = TextStyle::new(12.0, 500.0);
+    pub const SECTION: TextStyle = TextStyle::new(11.0, 500.0);
+}
+
+const ROW_RADIUS: f32 = 6.0;
+const PANEL_RADIUS: f32 = 12.0;
+const CARD_RADIUS: f32 = 10.0;
+
+pub struct Theme {
+    kit: Kit,
+}
+
+impl Theme {
+    pub fn new(dark: bool) -> Self {
+        let mut kit = Kit::neutral(dark);
+        let (deep, base, layer, selected) = if dark {
+            (
+                Color::srgb(0x080808),
+                Color::srgb(0x161616),
+                Color::srgb(0x202020),
+                kit.c.layer_02,
+            )
+        } else {
+            (
+                Color::srgb(0xE4E2DD),
+                Color::srgb(0xF6F5F2),
+                Color::srgb(0xFFFFFF),
+                Color::srgb(0xEAE8E3),
+            )
+        };
+        kit.c.page = deep;
+        kit.c.bg_deep = deep;
+        kit.c.bg_base = base;
+        kit.c.layer_01 = layer;
+        kit.c.layer_02 = selected;
+        Self { kit }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tone {
+    Strong,
+    Muted,
+    Faint,
+    Danger,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    Ready,
+    Working,
+    Connected,
+    Connecting,
+    Offline,
+    Idle,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,62 +84,292 @@ pub enum Draft {
     Composer,
 }
 
+#[derive(Clone, Debug)]
+pub enum Action {
+    Dispatch(Intent),
+    Submit(Draft, fn(String) -> Intent),
+}
+
 pub trait Host: 'static {
     fn dispatch(&mut self, intent: Intent) -> bool;
     fn draft(&mut self, draft: Draft) -> &mut TextEdit;
 
-    fn submit(&mut self, draft: Draft, to_intent: fn(String) -> Intent) {
-        let text = self.draft(draft).text.clone();
-        if self.dispatch(to_intent(text)) {
-            *self.draft(draft) = TextEdit::new("");
+    fn perform(&mut self, action: &Action) {
+        match action {
+            Action::Dispatch(intent) => {
+                self.dispatch(intent.clone());
+            }
+            Action::Submit(draft, to_intent) => {
+                let text = self.draft(*draft).text.clone();
+                if self.dispatch(to_intent(text)) {
+                    *self.draft(*draft) = TextEdit::new("");
+                }
+            }
         }
     }
 }
 
-pub fn heading(label: impl Into<String>) -> El {
-    text(label.into()).font(font::HEADING).color(color::ink())
+fn tone(t: &Theme, tone: Tone) -> Color {
+    match tone {
+        Tone::Strong => t.kit.c.text_base,
+        Tone::Muted => t.kit.c.text_muted,
+        Tone::Faint => t.kit.c.text_faint,
+        Tone::Danger => t.kit.c.danger.fg,
+    }
 }
 
-pub fn caption(label: impl Into<String>) -> El {
-    text(label.into()).font(font::SMALL).color(color::muted())
+fn hairline(color: Color) -> Shadow {
+    Shadow {
+        x: 0.0,
+        y: 0.0,
+        blur: 0.0,
+        spread: 0.5,
+        color,
+        inset: false,
+    }
 }
 
-pub fn body(label: impl Into<String>, tint: Color) -> El {
-    text(label.into()).font(font::BODY).color(tint).wrap()
+fn styled(label: impl Into<String>, style: TextStyle, color: Color) -> El {
+    text(label.into()).font(style).color(color)
 }
 
-pub fn pill(label: impl Into<String>, tint: Color) -> El {
-    el().px(space::SM)
-        .py(2.0)
-        .radius(999.0)
-        .fill(tint.alpha(0.14))
-        .child(text(label.into()).font(font::SMALL).color(tint))
+pub fn title(t: &Theme, label: impl Into<String>) -> El {
+    styled(label, font::TITLE, t.kit.c.text_base)
 }
 
-pub fn field(edit: &TextEdit, style: TextStyle, placeholder: &str) -> El {
-    rune::text_input(edit, style)
-        .label(placeholder)
-        .placeholder(placeholder, color::muted())
-        .color(color::ink())
-        .single_line()
-        .h(36.0)
+pub fn message(t: &Theme, label: impl Into<String>) -> El {
+    styled(label, font::MESSAGE, t.kit.c.text_base).wrap()
+}
+
+pub fn body(t: &Theme, label: impl Into<String>, emphasis: Tone) -> El {
+    styled(label, font::BODY, tone(t, emphasis)).wrap()
+}
+
+pub fn label(t: &Theme, label: impl Into<String>, emphasis: Tone) -> El {
+    styled(label, font::LABEL, tone(t, emphasis))
+}
+
+pub fn section(t: &Theme, label: impl Into<String>) -> El {
+    styled(
+        label.into().to_uppercase(),
+        font::SECTION,
+        t.kit.c.text_faint,
+    )
+}
+
+pub fn root(t: &Theme, shell: El, layer: Vec<El>) -> El {
+    rune_kit::root(
+        el().w_full().h_full().fill(t.kit.c.page).child(shell),
+        layer,
+    )
+}
+
+pub fn panel(t: &Theme, content: El) -> El {
+    content
+        .fill(t.kit.c.bg_base)
+        .radius(PANEL_RADIUS)
+        .box_shadow(hairline(t.kit.c.border_muted))
+}
+
+pub fn panel_header(t: &Theme, content: El) -> El {
+    content
+        .w_full()
+        .border_sides([0.0, 0.0, 1.0, 0.0], t.kit.c.border_muted)
+}
+
+pub fn card(t: &Theme, heading: &str, content: El) -> El {
+    col()
+        .w_full()
+        .gap(6.0)
         .px(space::MD)
-        .py(9.0)
-        .radius(space::RADIUS)
-        .fill(color::card())
-        .border(1.0, color::line())
+        .py(10.0)
+        .radius(CARD_RADIUS)
+        .fill(t.kit.c.layer_01)
+        .box_shadow(hairline(t.kit.c.border_muted))
+        .child(section(t, heading))
+        .child(content)
 }
 
-pub fn button(label: impl Into<String>, enabled: bool) -> El {
-    let (fill, tint) = if enabled {
-        (color::accent(), color::on_accent())
-    } else {
-        (color::line(), color::muted())
+pub fn bubble(t: &Theme, content: El) -> El {
+    content
+        .px(space::MD)
+        .py(space::SM)
+        .radius(space::MD)
+        .fill(t.kit.c.layer_02)
+}
+
+pub fn composer(t: &Theme, content: El) -> El {
+    t.kit
+        .elevation
+        .raised
+        .iter()
+        .rev()
+        .copied()
+        .fold(content.radius(14.0).fill(t.kit.c.layer_01), El::box_shadow)
+}
+
+pub fn status(t: &Theme, status: Status) -> El {
+    let (label, variant) = match status {
+        Status::Ready => ("Ready", BadgeVariant::Success),
+        Status::Working => ("Working on it", BadgeVariant::Warning),
+        Status::Connected => ("Connected", BadgeVariant::Success),
+        Status::Connecting => ("Connecting…", BadgeVariant::Subtle),
+        Status::Offline => ("Offline", BadgeVariant::Danger),
+        Status::Idle => ("No room selected", BadgeVariant::Subtle),
     };
-    el().h(36.0)
-        .px(space::LG)
-        .center()
-        .radius(space::RADIUS)
-        .fill(fill)
-        .child(text(label.into()).font(type_::LABEL).color(tint))
+    row().child(Badge::new(label).variant(variant).build(&t.kit))
+}
+
+pub fn working_dot(t: &Theme) -> El {
+    el().size(6.0, 6.0).radius(3.0).fill(t.kit.c.warning.fg)
+}
+
+pub fn count_row(t: &Theme, key: &str, name: &str, count: usize) -> El {
+    row()
+        .key(key.to_owned())
+        .w_full()
+        .h(32.0)
+        .px(10.0)
+        .center_y()
+        .justify_between()
+        .radius(ROW_RADIUS)
+        .fill(t.kit.c.layer_02)
+        .child(styled(name, font::BODY, t.kit.c.text_base))
+        .child(styled(count.to_string(), font::LABEL, t.kit.c.text_faint))
+}
+
+pub fn nav_row<H: Host>(
+    t: &Theme,
+    key: String,
+    name: &str,
+    selected: bool,
+    trailing: Option<El>,
+    action: Action,
+) -> El {
+    let ink = if selected {
+        t.kit.c.text_base
+    } else {
+        t.kit.c.text_muted
+    };
+    row()
+        .key(key)
+        .h(32.0)
+        .px(10.0)
+        .gap(space::SM)
+        .center_y()
+        .radius(ROW_RADIUS)
+        .label(name.to_owned())
+        .fill(if selected {
+            t.kit.c.layer_02
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover(t.kit.c.hover)
+        .press(t.kit.c.pressed)
+        .child(styled(name, font::BODY, ink).grow(1.0).truncate())
+        .children(trailing)
+        .on_press(move |host: &mut H| host.perform(&action))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ButtonKind {
+    Primary,
+    Quiet,
+}
+
+pub fn button<H: Host>(
+    t: &Theme,
+    key: &str,
+    name: &str,
+    kind: ButtonKind,
+    enabled: bool,
+    action: Action,
+) -> El {
+    let variant = match kind {
+        ButtonKind::Primary => ButtonVariant::Submit,
+        ButtonKind::Quiet => ButtonVariant::Ghost,
+    };
+    Button::new(name)
+        .variant(variant)
+        .disabled(!enabled)
+        .on_press(move |host: &mut H| host.perform(&action))
+        .build(&t.kit)
+        .key(key.to_owned())
+}
+
+pub fn field<H: Host>(
+    t: &Theme,
+    key: &str,
+    edit: &TextEdit,
+    placeholder: &str,
+    draft: Draft,
+    submit: fn(String) -> Intent,
+) -> El {
+    TextInput::new(edit)
+        .placeholder(placeholder)
+        .on_edit(move |host: &mut H| host.draft(draft))
+        .on_submit(move |host: &mut H, _| host.perform(&Action::Submit(draft, submit)))
+        .build(&t.kit)
+        .key(key.to_owned())
+        .label(placeholder.to_owned())
+}
+
+pub fn bare_field<H: Host>(
+    t: &Theme,
+    key: &str,
+    edit: &TextEdit,
+    placeholder: &str,
+    draft: Draft,
+    submit: fn(String) -> Intent,
+) -> El {
+    rune::text_input(edit, font::MESSAGE)
+        .key(key.to_owned())
+        .label(placeholder.to_owned())
+        .placeholder(placeholder, t.kit.c.text_faint)
+        .color(t.kit.c.text_base)
+        .single_line()
+        .on_edit(move |host: &mut H| host.draft(draft))
+        .on_submit(move |host: &mut H, _| host.perform(&Action::Submit(draft, submit)))
+}
+
+pub fn segmented<H: Host, T: Copy + PartialEq + 'static>(
+    t: &Theme,
+    key: &'static str,
+    options: &'static [(T, &'static str)],
+    current: T,
+    to_intent: fn(T) -> Intent,
+) -> El {
+    let labels: Vec<&str> = options.iter().map(|(_, name)| *name).collect();
+    let selected = options.iter().position(|(value, _)| *value == current);
+    let control = SegmentedControl::new(&labels, selected)
+        .fit()
+        .on_pick(move |host: &mut H, index, _| {
+            if let Some((value, _)) = options.get(index) {
+                host.dispatch(to_intent(*value));
+            }
+        })
+        .build(&t.kit);
+    row().key(key).child(control)
+}
+
+pub struct DialogSpec<'a> {
+    pub key: &'a str,
+    pub title: &'a str,
+    pub description: &'a str,
+    pub open: bool,
+    pub close: Intent,
+}
+
+pub fn dialog<H: Host>(t: &Theme, spec: DialogSpec<'_>, body: El, layer: &mut Vec<El>) {
+    let close = spec.close;
+    Dialog::new(spec.key, spec.title)
+        .description(spec.description)
+        .width(440.0)
+        .fit()
+        .open(spec.open)
+        .on_close(move |host: &mut H| {
+            host.dispatch(close.clone());
+        })
+        .child(body.px(space::LG).pb(space::LG))
+        .build(&t.kit, layer);
 }

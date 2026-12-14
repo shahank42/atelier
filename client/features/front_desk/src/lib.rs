@@ -2,94 +2,113 @@
 
 use client_core::{Author, Intent, Model, Thread};
 use rune::{El, ScrollSpec, TextEdit, col, el, row};
-use ui::{Draft, Host, body, button, caption, color, field, font, heading, space};
+use ui::{
+    Action, ButtonKind, Draft, Host, Theme, Tone, bare_field, body, bubble, button, composer,
+    label, message, panel, panel_header, space, title,
+};
 
-pub fn front_desk<H: Host>(model: &Model, composer: &TextEdit) -> El {
-    let title = model
-        .selected_room()
-        .map_or_else(|| "Front Desk".to_owned(), |room| room.name.clone());
-
+fn thread(t: &Theme, model: &Model) -> El {
     let mut thread = col()
         .key("thread")
         .w_full()
-        .gap(space::SM)
-        .padding(space::LG);
+        .gap(10.0)
+        .px(space::XL)
+        .py(18.0);
     match model.selected_thread() {
-        None | Some(Thread::Loading) => thread = thread.child(caption("Loading…")),
+        None | Some(Thread::Loading) => thread.child(body(t, "Loading…", Tone::Faint)),
         Some(Thread::Ready(messages)) if messages.is_empty() => {
-            thread = thread.child(caption("No messages yet"))
+            thread.child(body(t, "No messages yet", Tone::Faint))
         }
         Some(Thread::Ready(messages)) => {
-            for (index, message) in messages.iter().enumerate() {
-                let (fill, tint) = match message.author {
-                    Author::You => (color::accent_soft(), color::ink()),
-                    Author::FrontDesk => (color::card(), color::ink()),
-                };
-                let bubble = el()
-                    .key(format!("msg-{index}"))
-                    .max_w(520.0)
-                    .px(space::MD)
-                    .py(space::SM)
-                    .radius(space::RADIUS)
-                    .fill(fill)
-                    .border(1.0, color::line())
-                    .child(body(message.body.clone(), tint));
-                let line = match message.author {
-                    Author::You => row().w_full().justify_end().child(bubble),
-                    Author::FrontDesk => row().w_full().child(bubble),
+            for (index, entry) in messages.iter().enumerate() {
+                let key = format!("msg-{index}");
+                let line = match entry.author {
+                    Author::You => row().w_full().justify_end().child(bubble(
+                        t,
+                        el().key(key)
+                            .max_w(460.0)
+                            .child(message(t, entry.body.clone())),
+                    )),
+                    Author::FrontDesk => row().w_full().child(
+                        el().key(key)
+                            .max_w(520.0)
+                            .child(message(t, entry.body.clone())),
+                    ),
                 };
                 thread = thread.child(line);
             }
+            thread
         }
     }
+}
 
-    let ready = model.can_send();
-    let input = field(composer, font::BODY, "Message the Front Desk")
-        .key("composer")
-        .grow(1.0)
-        .on_edit(|host: &mut H| host.draft(Draft::Composer))
-        .on_submit(|host: &mut H, _| host.submit(Draft::Composer, Intent::Send));
-    let send = button("Send", ready)
-        .key("send")
-        .label("Send")
-        .on_press(|host: &mut H| host.submit(Draft::Composer, Intent::Send));
+pub fn front_desk<H: Host>(t: &Theme, model: &Model, draft: &TextEdit) -> El {
+    let name = model
+        .selected_room()
+        .map_or_else(|| "Front Desk".to_owned(), |room| room.name.clone());
+    let send = Action::Submit(Draft::Composer, Intent::Send);
+    let input = bare_field::<H>(
+        t,
+        "composer",
+        draft,
+        "Message the Front Desk",
+        Draft::Composer,
+        Intent::Send,
+    )
+    .w_full();
+    let card = composer(
+        t,
+        col()
+            .key("composer-card")
+            .w_full()
+            .gap(space::MD)
+            .pl(space::LG)
+            .pr(10.0)
+            .pt(14.0)
+            .pb(10.0),
+    )
+    .child(input)
+    .child(row().w_full().justify_end().child(button::<H>(
+        t,
+        "send",
+        "Send",
+        ButtonKind::Primary,
+        model.can_send(),
+        send,
+    )));
 
     let mut pane = col()
         .key("front-desk")
-        .grow(1.0)
+        .w_full()
         .h_full()
-        .fill(color::canvas())
         .child(
-            col()
-                .w_full()
-                .px(space::XL)
-                .pt(space::LG)
-                .pb(space::SM)
-                .gap(2.0)
-                .child(heading(title))
-                .child(caption("Front Desk")),
+            panel_header(
+                t,
+                row()
+                    .px(space::XL)
+                    .pt(14.0)
+                    .pb(space::MD)
+                    .gap(10.0)
+                    .center_y(),
+            )
+            .child(title(t, name))
+            .child(label(t, "Front Desk", Tone::Faint)),
         )
         .child(
-            thread
+            thread(t, model)
                 .scroll(ScrollSpec::stick_bottom())
                 .grow(1.0)
                 .shrink()
                 .min_h(0.0),
         );
     if let Some(notice) = &model.notice {
-        pane = pane.child(
-            el().key("notice")
-                .px(space::XL)
-                .child(body(notice.clone(), color::alert())),
-        );
+        pane = pane.child(el().key("notice").px(space::XL).pb(space::SM).child(body(
+            t,
+            notice.clone(),
+            Tone::Danger,
+        )));
     }
-    pane.child(
-        row()
-            .w_full()
-            .gap(space::SM)
-            .px(space::XL)
-            .py(space::LG)
-            .child(input)
-            .child(send),
-    )
+    panel(t, pane.child(el().w_full().px(14.0).pb(14.0).child(card)))
+        .grow(1.0)
+        .h_full()
 }

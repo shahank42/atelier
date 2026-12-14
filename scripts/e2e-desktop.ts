@@ -28,6 +28,7 @@ try {
     await Bun.sleep(100)
   }
 
+  const prefs = join(work, "prefs.json")
   const shot = join(work, "round-trip.png")
   const tree = join(work, "tree.json")
   const desktop = Bun.spawnSync([
@@ -35,8 +36,19 @@ try {
     "--script", join(root, "client/apps/desktop/scripts/round-trip.json"),
     "--snap", shot,
     "--tree", tree
-  ], { env: { ...process.env, ATELIER_API: api }, stdio: ["ignore", "inherit", "inherit"] })
+  ], { env: { ...process.env, ATELIER_API: api, ATELIER_PREFS: prefs }, stdio: ["ignore", "inherit", "inherit"] })
   if (desktop.exitCode !== 0) fail(`headless run exited with ${desktop.exitCode}`)
+
+  const settingsShot = join(work, "settings.png")
+  const settings = Bun.spawnSync([
+    join(root, "client/target/debug/atelier-desktop"),
+    "--scene", "light",
+    "--script", join(root, "client/apps/desktop/scripts/settings.json"),
+    "--snap", settingsShot
+  ], { env: { ...process.env, ATELIER_API: api, ATELIER_PREFS: prefs }, stdio: ["ignore", "inherit", "inherit"] })
+  if (settings.exitCode !== 0) fail(`settings run exited with ${settings.exitCode}`)
+  const saved = JSON.parse(readFileSync(prefs, "utf8")) as { appearance?: string }
+  if (saved.appearance !== "dark") fail(`Ctrl+, then Dark should save appearance "dark", got ${JSON.stringify(saved)}`)
 
   const dump = JSON.parse(readFileSync(tree, "utf8")) as { warnings: Array<unknown> }
   const rendered = new Set<string>()
@@ -59,6 +71,7 @@ try {
   mkdirSync(artifacts, { recursive: true })
   copyFileSync(shot, join(artifacts, "desktop-round-trip.png"))
   copyFileSync(tree, join(artifacts, "desktop-round-trip.tree.json"))
+  copyFileSync(settingsShot, join(artifacts, "desktop-settings.png"))
   process.stdout.write(`desktop e2e: ok (screenshot at .artifacts/desktop-round-trip.png)\n`)
 } finally {
   server.kill()

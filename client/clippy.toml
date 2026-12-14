@@ -1,2 +1,16 @@
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
+disallowed-methods = [
+  { path = "rune::El::fill", reason = "surfaces come from ui primitives (panel, card, bubble, composer)" },
+  { path = "rune::El::color", reason = "text color comes from ui text roles (title, body, label + Tone)" },
+  { path = "rune::El::font", reason = "type comes from ui text roles (title, message, body, label, section)" },
+  { path = "rune::El::radius", reason = "corners come from ui primitives" },
+  { path = "rune::El::box_shadow", reason = "depth comes from ui primitives" },
+  { path = "rune::El::border", reason = "edges come from ui primitives (panel, panel_header, card)" },
+  { path = "rune::El::border_sides", reason = "edges come from ui primitives (panel_header)" },
+  { path = "rune::El::hover", reason = "interaction states come from ui controls (nav_row, button)" },
+  { path = "rune::El::press", reason = "interaction states come from ui controls (nav_row, button)" },
+  { path = "rune::Color::srgb", reason = "colors live only in ui::Theme" },
+  { path = "rune::text", reason = "use ui text roles (title, message, body, label, section)" },
+  { path = "rune::text_input", reason = "use ui::field or ui::bare_field" },
+]

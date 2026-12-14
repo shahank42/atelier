@@ -1,94 +1,62 @@
 #![forbid(unsafe_code)]
 
 use client_core::{ConnectionState, Intent, Model, PanelTab, RoomStatus};
-use rune::{El, col, el, row, text};
-use ui::{Host, body, caption, color, font, pill, space};
+use rune::{El, col, row};
+use ui::{
+    Host, Status, Theme, Tone, body, card, label, panel, panel_header, segmented, space, status,
+};
 
-fn tab<H: Host>(key: &str, label: &str, tab: PanelTab, active: PanelTab) -> El {
-    let on = tab == active;
-    el().key(key.to_owned())
-        .px(space::MD)
-        .py(6.0)
-        .radius(space::RADIUS)
-        .fill(if on { color::card() } else { color::rail() })
-        .label(label.to_owned())
-        .child(text(label.to_owned()).font(font::LABEL).color(if on {
-            color::ink()
-        } else {
-            color::muted()
-        }))
-        .on_press(move |host: &mut H| {
-            host.dispatch(Intent::ShowTab(tab));
-        })
-}
+const TABS: &[(PanelTab, &str)] = &[
+    (PanelTab::Status, "Status"),
+    (PanelTab::SideThreads, "Side threads"),
+];
 
-fn card(key: &str, title: &str) -> El {
-    col()
-        .key(key.to_owned())
-        .w_full()
-        .gap(space::SM)
-        .padding(space::MD)
-        .radius(space::RADIUS)
-        .fill(color::card())
-        .border(1.0, color::line())
-        .child(caption(title.to_owned()))
-}
-
-fn status_tab(model: &Model) -> El {
-    let room = match model.selected_room() {
-        Some(room) => match room.status {
-            RoomStatus::Ready => pill("Ready", color::calm()),
-            RoomStatus::Working => pill("Working on it", color::accent()),
-        },
-        None => pill("No room selected", color::muted()),
+fn status_tab(t: &Theme, model: &Model) -> El {
+    let room = match model.selected_room().map(|room| room.status) {
+        Some(RoomStatus::Ready) => status(t, Status::Ready),
+        Some(RoomStatus::Working) => status(t, Status::Working),
+        None => status(t, Status::Idle),
     };
     let connection = match &model.connection {
-        ConnectionState::Online => col().child(row().child(pill("Connected", color::calm()))),
+        ConnectionState::Online => col().child(status(t, Status::Connected)),
         ConnectionState::Connecting { attempt } => col()
             .gap(space::XS)
-            .child(row().child(pill("Connecting…", color::muted())))
-            .child(caption(format!("Attempt {attempt}"))),
+            .child(status(t, Status::Connecting))
+            .child(label(t, format!("Attempt {attempt}"), Tone::Faint)),
         ConnectionState::Offline { reason } => col()
             .gap(space::XS)
-            .child(row().child(pill("Offline", color::alert())))
-            .child(body(reason.clone(), color::muted())),
+            .child(status(t, Status::Offline))
+            .child(body(t, reason.clone(), Tone::Muted)),
     };
     col()
         .w_full()
-        .gap(space::MD)
-        .child(card("room-status", "This room").child(row().child(room)))
-        .child(card("connection", "Connection").child(connection.key("connection-state")))
+        .gap(space::SM)
+        .child(card(t, "This room", room).key("room-status"))
+        .child(card(t, "Connection", connection).key("connection"))
 }
 
-pub fn right_panel<H: Host>(model: &Model) -> El {
+pub fn right_panel<H: Host>(t: &Theme, model: &Model) -> El {
     let content = match model.tab {
-        PanelTab::Status => status_tab(model),
+        PanelTab::Status => status_tab(t, model),
         PanelTab::SideThreads => {
-            card("side-threads", "Side threads").child(caption("None running"))
+            card(t, "Side threads", body(t, "None running", Tone::Muted)).key("side-threads")
         }
     };
-    col()
-        .key("right-panel")
-        .w(272.0)
-        .h_full()
-        .padding(space::LG)
-        .gap(space::LG)
-        .fill(color::rail())
-        .child(
-            row()
-                .gap(space::XS)
-                .child(tab::<H>(
-                    "tab-status",
-                    "Status",
-                    PanelTab::Status,
+    panel(
+        t,
+        col()
+            .key("right-panel")
+            .w(252.0)
+            .h_full()
+            .child(
+                panel_header(t, row().padding(10.0)).child(segmented::<H, PanelTab>(
+                    t,
+                    "tabs",
+                    TABS,
                     model.tab,
-                ))
-                .child(tab::<H>(
-                    "tab-side-threads",
-                    "Side threads",
-                    PanelTab::SideThreads,
-                    model.tab,
+                    Intent::ShowTab,
                 )),
-        )
-        .child(content)
+            )
+            .child(col().w_full().padding(space::MD).child(content)),
+    )
 }

@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 
+use serde::{Deserialize, Serialize};
+
 use crate::api::ApiError;
 use crate::protocol::{Message, Room, RoomId, RoomStatus, ServerEvent};
 
@@ -22,12 +24,24 @@ pub enum PanelTab {
     SideThreads,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Appearance {
+    Light,
+    Dark,
+    #[default]
+    System,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Intent {
     SelectRoom(RoomId),
     CreateRoom(String),
     Send(String),
     ShowTab(PanelTab),
+    ToggleSettings,
+    CloseSettings,
+    SetAppearance(Appearance),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -45,6 +59,7 @@ pub enum Cmd {
     LoadThread(RoomId),
     CreateRoom(String),
     Send(RoomId, String),
+    SaveAppearance(Appearance),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -55,6 +70,8 @@ pub struct Model {
     pub threads: HashMap<RoomId, Thread>,
     pub tab: PanelTab,
     pub notice: Option<String>,
+    pub appearance: Appearance,
+    pub settings_open: bool,
 }
 
 impl Default for Model {
@@ -66,6 +83,8 @@ impl Default for Model {
             threads: HashMap::new(),
             tab: PanelTab::Status,
             notice: None,
+            appearance: Appearance::System,
+            settings_open: false,
         }
     }
 }
@@ -107,6 +126,21 @@ impl Model {
             Intent::ShowTab(tab) => {
                 self.tab = tab;
                 Vec::new()
+            }
+            Intent::ToggleSettings => {
+                self.settings_open = !self.settings_open;
+                Vec::new()
+            }
+            Intent::CloseSettings => {
+                self.settings_open = false;
+                Vec::new()
+            }
+            Intent::SetAppearance(appearance) => {
+                if self.appearance == appearance {
+                    return Vec::new();
+                }
+                self.appearance = appearance;
+                vec![Cmd::SaveAppearance(appearance)]
             }
         }
     }
@@ -248,6 +282,20 @@ mod tests {
             model.intent(Intent::Send("again".into())).is_empty(),
             "busy room blocks sending"
         );
+
+        assert!(model.intent(Intent::ToggleSettings).is_empty() && model.settings_open);
+        assert_eq!(
+            model.intent(Intent::SetAppearance(Appearance::Dark)),
+            vec![Cmd::SaveAppearance(Appearance::Dark)]
+        );
+        assert!(
+            model
+                .intent(Intent::SetAppearance(Appearance::Dark))
+                .is_empty(),
+            "same choice saves nothing"
+        );
+        model.intent(Intent::CloseSettings);
+        assert!(!model.settings_open);
 
         model.apply(Msg::StreamDown(ApiError::Unreachable("down".into())));
         assert!(matches!(model.connection, ConnectionState::Offline { .. }));

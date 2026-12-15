@@ -3,8 +3,7 @@
 use client_core::{Appearance, Intent, Model, ZOOM_LEVELS};
 use rune::{El, col, row};
 use ui::{
-    Action, ButtonKind, DialogSpec, Host, Theme, Tone, body, button, dialog, label, segmented,
-    space,
+    Action, ButtonKind, Host, Theme, Tone, body, button, label, panel, segmented, space, title,
 };
 
 const APPEARANCE: &[(Appearance, &str)] = &[
@@ -13,7 +12,8 @@ const APPEARANCE: &[(Appearance, &str)] = &[
     (Appearance::System, "System"),
 ];
 
-pub fn mount<H: Host>(t: &Theme, model: &Model, layer: &mut Vec<El>) {
+/// The settings page fills the whole window; it opens and closes without motion.
+pub fn page<H: Host>(t: &Theme, model: &Model) -> El {
     let appearance = row()
         .w_full()
         .gap(space::LG)
@@ -85,17 +85,25 @@ pub fn mount<H: Host>(t: &Theme, model: &Model, layer: &mut Vec<El>) {
                     Action::Dispatch(Intent::Zoom(0)),
                 )),
         );
-    let spec = DialogSpec {
-        key: "settings",
-        title: "Settings",
-        description: "Ctrl+, opens this anywhere",
-        open: model.settings_open,
-        close: Intent::CloseSettings,
-    };
-    dialog::<H>(
-        t,
-        spec,
-        col().w_full().gap(space::LG).child(appearance).child(size),
-        layer,
-    );
+    let content = col().w_full().gap(space::LG).child(appearance).child(size);
+    let header = row()
+        .w_full()
+        .gap(space::MD)
+        .center_y()
+        .child(button::<H>(
+            t,
+            "settings-back",
+            "Back",
+            ButtonKind::Quiet,
+            true,
+            Action::Dispatch(Intent::CloseSettings),
+        ))
+        .child(title(t, "Settings"));
+    col()
+        .w_full()
+        .h_full()
+        .padding(space::LG)
+        .gap(space::LG)
+        .child(header)
+        .child(panel(t, content.padding(space::LG)))
 }

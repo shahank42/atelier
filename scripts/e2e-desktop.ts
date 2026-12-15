@@ -78,6 +78,10 @@ try {
   if (!review.texts.has("Keep this room")) fail(`review step is missing "Keep this room": ${JSON.stringify([...review.texts])}`)
   if (review.warnings.length > 0) fail(`layout warnings: ${JSON.stringify(review.warnings)}`)
 
+  const menuTree = join(work, "menu-new-room.tree.json")
+  desktop("menu new room", ["--script", script("menu-new-room.json"), "--tree", menuTree])
+  if (!rendered(menuTree).texts.has("Nothing is saved until you press Keep")) fail("File > New room in the app menu did not open the new-room dialog")
+
   const settingsShot = join(work, "settings.png")
   desktop("settings", ["--scene", "light", "--script", script("settings.json"), "--snap", settingsShot])
   const saved = JSON.parse(readFileSync(prefs, "utf8")) as { appearance?: string; zoom?: number }

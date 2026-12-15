@@ -35,6 +35,14 @@ pub enum NewRoom {
     },
 }
 
+/// Which full page the window shows. Rooms is the normal shell.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Page {
+    #[default]
+    Rooms,
+    Settings,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PanelTab {
     Status,
@@ -74,13 +82,20 @@ pub enum Intent {
     CloseNewRoom,
     DescribeRoom(String),
     BackToDescribe,
-    KeepRoom { name: String, purpose: String },
+    KeepRoom {
+        name: String,
+        purpose: String,
+    },
     Send(String),
     ShowTab(PanelTab),
-    ToggleSettings,
+    OpenSettings,
     CloseSettings,
     SetAppearance(Appearance),
     Zoom(i32),
+    /// Which app menu is open (`None` closes it).
+    SetMenu(Option<String>),
+    /// Which submenu inside the open app menu is open (`None` closes it).
+    SetSubmenu(Option<String>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -115,9 +130,13 @@ pub struct Model {
     pub tab: PanelTab,
     pub notice: Option<String>,
     pub appearance: Appearance,
-    pub settings_open: bool,
+    pub page: Page,
     pub zoom: f32,
     pub new_room: NewRoom,
+    /// The open app menu, if any.
+    pub menu: Option<String>,
+    /// The open submenu inside the app menu, if any.
+    pub menu_section: Option<String>,
 }
 
 impl Default for Model {
@@ -130,9 +149,11 @@ impl Default for Model {
             tab: PanelTab::Status,
             notice: None,
             appearance: Appearance::System,
-            settings_open: false,
+            page: Page::Rooms,
             zoom: 1.0,
             new_room: NewRoom::Closed,
+            menu: None,
+            menu_section: None,
         }
     }
 }
@@ -155,6 +176,14 @@ impl Model {
     }
 
     pub fn intent(&mut self, intent: Intent) -> Vec<Cmd> {
+        // Any intent that acts (not just opens a menu) closes the app menu.
+        if matches!(
+            intent,
+            Intent::OpenNewRoom | Intent::OpenSettings | Intent::Zoom(_) | Intent::SetAppearance(_)
+        ) {
+            self.menu = None;
+            self.menu_section = None;
+        }
         match intent {
             Intent::SelectRoom(id) => self.select(id),
             Intent::OpenNewRoom => {
@@ -214,12 +243,21 @@ impl Model {
                 self.tab = tab;
                 Vec::new()
             }
-            Intent::ToggleSettings => {
-                self.settings_open = !self.settings_open;
+            Intent::OpenSettings => {
+                self.page = Page::Settings;
                 Vec::new()
             }
             Intent::CloseSettings => {
-                self.settings_open = false;
+                self.page = Page::Rooms;
+                Vec::new()
+            }
+            Intent::SetMenu(menu) => {
+                self.menu = menu;
+                self.menu_section = None;
+                Vec::new()
+            }
+            Intent::SetSubmenu(section) => {
+                self.menu_section = section;
                 Vec::new()
             }
             Intent::Zoom(dir) => {
@@ -438,7 +476,7 @@ mod tests {
             "busy room blocks sending"
         );
 
-        assert!(model.intent(Intent::ToggleSettings).is_empty() && model.settings_open);
+        assert!(model.intent(Intent::OpenSettings).is_empty() && model.page == Page::Settings);
         assert_eq!(
             model.intent(Intent::SetAppearance(Appearance::Dark)),
             vec![Cmd::SaveAppearance(Appearance::Dark)]
@@ -459,7 +497,7 @@ mod tests {
             "a pinch between levels steps to the nearest level"
         );
         model.intent(Intent::CloseSettings);
-        assert!(!model.settings_open);
+        assert_eq!(model.page, Page::Rooms);
 
         assert_eq!(
             model.selected_room().map(|room| room.purpose.as_str()),
@@ -726,5 +764,54 @@ mod tests {
             matches!(model.new_room, NewRoom::Reviewing { .. }),
             "offline keeps the review on screen"
         );
+    }
+}
+
+#[cfg(test)]
+mod menu_tests {
+    use super::*;
+
+    #[test]
+    fn app_menu_opens_and_acting_intents_close_it() {
+        let mut model = Model::default();
+        assert!(
+            model
+                .intent(Intent::SetMenu(Some("app-menu".into())))
+                .is_empty()
+        );
+        assert_eq!(model.menu.as_deref(), Some("app-menu"));
+
+        model.intent(Intent::SetSubmenu(Some("file".into())));
+        assert_eq!(model.menu_section.as_deref(), Some("file"));
+
+        model.intent(Intent::SetMenu(None));
+        assert_eq!(model.menu, None);
+        assert_eq!(model.menu_section, None);
+    }
+
+    #[test]
+    fn acting_intents_close_the_app_menu() {
+        let acting = [
+            Intent::OpenNewRoom,
+            Intent::OpenSettings,
+            Intent::Zoom(1),
+            Intent::SetAppearance(Appearance::Dark),
+        ];
+        for intent in acting {
+            let mut model = Model::default();
+            model.intent(Intent::SetMenu(Some("app-menu".into())));
+            model.intent(Intent::SetSubmenu(Some("view".into())));
+            model.intent(intent.clone());
+            assert_eq!(model.menu, None, "{intent:?} should close the menu");
+            assert_eq!(model.menu_section, None, "{intent:?} should close submenus");
+        }
+    }
+
+    #[test]
+    fn selecting_a_room_leaves_the_menu_alone() {
+        let mut model = Model::default();
+        model.intent(Intent::SetMenu(Some("app-menu".into())));
+        model.intent(Intent::ShowTab(PanelTab::SideThreads));
+        assert_eq!(model.menu.as_deref(), Some("app-menu"));
     }
 }

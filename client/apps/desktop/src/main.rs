@@ -3,7 +3,7 @@
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
-use client_core::{Api, Appearance, Cmd, Intent, Model, Msg, NewRoom, ZOOM_LEVELS};
+use client_core::{Api, Appearance, Cmd, Intent, Model, Msg, NewRoom, Page, ZOOM_LEVELS};
 use rune::prefs::Prefs;
 use rune::{AppSpec, Cx, El, Key, KeyEvent, TextEdit, Tx, Waker, col, row};
 use ui::{Draft, Host, Theme, space};
@@ -160,6 +160,14 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     };
     cx.zoom(state.model.zoom);
     let t = Theme::new(dark);
+    if state.model.page == Page::Settings {
+        return ui::root(
+            &t,
+            feature_settings::page::<State>(&t, &state.model),
+            Vec::new(),
+        );
+    }
+    let mut layer = Vec::new();
     let desk = feature_front_desk::front_desk::<State>(&t, &state.model, &state.composer);
     let shell = if cx.window_size().0 < NARROW_BELOW {
         col().w_full().h_full().padding(space::SM).child(desk)
@@ -169,11 +177,10 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
             .h_full()
             .padding(space::SM)
             .gap(space::SM)
-            .child(feature_rooms::rail::<State>(&t, &state.model))
+            .child(feature_rooms::rail::<State>(&t, &state.model, &mut layer))
             .child(desk)
             .child(feature_right_panel::right_panel::<State>(&t, &state.model))
     };
-    let mut layer = Vec::new();
     feature_new_room::mount::<State>(
         &t,
         &state.model,
@@ -182,17 +189,19 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         &state.purpose,
         &mut layer,
     );
-    feature_settings::mount::<State>(&t, &state.model, &mut layer);
     ui::root(&t, shell, layer)
 }
 
 fn on_key(state: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
     let intent = match ev.key {
-        _ if ev.is_command(',') => Intent::ToggleSettings,
+        _ if ev.is_command(',') && state.model.page == Page::Settings => Intent::CloseSettings,
+        _ if ev.is_command(',') => Intent::OpenSettings,
+        _ if ev.is_command('n') => Intent::OpenNewRoom,
         _ if ev.is_command('=') || ev.is_command('+') => Intent::Zoom(1),
         _ if ev.is_command('-') => Intent::Zoom(-1),
         _ if ev.is_command('0') => Intent::Zoom(0),
-        Key::Escape if state.model.settings_open => Intent::CloseSettings,
+        Key::Escape if state.model.menu.is_some() => Intent::SetMenu(None),
+        Key::Escape if state.model.page == Page::Settings => Intent::CloseSettings,
         Key::Escape if !matches!(state.model.new_room, NewRoom::Closed) => Intent::CloseNewRoom,
         _ => return false,
     };
@@ -208,7 +217,7 @@ fn main() {
         ("light", |state| state.model.appearance = Appearance::Light),
         ("settings", |state| {
             state.model.appearance = Appearance::Light;
-            state.model.settings_open = true;
+            state.model.page = Page::Settings;
         }),
         ("new-room", |state| {
             state.model.appearance = Appearance::Light;

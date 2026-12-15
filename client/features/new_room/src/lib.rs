@@ -3,16 +3,9 @@
 use client_core::{Intent, Model, NewRoom};
 use rune::{El, TextEdit, col, row};
 use ui::{
-    Action, ButtonKind, DialogSpec, Draft, Host, Theme, button, card, chip, dialog, error_line,
-    field, labelled_field, space,
+    Action, ButtonKind, DialogSpec, Draft, Host, Theme, button, card, dialog, error_line,
+    labelled_field, space, text_area,
 };
-
-const STARTERS: [&str; 4] = [
-    "Plan a trip",
-    "Keep track of the garden",
-    "Sort out my finances",
-    "Plan a birthday party",
-];
 
 pub fn mount<H: Host>(
     t: &Theme,
@@ -42,20 +35,6 @@ pub fn mount<H: Host>(
 }
 
 fn describe<H: Host>(t: &Theme, idea: &TextEdit, drafting: bool, error: Option<&str>) -> El {
-    let starters =
-        row()
-            .w_full()
-            .gap(space::SM)
-            .flex_wrap()
-            .children(STARTERS.iter().enumerate().map(|(index, text)| {
-                let text = *text;
-                chip::<H>(
-                    t,
-                    &format!("starter-{index}"),
-                    text,
-                    Action::Fill(Draft::RoomIdea, text),
-                )
-            }));
     let primary = button::<H>(
         t,
         "room-continue",
@@ -69,7 +48,7 @@ fn describe<H: Host>(t: &Theme, idea: &TextEdit, drafting: bool, error: Option<&
         .w_full()
         .gap(space::LG)
         .child(
-            field::<H>(
+            text_area::<H>(
                 t,
                 "room-idea",
                 idea,
@@ -79,7 +58,6 @@ fn describe<H: Host>(t: &Theme, idea: &TextEdit, drafting: bool, error: Option<&
             )
             .w_full(),
         )
-        .child(starters)
         .children(error.map(|text| error_line(t, text)))
         .child(row().w_full().justify_end().child(primary))
 }

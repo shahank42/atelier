@@ -3,11 +3,11 @@
 use client_core::{Intent, Model, RoomStatus};
 use rune::{El, col, row};
 use ui::{
-    Action, ButtonKind, Host, Theme, button, count_row, nav_row, panel, section, space, title,
-    working_dot,
+    Action, ButtonKind, Host, Theme, app_menu, button, count_row, nav_row, panel, section, space,
+    title, working_dot,
 };
 
-pub fn rail<H: Host>(t: &Theme, model: &Model) -> El {
+pub fn rail<H: Host>(t: &Theme, model: &Model, layer: &mut Vec<El>) -> El {
     let mut rooms = col().key("rooms").gap(2.0);
     for (index, room) in model.rooms.iter().enumerate() {
         let selected = model.selected.as_ref() == Some(&room.id);
@@ -32,7 +32,21 @@ pub fn rail<H: Host>(t: &Theme, model: &Model) -> El {
             .px(10.0)
             .py(14.0)
             .gap(space::SM)
-            .child(row().px(10.0).pb(space::XS).child(title(t, "Atelier")))
+            .child(
+                row()
+                    .px(10.0)
+                    .pb(space::XS)
+                    .w_full()
+                    .justify_between()
+                    .center_y()
+                    .child(title(t, "Atelier"))
+                    .child(app_menu::<H>(
+                        t,
+                        model.menu.as_deref(),
+                        model.menu_section.as_deref(),
+                        layer,
+                    )),
+            )
             .child(count_row(t, "needs-you", "Needs You", 0))
             .child(row().px(10.0).pt(space::SM).child(section(t, "Rooms")))
             .child(rooms.grow(1.0).shrink().min_h(0.0))
@@ -44,17 +58,6 @@ pub fn rail<H: Host>(t: &Theme, model: &Model) -> El {
                     ButtonKind::Quiet,
                     true,
                     Action::Dispatch(Intent::OpenNewRoom),
-                )
-                .w_full(),
-            )
-            .child(
-                button::<H>(
-                    t,
-                    "open-settings",
-                    "Settings",
-                    ButtonKind::Quiet,
-                    true,
-                    Action::Dispatch(Intent::ToggleSettings),
                 )
                 .w_full(),
             ),

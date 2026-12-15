@@ -6,7 +6,7 @@ use rune::{
     Anim, Color, Curve, Easing, El, Shadow, Spring, TextEdit, TextStyle, col, el, row, text,
 };
 use rune_kit::{
-    Badge, BadgeVariant, Button, ButtonVariant, ControlSize, Dialog, Field, Kit, SegmentedControl,
+    Badge, BadgeVariant, Button, ButtonVariant, Dialog, Field, Kit, SegmentedControl, TextArea,
     TextInput,
 };
 
@@ -111,8 +111,6 @@ pub enum Draft {
 pub enum Action {
     Dispatch(Intent),
     Submit(Draft, fn(String) -> Intent),
-    /// Replaces a draft's text without submitting it (a starter chip).
-    Fill(Draft, &'static str),
     /// Keeps the new room from the name and purpose drafts.
     KeepRoom,
 }
@@ -131,9 +129,6 @@ pub trait Host: 'static {
                 if self.dispatch(to_intent(text)) {
                     *self.draft(*draft) = TextEdit::new("");
                 }
-            }
-            Action::Fill(draft, text) => {
-                self.draft(*draft).replace_text(*text);
             }
             Action::KeepRoom => {
                 let name = self.draft(Draft::RoomName).text.trim().to_owned();
@@ -333,19 +328,6 @@ pub fn button<H: Host>(
         .key(key.to_owned())
 }
 
-/// A quiet pill that fills a field with a starter idea. It never submits.
-pub fn chip<H: Host>(t: &Theme, key: &str, name: &str, action: Action) -> El {
-    Button::new(name)
-        .variant(ButtonVariant::Ghost)
-        .control_size(ControlSize::Small)
-        .on_press(move |host: &mut H| host.perform(&action))
-        .build(&t.kit)
-        .key(key.to_owned())
-        .label(name.to_owned())
-        .radius(999.0)
-        .box_shadow(hairline(t.kit.c.border_muted))
-}
-
 /// A faint danger line under a form: what went wrong, in plain words.
 pub fn error_line(t: &Theme, message: impl Into<String>) -> El {
     body(t, message, Tone::Danger)
@@ -389,6 +371,27 @@ pub fn field<H: Host>(
         .build(&t.kit)
         .key(key.to_owned())
         .label(placeholder.to_owned())
+}
+
+/// A multi-line field. Enter adds a line; Ctrl+Enter submits.
+pub fn text_area<H: Host>(
+    t: &Theme,
+    key: &str,
+    edit: &TextEdit,
+    placeholder: &str,
+    draft: Draft,
+    submit: fn(String) -> Intent,
+) -> El {
+    TextArea::new(edit)
+        .label(placeholder.to_owned())
+        .placeholder(placeholder)
+        .width(None)
+        .auto_grow(3, 8)
+        .return_inserts_newline(true)
+        .on_edit(move |host: &mut H| host.draft(draft))
+        .on_submit(move |host: &mut H, _| host.perform(&Action::Submit(draft, submit)))
+        .build(&t.kit)
+        .key(key.to_owned())
 }
 
 pub fn bare_field<H: Host>(
@@ -449,4 +452,86 @@ pub fn dialog<H: Host>(t: &Theme, spec: DialogSpec<'_>, body: El, layer: &mut Ve
         })
         .child(body.px(space::LG).pb(space::LG))
         .build(&t.kit, layer);
+}
+
+/// The app menu: one hamburger button that opens a menu headed "Atelier", with File and View
+/// submenus. Items dispatch intents, so the menu never reaches into features.
+pub fn app_menu<H: Host>(
+    t: &Theme,
+    open: Option<&str>,
+    section: Option<&str>,
+    layer: &mut Vec<El>,
+) -> El {
+    let bar = || el().w(12.0).h(1.5).radius(1.0).fill(t.kit.c.text_muted);
+    let hamburger = col()
+        .w(12.0)
+        .h(9.0)
+        .justify_between()
+        .child(bar())
+        .child(bar())
+        .child(bar());
+    let trigger = row()
+        .key("app-menu")
+        .label("Menu")
+        .w(28.0)
+        .h(28.0)
+        .px(8.0)
+        .center_y()
+        .radius(ROW_RADIUS)
+        .hover(t.kit.c.hover)
+        .press(t.kit.c.pressed)
+        .child(hamburger);
+
+    let file = vec![
+        menu_item::<H>("menu-new-room", "New room", "Ctrl+N", Intent::OpenNewRoom),
+        menu_item::<H>("menu-settings", "Settings", "Ctrl+,", Intent::OpenSettings),
+    ];
+    let view = vec![
+        menu_item::<H>("menu-zoom-in", "Zoom in", "Ctrl+=", Intent::Zoom(1)),
+        menu_item::<H>("menu-zoom-out", "Zoom out", "Ctrl+-", Intent::Zoom(-1)),
+        menu_item::<H>("menu-zoom-reset", "Actual size", "Ctrl+0", Intent::Zoom(0)),
+    ];
+    let menu = rune_kit::Menu::new("app-menu")
+        .label("Atelier")
+        .group_label("Atelier")
+        .item(submenu::<H>("file", "File", section == Some("file"), file))
+        .item(submenu::<H>("view", "View", section == Some("view"), view));
+
+    rune_kit::Menubar::new("app-menubar")
+        .label("Application menu")
+        .compact_trigger(trigger)
+        .open(open)
+        .on_open_change::<H>(|host, next| {
+            host.dispatch(Intent::SetMenu(next.map(str::to_owned)));
+        })
+        .menu(rune_kit::MenubarMenu::new("Atelier", menu))
+        .build(&t.kit, layer)
+}
+
+fn menu_item<H: Host>(
+    key: &str,
+    name: &str,
+    shortcut: &str,
+    intent: Intent,
+) -> rune_kit::MenuEntry {
+    let item = rune_kit::MenuItem::new(name)
+        .key(key.to_owned())
+        .shortcut(shortcut.to_owned());
+    rune_kit::MenuEntry::item(item.on_select(move |host: &mut H| {
+        host.dispatch(intent.clone());
+    }))
+}
+
+fn submenu<H: Host>(
+    key: &'static str,
+    name: &str,
+    open: bool,
+    entries: Vec<rune_kit::MenuEntry>,
+) -> rune_kit::MenuItem {
+    rune_kit::MenuItem::new(name)
+        .key(key.to_owned())
+        .submenu(entries, open)
+        .on_submenu(move |host: &mut H, is_open: bool| {
+            host.dispatch(Intent::SetSubmenu(is_open.then(|| key.to_owned())));
+        })
 }

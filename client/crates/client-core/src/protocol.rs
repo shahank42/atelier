@@ -33,8 +33,17 @@ pub enum Author {
 pub struct Room {
     pub id: RoomId,
     pub name: String,
+    #[serde(default)]
+    pub purpose: String,
     pub status: RoomStatus,
     pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoomDraft {
+    pub name: String,
+    pub purpose: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]

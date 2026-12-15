@@ -3,7 +3,7 @@
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
-use client_core::{Api, Appearance, Cmd, Intent, Model, Msg, ZOOM_LEVELS};
+use client_core::{Api, Appearance, Cmd, Intent, Model, Msg, NewRoom, ZOOM_LEVELS};
 use rune::prefs::Prefs;
 use rune::{AppSpec, Cx, El, Key, KeyEvent, TextEdit, Tx, Waker, col, row};
 use ui::{Draft, Host, Theme, space};
@@ -15,7 +15,9 @@ const ZOOM: &str = "zoom";
 struct State {
     model: Model,
     api: Api,
-    new_room: TextEdit,
+    idea: TextEdit,
+    name: TextEdit,
+    purpose: TextEdit,
     composer: TextEdit,
     outbox: Sender<Msg>,
     inbox: Receiver<Msg>,
@@ -41,7 +43,9 @@ impl Default for State {
         Self {
             model,
             api: Api::new(base),
-            new_room: TextEdit::new(""),
+            idea: TextEdit::new(""),
+            name: TextEdit::new(""),
+            purpose: TextEdit::new(""),
             composer: TextEdit::new(""),
             outbox,
             inbox,
@@ -62,27 +66,52 @@ impl State {
 
     fn run(&mut self, cmds: Vec<Cmd>) {
         for cmd in cmds {
-            let saved = match cmd {
-                Cmd::SaveAppearance(appearance) => Some(self.prefs.set(APPEARANCE, &appearance)),
-                Cmd::SaveZoom(zoom) => Some(self.prefs.set(ZOOM, &zoom)),
-                _ => None,
-            };
-            if let Some(result) = saved {
-                if let Err(err) = result {
-                    self.model.notice = Some(format!("couldn't save your settings: {err}"));
-                }
+            let Some(cmd) = self.local(cmd) else {
                 continue;
-            }
+            };
             let (api, outbox, waker) = (self.api.clone(), self.outbox.clone(), self.waker.clone());
             std::thread::spawn(move || {
                 let msg = match cmd {
                     Cmd::LoadThread(room) => Msg::ThreadLoaded(room.clone(), api.messages(&room)),
-                    Cmd::CreateRoom(name) => Msg::RoomCreated(api.create_room(&name)),
+                    Cmd::DraftRoom(idea) => Msg::RoomDrafted(api.draft_room(&idea)),
+                    Cmd::CreateRoom { name, purpose } => {
+                        Msg::RoomCreated(api.create_room(&name, &purpose))
+                    }
                     Cmd::Send(room, body) => Msg::Sent(api.send(&room, &body)),
-                    Cmd::SaveAppearance(_) | Cmd::SaveZoom(_) => return,
+                    Cmd::SaveAppearance(_)
+                    | Cmd::SaveZoom(_)
+                    | Cmd::PrefillRoom(_)
+                    | Cmd::ResetNewRoom => return,
                 };
                 Self::deliver(&outbox, waker.as_ref(), msg);
             });
+        }
+    }
+
+    /// Cmds this app answers itself, leaving the ones that need the server.
+    fn local(&mut self, cmd: Cmd) -> Option<Cmd> {
+        let saved = match &cmd {
+            Cmd::SaveAppearance(appearance) => Some(self.prefs.set(APPEARANCE, appearance)),
+            Cmd::SaveZoom(zoom) => Some(self.prefs.set(ZOOM, zoom)),
+            _ => None,
+        };
+        if let Some(result) = saved {
+            if let Err(err) = result {
+                self.model.notice = Some(format!("couldn't save your settings: {err}"));
+            }
+            return None;
+        }
+        match cmd {
+            Cmd::PrefillRoom(draft) => {
+                self.name = TextEdit::new(draft.name);
+                self.purpose = TextEdit::new(draft.purpose);
+                None
+            }
+            Cmd::ResetNewRoom => {
+                self.idea = TextEdit::new("");
+                None
+            }
+            other => Some(other),
         }
     }
 
@@ -115,7 +144,9 @@ impl Host for State {
 
     fn draft(&mut self, draft: Draft) -> &mut TextEdit {
         match draft {
-            Draft::NewRoom => &mut self.new_room,
+            Draft::RoomIdea => &mut self.idea,
+            Draft::RoomName => &mut self.name,
+            Draft::RoomPurpose => &mut self.purpose,
             Draft::Composer => &mut self.composer,
         }
     }
@@ -138,15 +169,19 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
             .h_full()
             .padding(space::SM)
             .gap(space::SM)
-            .child(feature_rooms::rail::<State>(
-                &t,
-                &state.model,
-                &state.new_room,
-            ))
+            .child(feature_rooms::rail::<State>(&t, &state.model))
             .child(desk)
             .child(feature_right_panel::right_panel::<State>(&t, &state.model))
     };
     let mut layer = Vec::new();
+    feature_new_room::mount::<State>(
+        &t,
+        &state.model,
+        &state.idea,
+        &state.name,
+        &state.purpose,
+        &mut layer,
+    );
     feature_settings::mount::<State>(&t, &state.model, &mut layer);
     ui::root(&t, shell, layer)
 }
@@ -158,6 +193,7 @@ fn on_key(state: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
         _ if ev.is_command('-') => Intent::Zoom(-1),
         _ if ev.is_command('0') => Intent::Zoom(0),
         Key::Escape if state.model.settings_open => Intent::CloseSettings,
+        Key::Escape if !matches!(state.model.new_room, NewRoom::Closed) => Intent::CloseNewRoom,
         _ => return false,
     };
     state.dispatch(intent);
@@ -173,6 +209,10 @@ fn main() {
         ("settings", |state| {
             state.model.appearance = Appearance::Light;
             state.model.settings_open = true;
+        }),
+        ("new-room", |state| {
+            state.model.appearance = Appearance::Light;
+            state.model.new_room = NewRoom::Describing { error: None };
         }),
     ];
     spec.setup = Some(|state: &mut State, waker| {

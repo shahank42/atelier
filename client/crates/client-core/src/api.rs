@@ -4,7 +4,7 @@ use serde::de::DeserializeOwned;
 use serde_json::json;
 use ureq::Agent;
 
-use crate::protocol::{Message, Room, RoomId, ServerEvent};
+use crate::protocol::{Message, Room, RoomDraft, RoomId, ServerEvent};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ApiError {
@@ -55,11 +55,19 @@ impl Api {
         )
     }
 
-    pub fn create_room(&self, name: &str) -> Result<Room, ApiError> {
+    pub fn create_room(&self, name: &str, purpose: &str) -> Result<Room, ApiError> {
         decode(
             self.agent
                 .post(format!("{}/rooms", self.base))
-                .send_json(json!({ "name": name })),
+                .send_json(json!({ "name": name, "purpose": purpose })),
+        )
+    }
+
+    pub fn draft_room(&self, idea: &str) -> Result<RoomDraft, ApiError> {
+        decode(
+            self.agent
+                .post(format!("{}/rooms/drafts", self.base))
+                .send_json(json!({ "idea": idea })),
         )
     }
 

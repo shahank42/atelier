@@ -5,7 +5,8 @@ mod protocol;
 mod state;
 
 pub use api::{Api, ApiError};
-pub use protocol::{Author, Message, MessageId, Room, RoomId, RoomStatus, ServerEvent};
+pub use protocol::{Author, Message, MessageId, Room, RoomDraft, RoomId, RoomStatus, ServerEvent};
 pub use state::{
-    Appearance, Cmd, ConnectionState, Intent, Model, Msg, PanelTab, Thread, ZOOM_LEVELS, step_zoom,
+    Appearance, Cmd, ConnectionState, Intent, Model, Msg, NewRoom, PanelTab, Thread, ZOOM_LEVELS,
+    step_zoom,
 };

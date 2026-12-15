@@ -11,12 +11,13 @@ import { messagesMigration } from "../front-desk/table.ts"
 import { HealthHttp } from "../health/http.ts"
 import { RoomsHttp } from "../rooms/http.ts"
 import { Rooms } from "../rooms/rooms.ts"
-import { roomsMigration } from "../rooms/table.ts"
+import { roomPurposeMigration, roomsMigration } from "../rooms/table.ts"
 import { databaseLayer } from "./database.ts"
 
 const Database = databaseLayer({
   "0001_rooms": roomsMigration,
-  "0002_messages": messagesMigration
+  "0002_messages": messagesMigration,
+  "0003_room_purpose": roomPurposeMigration
 })
 
 export const ApiLive = HttpApiBuilder.layer(AtelierApi).pipe(

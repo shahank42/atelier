@@ -9,13 +9,13 @@ const starterRooms = ["Travel", "Finances", "Home"]
 
 const toRoom = (row: RoomRow) =>
   decodeLifecycle(row.lifecycle).pipe(
-    Effect.map(({ status }) => new Room({ id: row.id, name: row.name, status, createdAt: row.createdAt }))
+    Effect.map(({ status }) => new Room({ id: row.id, name: row.name, purpose: row.purpose, status, createdAt: row.createdAt }))
   )
 
 export class Rooms extends Context.Service<Rooms, {
   readonly list: Effect.Effect<ReadonlyArray<Room>>
   find(roomId: RoomId): Effect.Effect<Room, RoomNotFound>
-  create(name: string): Effect.Effect<Room>
+  create(name: string, purpose: string): Effect.Effect<Room>
   transition<A>(
     roomId: RoomId,
     event: LifecycleEvent,
@@ -31,13 +31,13 @@ export class Rooms extends Context.Service<Rooms, {
       const findRow = SqlSchema.findOneOption({
         Request: RoomId,
         Result: RoomRow,
-        execute: (id) => sql`SELECT id, name, lifecycle, created_at AS createdAt FROM rooms WHERE id = ${id}`
+        execute: (id) => sql`SELECT id, name, purpose, lifecycle, created_at AS createdAt FROM rooms WHERE id = ${id}`
       })
 
       const allRows = SqlSchema.findAll({
         Request: Schema.Void,
         Result: RoomRow,
-        execute: () => sql`SELECT id, name, lifecycle, created_at AS createdAt FROM rooms ORDER BY created_at, rowid`
+        execute: () => sql`SELECT id, name, purpose, lifecycle, created_at AS createdAt FROM rooms ORDER BY created_at, rowid`
       })
 
       const requireRow = (roomId: RoomId) =>
@@ -51,16 +51,17 @@ export class Rooms extends Context.Service<Rooms, {
 
       const list = allRows().pipe(Effect.orDie, Effect.flatMap(Effect.forEach(toRoom)))
 
-      const create = Effect.fn("Rooms.create")(function*(name: string) {
+      const create = Effect.fn("Rooms.create")(function*(name: string, purpose: string) {
         const lifecycle = yield* initialLifecycle
         const room = new Room({
           id: RoomId.make(crypto.randomUUID()),
           name,
+          purpose,
           status: lifecycle.status,
           createdAt: yield* Clock.currentTimeMillis
         })
-        yield* sql`INSERT INTO rooms (id, name, lifecycle, created_at)
-                   VALUES (${room.id}, ${name}, ${lifecycle.encoded}, ${room.createdAt})`.pipe(Effect.orDie)
+        yield* sql`INSERT INTO rooms (id, name, purpose, lifecycle, created_at)
+                   VALUES (${room.id}, ${name}, ${purpose}, ${lifecycle.encoded}, ${room.createdAt})`.pipe(Effect.orDie)
         yield* bus.publish({ _tag: "RoomCreated", room })
         return room
       })
@@ -81,7 +82,7 @@ export class Rooms extends Context.Service<Rooms, {
         }
       )
 
-      if ((yield* list).length === 0) yield* Effect.forEach(starterRooms, create, { discard: true })
+      if ((yield* list).length === 0) yield* Effect.forEach(starterRooms, (name) => create(name, ""), { discard: true })
 
       return Rooms.of({
         list,

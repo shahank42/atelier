@@ -5,6 +5,7 @@ members = [
     "crates/client-core",
     "crates/ui",
     "features/front_desk",
+    "features/new_room",
     "features/right_panel",
     "features/rooms",
     "features/settings",
@@ -21,6 +22,7 @@ client-core = { path = "crates/client-core" }
 ui = { path = "crates/ui" }
 feature-rooms = { path = "features/rooms" }
 feature-front-desk = { path = "features/front_desk" }
+feature-new-room = { path = "features/new_room" }
 feature-right-panel = { path = "features/right_panel" }
 feature-settings = { path = "features/settings" }
 serde = { version = "1", features = ["derive"] }

@@ -21,6 +21,16 @@ const server = Bun.spawn(["bun", join(root, "packages/server/src/main.ts")], {
   stderr: "inherit"
 })
 
+const rendered = (path: string): { texts: Set<string>; warnings: Array<unknown> } => {
+  const dump = JSON.parse(readFileSync(path, "utf8")) as { warnings: Array<unknown> }
+  const texts = new Set<string>()
+  JSON.stringify(dump, (key, value) => {
+    if ((key === "text" || key === "name") && typeof value === "string") texts.add(value)
+    return value
+  })
+  return { texts, warnings: dump.warnings }
+}
+
 try {
   const deadline = Date.now() + 10_000
   while (!(await fetch(`${api}/health`).then((r) => r.ok, () => false))) {
@@ -29,52 +39,60 @@ try {
   }
 
   const prefs = join(work, "prefs.json")
+  const desktop = (label: string, args: string[]): void => {
+    const run = Bun.spawnSync([join(root, "client/target/debug/atelier-desktop"), ...args], {
+      env: { ...process.env, ATELIER_API: api, ATELIER_PREFS: prefs },
+      stdio: ["ignore", "inherit", "inherit"]
+    })
+    if (run.exitCode !== 0) fail(`${label} run exited with ${run.exitCode}`)
+  }
+  const script = (name: string): string => join(root, "client/apps/desktop/scripts", name)
+
   const shot = join(work, "round-trip.png")
   const tree = join(work, "tree.json")
-  const desktop = Bun.spawnSync([
-    join(root, "client/target/debug/atelier-desktop"),
-    "--script", join(root, "client/apps/desktop/scripts/round-trip.json"),
-    "--snap", shot,
-    "--tree", tree
-  ], { env: { ...process.env, ATELIER_API: api, ATELIER_PREFS: prefs }, stdio: ["ignore", "inherit", "inherit"] })
-  if (desktop.exitCode !== 0) fail(`headless run exited with ${desktop.exitCode}`)
+  desktop("round-trip", ["--script", script("round-trip.json"), "--snap", shot, "--tree", tree])
+
+  const roundTrip = rendered(tree)
+  for (const expected of ["Travel", "Finances", "Home", "Garden", "Needs You", "Plant tomatoes in May", "[placeholder reply] Saved to Garden.", "Connected", "Ready"]) {
+    if (!roundTrip.texts.has(expected)) fail(`tree is missing "${expected}"`)
+  }
+  if (roundTrip.warnings.length > 0) fail(`layout warnings: ${JSON.stringify(roundTrip.warnings)}`)
+
+  const rooms = (await (await fetch(`${api}/rooms`)).json()) as Array<{ id: string; name: string; purpose: string; status: string }>
+  const garden = rooms.find((room) => room.name === "Garden") ?? fail("Garden was not persisted")
+  if (garden.status !== "ready") fail(`Garden is ${garden.status}, expected ready`)
+  if (garden.purpose !== "Keep track of the garden") {
+    fail(`Garden's purpose is ${JSON.stringify(garden.purpose)}, expected "Keep track of the garden"`)
+  }
+  const thread = (await (await fetch(`${api}/rooms/${garden.id}/messages`)).json()) as Array<{ author: string; body: string }>
+  const authors = thread.map((message) => message.author).join(",")
+  if (authors !== "you,front_desk" || thread[0]?.body !== "Plant tomatoes in May") fail(`unexpected thread ${JSON.stringify(thread)}`)
+
+  const newRoomShot = join(work, "new-room.png")
+  desktop("new room", ["--scene", "new-room", "--snap", newRoomShot])
+
+  const reviewShot = join(work, "new-room-review.png")
+  const reviewTree = join(work, "new-room-review.tree.json")
+  desktop("new room review", ["--script", script("new-room-review.json"), "--snap", reviewShot, "--tree", reviewTree])
+  const review = rendered(reviewTree)
+  if (!review.texts.has("Keep this room")) fail(`review step is missing "Keep this room": ${JSON.stringify([...review.texts])}`)
+  if (review.warnings.length > 0) fail(`layout warnings: ${JSON.stringify(review.warnings)}`)
 
   const settingsShot = join(work, "settings.png")
-  const settings = Bun.spawnSync([
-    join(root, "client/target/debug/atelier-desktop"),
-    "--scene", "light",
-    "--script", join(root, "client/apps/desktop/scripts/settings.json"),
-    "--snap", settingsShot
-  ], { env: { ...process.env, ATELIER_API: api, ATELIER_PREFS: prefs }, stdio: ["ignore", "inherit", "inherit"] })
-  if (settings.exitCode !== 0) fail(`settings run exited with ${settings.exitCode}`)
+  desktop("settings", ["--scene", "light", "--script", script("settings.json"), "--snap", settingsShot])
   const saved = JSON.parse(readFileSync(prefs, "utf8")) as { appearance?: string; zoom?: number }
   if (saved.appearance !== "dark" || saved.zoom !== 1.25) {
     fail(`Ctrl+, then Dark then Ctrl+= twice should save dark at 1.25, got ${JSON.stringify(saved)}`)
   }
 
-  const dump = JSON.parse(readFileSync(tree, "utf8")) as { warnings: Array<unknown> }
-  const rendered = new Set<string>()
-  JSON.stringify(dump, (key, value) => {
-    if ((key === "text" || key === "name") && typeof value === "string") rendered.add(value)
-    return value
-  })
-  for (const expected of ["Travel", "Finances", "Home", "Garden", "Needs You", "Plant tomatoes in May", "[placeholder reply] Saved to Garden.", "Connected", "Ready"]) {
-    if (!rendered.has(expected)) fail(`tree is missing "${expected}"`)
-  }
-  if (dump.warnings.length > 0) fail(`layout warnings: ${JSON.stringify(dump.warnings)}`)
-
-  const rooms = (await (await fetch(`${api}/rooms`)).json()) as Array<{ id: string; name: string; status: string }>
-  const garden = rooms.find((room) => room.name === "Garden") ?? fail("Garden was not persisted")
-  if (garden.status !== "ready") fail(`Garden is ${garden.status}, expected ready`)
-  const thread = (await (await fetch(`${api}/rooms/${garden.id}/messages`)).json()) as Array<{ author: string; body: string }>
-  const authors = thread.map((message) => message.author).join(",")
-  if (authors !== "you,front_desk" || thread[0]?.body !== "Plant tomatoes in May") fail(`unexpected thread ${JSON.stringify(thread)}`)
-
   mkdirSync(artifacts, { recursive: true })
   copyFileSync(shot, join(artifacts, "desktop-round-trip.png"))
   copyFileSync(tree, join(artifacts, "desktop-round-trip.tree.json"))
   copyFileSync(settingsShot, join(artifacts, "desktop-settings.png"))
-  process.stdout.write(`desktop e2e: ok (screenshot at .artifacts/desktop-round-trip.png)\n`)
+  copyFileSync(newRoomShot, join(artifacts, "desktop-new-room.png"))
+  copyFileSync(reviewShot, join(artifacts, "desktop-new-room-review.png"))
+  copyFileSync(reviewTree, join(artifacts, "desktop-new-room-review.tree.json"))
+  process.stdout.write("desktop e2e: ok (screenshots at .artifacts/desktop-*.png)\n")
 } finally {
   server.kill()
 }

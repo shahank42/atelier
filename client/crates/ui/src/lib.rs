@@ -4,7 +4,8 @@
 use client_core::Intent;
 use rune::{Color, El, Shadow, TextEdit, TextStyle, col, el, row, text};
 use rune_kit::{
-    Badge, BadgeVariant, Button, ButtonVariant, Dialog, Kit, SegmentedControl, TextInput,
+    Badge, BadgeVariant, Button, ButtonVariant, ControlSize, Dialog, Field, Kit, SegmentedControl,
+    TextInput,
 };
 
 pub mod space {
@@ -80,7 +81,9 @@ pub enum Status {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Draft {
-    NewRoom,
+    RoomIdea,
+    RoomName,
+    RoomPurpose,
     Composer,
 }
 
@@ -88,6 +91,10 @@ pub enum Draft {
 pub enum Action {
     Dispatch(Intent),
     Submit(Draft, fn(String) -> Intent),
+    /// Replaces a draft's text without submitting it (a starter chip).
+    Fill(Draft, &'static str),
+    /// Keeps the new room from the name and purpose drafts.
+    KeepRoom,
 }
 
 pub trait Host: 'static {
@@ -104,6 +111,14 @@ pub trait Host: 'static {
                 if self.dispatch(to_intent(text)) {
                     *self.draft(*draft) = TextEdit::new("");
                 }
+            }
+            Action::Fill(draft, text) => {
+                self.draft(*draft).replace_text(*text);
+            }
+            Action::KeepRoom => {
+                let name = self.draft(Draft::RoomName).text.trim().to_owned();
+                let purpose = self.draft(Draft::RoomPurpose).text.trim().to_owned();
+                self.dispatch(Intent::KeepRoom { name, purpose });
             }
         }
     }
@@ -295,6 +310,47 @@ pub fn button<H: Host>(
         .on_press(move |host: &mut H| host.perform(&action))
         .build(&t.kit)
         .key(key.to_owned())
+}
+
+/// A quiet pill that fills a field with a starter idea. It never submits.
+pub fn chip<H: Host>(t: &Theme, key: &str, name: &str, action: Action) -> El {
+    Button::new(name)
+        .variant(ButtonVariant::Ghost)
+        .control_size(ControlSize::Small)
+        .on_press(move |host: &mut H| host.perform(&action))
+        .build(&t.kit)
+        .key(key.to_owned())
+        .label(name.to_owned())
+        .radius(999.0)
+        .box_shadow(hairline(t.kit.c.border_muted))
+}
+
+/// A faint danger line under a form: what went wrong, in plain words.
+pub fn error_line(t: &Theme, message: impl Into<String>) -> El {
+    body(t, message, Tone::Danger)
+}
+
+/// A field with a visible label above it, for forms where the placeholder is not the label.
+pub fn labelled_field<H: Host>(
+    t: &Theme,
+    key: &str,
+    name: &str,
+    edit: &TextEdit,
+    placeholder: &str,
+    draft: Draft,
+) -> El {
+    Field::new()
+        .label(name)
+        .control(
+            TextInput::new(edit)
+                .label(name)
+                .placeholder(placeholder)
+                .width(None)
+                .on_edit(move |host: &mut H| host.draft(draft))
+                .build(&t.kit)
+                .key(key.to_owned()),
+        )
+        .build(&t.kit)
 }
 
 pub fn field<H: Host>(

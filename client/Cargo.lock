@@ -299,6 +299,7 @@ version = "0.0.1"
 dependencies = [
  "client-core",
  "feature-front-desk",
+ "feature-new-room",
  "feature-right-panel",
  "feature-rooms",
  "feature-settings",
@@ -812,6 +813,15 @@ dependencies = [
 
 [[package]]
 name = "feature-front-desk"
+version = "0.0.1"
+dependencies = [
+ "client-core",
+ "rune",
+ "ui",
+]
+
+[[package]]
+name = "feature-new-room"
 version = "0.0.1"
 dependencies = [
  "client-core",

@@ -9,12 +9,14 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { ApiLive } from "../src/core/server.ts"
 import { ReplyWriter } from "../src/front-desk/reply-writer.ts"
+import { RoomDrafter } from "../src/rooms/drafter.ts"
 
 const bootServer = (gate: Latch.Latch) =>
   HttpRouter.serve(ApiLive).pipe(
     Layer.provide(Layer.succeed(ReplyWriter, {
       reply: (room) => gate.whenOpen(Effect.succeed(`reply from ${room.name}`))
     })),
+    Layer.provide(RoomDrafter.placeholder),
     Layer.provideMerge(BunHttpServer.layerTest)
   )
 
@@ -52,8 +54,14 @@ test("rooms persist messages, isolate rooms, and walk the ready/working lifecycl
     )
     yield* Deferred.await(connected)
 
-    const garden = yield* api.rooms.create({ payload: { name: "Garden" } })
+    const drafted = yield* api.rooms.draft({ payload: { idea: "help me plan my sister's wedding" } })
+    expect(drafted.name).toBe("Plan My Sister's")
+    expect(drafted.purpose).toBe("Help me plan my sister's wedding")
+    expect(yield* api.rooms.list()).toEqual(starters)
+
+    const garden = yield* api.rooms.create({ payload: { name: "Garden", purpose: "Keep track of the garden" } })
     expect(garden.status).toBe("ready")
+    expect(garden.purpose).toBe("Keep track of the garden")
 
     const sent = yield* api.frontDesk.send({ params: { roomId: garden.id }, payload: { body: "Plant tomatoes in May" } })
     expect(sent.author).toBe("you")
@@ -94,6 +102,8 @@ test("rooms persist messages, isolate rooms, and walk the ready/working lifecycl
 
     const rooms = yield* api.rooms.list()
     expect(rooms.map((room) => room.name)).toEqual(["Travel", "Finances", "Home", "Garden"])
+    expect(byName(rooms, "Garden").purpose).toBe("Keep track of the garden")
+    expect(rooms.filter((room) => room.name !== "Garden").map((room) => room.purpose)).toEqual(["", "", ""])
 
     const settled = yield* api.rooms.list().pipe(
       Effect.repeat({ until: (all) => byName(all, "Garden").status === "ready", times: 50 })

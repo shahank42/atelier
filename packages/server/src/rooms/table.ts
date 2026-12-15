@@ -14,5 +14,16 @@ export const roomsMigration = Effect.gen(function*() {
   `
 })
 
-export const RoomRow = Schema.Struct({ id: RoomId, name: Schema.String, lifecycle: Schema.String, createdAt: Schema.Int })
+export const roomPurposeMigration = Effect.gen(function*() {
+  const sql = yield* SqlClient.SqlClient
+  yield* sql`ALTER TABLE rooms ADD COLUMN purpose TEXT NOT NULL DEFAULT ''`
+})
+
+export const RoomRow = Schema.Struct({
+  id: RoomId,
+  name: Schema.String,
+  purpose: Schema.String,
+  lifecycle: Schema.String,
+  createdAt: Schema.Int
+})
 export type RoomRow = typeof RoomRow.Type

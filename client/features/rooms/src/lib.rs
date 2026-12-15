@@ -1,13 +1,13 @@
 #![forbid(unsafe_code)]
 
 use client_core::{Intent, Model, RoomStatus};
-use rune::{El, TextEdit, col, row};
+use rune::{El, col, row};
 use ui::{
-    Action, ButtonKind, Draft, Host, Theme, button, count_row, field, nav_row, panel, section,
-    space, title, working_dot,
+    Action, ButtonKind, Host, Theme, button, count_row, nav_row, panel, section, space, title,
+    working_dot,
 };
 
-pub fn rail<H: Host>(t: &Theme, model: &Model, new_room: &TextEdit) -> El {
+pub fn rail<H: Host>(t: &Theme, model: &Model) -> El {
     let mut rooms = col().key("rooms").gap(2.0);
     for (index, room) in model.rooms.iter().enumerate() {
         let selected = model.selected.as_ref() == Some(&room.id);
@@ -37,13 +37,13 @@ pub fn rail<H: Host>(t: &Theme, model: &Model, new_room: &TextEdit) -> El {
             .child(row().px(10.0).pt(space::SM).child(section(t, "Rooms")))
             .child(rooms.grow(1.0).shrink().min_h(0.0))
             .child(
-                field::<H>(
+                button::<H>(
                     t,
                     "new-room",
-                    new_room,
                     "New room",
-                    Draft::NewRoom,
-                    Intent::CreateRoom,
+                    ButtonKind::Quiet,
+                    true,
+                    Action::Dispatch(Intent::OpenNewRoom),
                 )
                 .w_full(),
             )

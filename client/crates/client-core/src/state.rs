@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 
 use crate::api::ApiError;
-use crate::protocol::{Message, Room, RoomId, RoomStatus, ServerEvent};
+use crate::protocol::{Message, Room, RoomDraft, RoomId, RoomStatus, ServerEvent};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ConnectionState {
@@ -16,6 +16,23 @@ pub enum ConnectionState {
 pub enum Thread {
     Loading,
     Ready(Vec<Message>),
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum NewRoom {
+    #[default]
+    Closed,
+    Describing {
+        error: Option<String>,
+    },
+    Drafting,
+    Reviewing {
+        draft: RoomDraft,
+        error: Option<String>,
+    },
+    Saving {
+        draft: RoomDraft,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,7 +70,11 @@ pub fn step_zoom(zoom: f32, dir: i32) -> f32 {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Intent {
     SelectRoom(RoomId),
-    CreateRoom(String),
+    OpenNewRoom,
+    CloseNewRoom,
+    DescribeRoom(String),
+    BackToDescribe,
+    KeepRoom { name: String, purpose: String },
     Send(String),
     ShowTab(PanelTab),
     ToggleSettings,
@@ -68,6 +89,7 @@ pub enum Msg {
     Event(ServerEvent),
     StreamDown(ApiError),
     ThreadLoaded(RoomId, Result<Vec<Message>, ApiError>),
+    RoomDrafted(Result<RoomDraft, ApiError>),
     RoomCreated(Result<Room, ApiError>),
     Sent(Result<Message, ApiError>),
 }
@@ -75,7 +97,10 @@ pub enum Msg {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Cmd {
     LoadThread(RoomId),
-    CreateRoom(String),
+    DraftRoom(String),
+    CreateRoom { name: String, purpose: String },
+    PrefillRoom(RoomDraft),
+    ResetNewRoom,
     Send(RoomId, String),
     SaveAppearance(Appearance),
     SaveZoom(f32),
@@ -92,6 +117,7 @@ pub struct Model {
     pub appearance: Appearance,
     pub settings_open: bool,
     pub zoom: f32,
+    pub new_room: NewRoom,
 }
 
 impl Default for Model {
@@ -106,6 +132,7 @@ impl Default for Model {
             appearance: Appearance::System,
             settings_open: false,
             zoom: 1.0,
+            new_room: NewRoom::Closed,
         }
     }
 }
@@ -130,12 +157,51 @@ impl Model {
     pub fn intent(&mut self, intent: Intent) -> Vec<Cmd> {
         match intent {
             Intent::SelectRoom(id) => self.select(id),
-            Intent::CreateRoom(name) => {
-                let name = name.trim();
-                if name.is_empty() || self.connection != ConnectionState::Online {
+            Intent::OpenNewRoom => {
+                self.new_room = NewRoom::Describing { error: None };
+                vec![Cmd::ResetNewRoom]
+            }
+            Intent::CloseNewRoom => {
+                self.new_room = NewRoom::Closed;
+                Vec::new()
+            }
+            Intent::DescribeRoom(idea) => {
+                let idea = idea.trim();
+                if !matches!(self.new_room, NewRoom::Describing { .. })
+                    || idea.is_empty()
+                    || self.connection != ConnectionState::Online
+                {
                     return Vec::new();
                 }
-                vec![Cmd::CreateRoom(name.to_owned())]
+                self.new_room = NewRoom::Drafting;
+                vec![Cmd::DraftRoom(idea.to_owned())]
+            }
+            Intent::BackToDescribe => {
+                if !matches!(self.new_room, NewRoom::Reviewing { .. }) {
+                    return Vec::new();
+                }
+                self.new_room = NewRoom::Describing { error: None };
+                Vec::new()
+            }
+            Intent::KeepRoom { name, purpose } => {
+                let name = name.trim();
+                if !matches!(self.new_room, NewRoom::Reviewing { .. })
+                    || name.is_empty()
+                    || self.connection != ConnectionState::Online
+                {
+                    return Vec::new();
+                }
+                let draft = RoomDraft {
+                    name: name.to_owned(),
+                    purpose: purpose.trim().to_owned(),
+                };
+                self.new_room = NewRoom::Saving {
+                    draft: draft.clone(),
+                };
+                vec![Cmd::CreateRoom {
+                    name: draft.name,
+                    purpose: draft.purpose,
+                }]
             }
             Intent::Send(body) => {
                 let body = body.trim();
@@ -196,18 +262,59 @@ impl Model {
                 self.notice = Some(err.to_string());
                 Vec::new()
             }
-            Msg::RoomCreated(Ok(room)) => {
-                let id = room.id.clone();
-                self.upsert_room(room);
-                self.select(id)
-            }
             Msg::Sent(Ok(message)) => {
                 self.notice = None;
                 self.push_message(message);
                 Vec::new()
             }
-            Msg::RoomCreated(Err(err)) | Msg::Sent(Err(err)) => {
+            Msg::Sent(Err(err)) => {
                 self.notice = Some(err.to_string());
+                Vec::new()
+            }
+            Msg::RoomDrafted(result) => self.on_room_drafted(result),
+            Msg::RoomCreated(result) => self.on_room_created(result),
+        }
+    }
+
+    /// A draft only matters while the dialog waits for it; a late one is dropped.
+    fn on_room_drafted(&mut self, result: Result<RoomDraft, ApiError>) -> Vec<Cmd> {
+        if !matches!(self.new_room, NewRoom::Drafting) {
+            return Vec::new();
+        }
+        match result {
+            Ok(draft) => {
+                self.new_room = NewRoom::Reviewing {
+                    draft: draft.clone(),
+                    error: None,
+                };
+                vec![Cmd::PrefillRoom(draft)]
+            }
+            Err(err) => {
+                self.new_room = NewRoom::Describing {
+                    error: Some(err.to_string()),
+                };
+                Vec::new()
+            }
+        }
+    }
+
+    /// Only a save in flight may close the dialog or select a room.
+    fn on_room_created(&mut self, result: Result<Room, ApiError>) -> Vec<Cmd> {
+        let NewRoom::Saving { draft } = std::mem::replace(&mut self.new_room, NewRoom::Closed)
+        else {
+            return Vec::new();
+        };
+        match result {
+            Ok(room) => {
+                let id = room.id.clone();
+                self.upsert_room(room);
+                self.select(id)
+            }
+            Err(err) => {
+                self.new_room = NewRoom::Reviewing {
+                    draft,
+                    error: Some(err.to_string()),
+                };
                 Vec::new()
             }
         }
@@ -283,6 +390,25 @@ mod tests {
         serde_json::from_str(json).expect("server event json")
     }
 
+    fn room(json: &str) -> Room {
+        serde_json::from_str(json).expect("room json")
+    }
+
+    fn room_draft(name: &str, purpose: &str) -> RoomDraft {
+        RoomDraft {
+            name: name.to_owned(),
+            purpose: purpose.to_owned(),
+        }
+    }
+
+    fn online() -> Model {
+        let mut model = Model::default();
+        model.apply(Msg::Event(event(
+            r#"{"_tag":"Connected","rooms":[{"id":"r1","name":"Travel","status":"ready","createdAt":1}]}"#,
+        )));
+        model
+    }
+
     #[test]
     fn connect_select_send_and_dedupe_round_trip() {
         let mut model = Model::default();
@@ -335,11 +461,270 @@ mod tests {
         model.intent(Intent::CloseSettings);
         assert!(!model.settings_open);
 
+        assert_eq!(
+            model.selected_room().map(|room| room.purpose.as_str()),
+            Some(""),
+            "a room without a purpose still reads"
+        );
+
         model.apply(Msg::StreamDown(ApiError::Unreachable("down".into())));
         assert!(matches!(model.connection, ConnectionState::Offline { .. }));
         assert!(
-            model.intent(Intent::CreateRoom("Garden".into())).is_empty(),
+            model
+                .intent(Intent::KeepRoom {
+                    name: "Garden".into(),
+                    purpose: String::new(),
+                })
+                .is_empty(),
             "offline blocks creating"
+        );
+    }
+
+    #[test]
+    fn new_room_describe_draft_review_keep() {
+        let mut model = online();
+        assert_eq!(model.intent(Intent::OpenNewRoom), vec![Cmd::ResetNewRoom]);
+        assert_eq!(model.new_room, NewRoom::Describing { error: None });
+
+        assert!(
+            model.intent(Intent::DescribeRoom("   ".into())).is_empty(),
+            "an empty idea asks for nothing"
+        );
+        assert_eq!(
+            model.new_room,
+            NewRoom::Describing { error: None },
+            "an empty idea stays on describe"
+        );
+
+        assert_eq!(
+            model.intent(Intent::DescribeRoom("  Keep track of the garden ".into())),
+            vec![Cmd::DraftRoom("Keep track of the garden".into())]
+        );
+        assert_eq!(model.new_room, NewRoom::Drafting);
+        assert!(
+            model
+                .intent(Intent::DescribeRoom("again".into()))
+                .is_empty(),
+            "describing twice sends nothing while a draft is out"
+        );
+
+        let draft = room_draft("Keep Track Of", "Keep track of the garden");
+        assert_eq!(
+            model.apply(Msg::RoomDrafted(Ok(draft.clone()))),
+            vec![Cmd::PrefillRoom(draft.clone())]
+        );
+        assert_eq!(
+            model.new_room,
+            NewRoom::Reviewing {
+                draft: draft.clone(),
+                error: None
+            }
+        );
+
+        assert!(
+            model
+                .intent(Intent::KeepRoom {
+                    name: "  ".into(),
+                    purpose: "anything".into(),
+                })
+                .is_empty(),
+            "a room needs a name"
+        );
+        assert!(
+            matches!(model.new_room, NewRoom::Reviewing { .. }),
+            "an unnamed room stays in review"
+        );
+
+        assert_eq!(
+            model.intent(Intent::KeepRoom {
+                name: " Garden ".into(),
+                purpose: " Keep track of the garden ".into(),
+            }),
+            vec![Cmd::CreateRoom {
+                name: "Garden".into(),
+                purpose: "Keep track of the garden".into(),
+            }]
+        );
+        assert_eq!(
+            model.new_room,
+            NewRoom::Saving {
+                draft: room_draft("Garden", "Keep track of the garden")
+            }
+        );
+
+        let garden = room(
+            r#"{"id":"r2","name":"Garden","purpose":"Keep track of the garden","status":"ready","createdAt":3}"#,
+        );
+        assert_eq!(
+            model.apply(Msg::RoomCreated(Ok(garden.clone()))),
+            vec![Cmd::LoadThread(garden.id.clone())]
+        );
+        assert_eq!(model.new_room, NewRoom::Closed);
+        assert_eq!(model.selected, Some(garden.id));
+        assert!(model.rooms.iter().any(|room| room.name == "Garden"));
+    }
+
+    #[test]
+    fn failed_draft_returns_to_describe_and_back_keeps_the_idea() {
+        let mut model = online();
+        model.intent(Intent::OpenNewRoom);
+        model.intent(Intent::DescribeRoom("Plan a trip".into()));
+
+        assert!(
+            model
+                .apply(Msg::RoomDrafted(Err(ApiError::Unreachable("down".into()))))
+                .is_empty()
+        );
+        assert_eq!(
+            model.new_room,
+            NewRoom::Describing {
+                error: Some("can't reach Atelier: down".into())
+            }
+        );
+
+        model.intent(Intent::DescribeRoom("Plan a trip".into()));
+        assert_eq!(
+            model.new_room,
+            NewRoom::Drafting,
+            "trying again clears the old error"
+        );
+
+        let draft = room_draft("Plan A Trip", "Plan a trip");
+        model.apply(Msg::RoomDrafted(Ok(draft.clone())));
+        assert!(model.intent(Intent::BackToDescribe).is_empty());
+        assert_eq!(model.new_room, NewRoom::Describing { error: None });
+        assert!(
+            model.intent(Intent::BackToDescribe).is_empty(),
+            "back only leaves review"
+        );
+        assert_eq!(model.new_room, NewRoom::Describing { error: None });
+    }
+
+    #[test]
+    fn failed_create_returns_to_review_with_the_edited_draft() {
+        let mut model = online();
+        model.intent(Intent::OpenNewRoom);
+        model.new_room = NewRoom::Reviewing {
+            draft: room_draft("Garden", "Keep track of the garden"),
+            error: None,
+        };
+        model.intent(Intent::KeepRoom {
+            name: "Garden".into(),
+            purpose: "Keep track of the garden".into(),
+        });
+
+        assert!(
+            model
+                .apply(Msg::RoomCreated(Err(ApiError::Rejected(503))))
+                .is_empty()
+        );
+        assert_eq!(
+            model.new_room,
+            NewRoom::Reviewing {
+                draft: room_draft("Garden", "Keep track of the garden"),
+                error: Some("request refused (503)".into()),
+            },
+            "the edited name and purpose survive a failed save"
+        );
+        assert_eq!(model.rooms.len(), 1, "a failed save adds no room");
+    }
+
+    #[test]
+    fn closing_while_drafting_drops_the_late_draft() {
+        let mut model = online();
+        model.intent(Intent::OpenNewRoom);
+        model.intent(Intent::DescribeRoom("Plan a trip".into()));
+        assert!(model.intent(Intent::CloseNewRoom).is_empty());
+        assert_eq!(model.new_room, NewRoom::Closed);
+
+        assert!(
+            model
+                .apply(Msg::RoomDrafted(Ok(room_draft(
+                    "Plan A Trip",
+                    "Plan a trip"
+                ))))
+                .is_empty()
+        );
+        assert_eq!(
+            model.new_room,
+            NewRoom::Closed,
+            "a late draft must not reopen the dialog"
+        );
+    }
+
+    #[test]
+    fn closing_while_saving_creates_nothing_more() {
+        let mut model = online();
+        model.new_room = NewRoom::Saving {
+            draft: room_draft("Garden", ""),
+        };
+        let selected = model.selected.clone();
+        model.intent(Intent::CloseNewRoom);
+
+        let garden =
+            room(r#"{"id":"r2","name":"Garden","purpose":"","status":"ready","createdAt":3}"#);
+        assert!(model.apply(Msg::RoomCreated(Ok(garden))).is_empty());
+        assert_eq!(model.new_room, NewRoom::Closed);
+        assert_eq!(model.selected, selected, "a late save selects nothing");
+        assert_eq!(model.rooms.len(), 1);
+    }
+
+    #[test]
+    fn late_draft_and_late_create_are_ignored_in_other_states() {
+        let mut model = online();
+        let draft = room_draft("Plan A Trip", "Plan a trip");
+        assert!(
+            model.apply(Msg::RoomDrafted(Ok(draft.clone()))).is_empty(),
+            "a draft with no dialog open is ignored"
+        );
+        assert_eq!(model.new_room, NewRoom::Closed);
+
+        model.new_room = NewRoom::Reviewing { draft, error: None };
+        assert!(
+            model
+                .apply(Msg::RoomDrafted(Ok(room_draft("Other", "Other"))))
+                .is_empty(),
+            "a second draft does not overwrite the review"
+        );
+        assert!(matches!(model.new_room, NewRoom::Reviewing { .. }));
+
+        let garden =
+            room(r#"{"id":"r2","name":"Garden","purpose":"","status":"ready","createdAt":3}"#);
+        assert!(
+            model.apply(Msg::RoomCreated(Ok(garden))).is_empty(),
+            "a save that was never in flight selects nothing"
+        );
+        assert_eq!(model.rooms.len(), 1);
+    }
+
+    #[test]
+    fn offline_blocks_describing_and_keeping() {
+        let mut model = online();
+        model.apply(Msg::StreamDown(ApiError::Unreachable("down".into())));
+
+        model.intent(Intent::OpenNewRoom);
+        assert!(
+            model
+                .intent(Intent::DescribeRoom("Plan a trip".into()))
+                .is_empty()
+        );
+        assert_eq!(model.new_room, NewRoom::Describing { error: None });
+
+        model.new_room = NewRoom::Reviewing {
+            draft: room_draft("Garden", "Keep track of the garden"),
+            error: None,
+        };
+        assert!(
+            model
+                .intent(Intent::KeepRoom {
+                    name: "Garden".into(),
+                    purpose: "Keep track of the garden".into(),
+                })
+                .is_empty()
+        );
+        assert!(
+            matches!(model.new_room, NewRoom::Reviewing { .. }),
+            "offline keeps the review on screen"
         );
     }
 }

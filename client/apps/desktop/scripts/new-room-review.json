@@ -1,0 +1,8 @@
+{"events": [
+  {"t": 0.10, "type": "tap", "key": "room-0", "wait_s": 15},
+  {"t": 0.30, "type": "tap", "key": "new-room", "wait_s": 10},
+  {"t": 0.40, "focus_key": "room-idea", "wait_s": 10},
+  {"t": 0.50, "type": "type", "text": "Plan a birthday party", "every": 0.01},
+  {"t": 0.70, "type": "tap", "key": "room-continue", "wait_s": 10},
+  {"t": 0.80, "focus_key": "room-name", "wait_s": 20}
+]}

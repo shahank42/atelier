@@ -78,7 +78,12 @@ fn header<H: Host>(t: &Theme, model: &Model, name: String, class: SizeClass) -> 
             .child(el().grow(1.0))
             .child(agents);
     }
-    let mut head = row().px(space::XL).gap(space::SM);
+    let mut head = row()
+        .w_full()
+        .max_w(size::READABLE)
+        .center_y()
+        .px(space::XL)
+        .gap(space::SM);
     if !model.rail_open {
         head = head.child(icon_button::<H>(
             t,
@@ -95,7 +100,8 @@ fn header<H: Host>(t: &Theme, model: &Model, name: String, class: SizeClass) -> 
     if matches!(class, SizeClass::Medium) {
         head = head.child(el().grow(1.0)).child(agents);
     }
-    head
+    // the same column as the thread, so the title lines up with the messages
+    row().w_full().justify_center().center_y().child(head)
 }
 
 pub fn front_desk<H: Host>(t: &Theme, model: &Model, draft: &TextEdit, class: SizeClass) -> El {

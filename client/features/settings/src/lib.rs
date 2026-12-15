@@ -45,43 +45,58 @@ pub fn page<H: Host>(t: &Theme, model: &Model, size: SizeClass) -> El {
             Intent::SetAppearance,
         ),
     );
-    let zoom = row()
-        .gap(space::XS)
-        .center_y()
-        .child(icon_button::<H>(
-            t,
-            "zoom-out",
-            &icons::MINUS,
-            "Smaller",
-            model.zoom > ZOOM_LEVELS[0],
-            Action::Dispatch(Intent::Zoom(-1)),
-        ))
-        .child(row().key("zoom-level").w(48.0).center().child(label(
-            t,
-            format!("{:.0}%", model.zoom * 100.0),
-            Tone::Strong,
-        )))
-        .child(icon_button::<H>(
-            t,
-            "zoom-in",
-            &icons::PLUS,
-            "Larger",
-            model.zoom < ZOOM_LEVELS[ZOOM_LEVELS.len() - 1],
-            Action::Dispatch(Intent::Zoom(1)),
-        ))
-        .child(button::<H>(
-            t,
-            "zoom-reset",
-            "Reset",
-            ButtonKind::Quiet,
-            (model.zoom - 1.0).abs() > f32::EPSILON,
-            Action::Dispatch(Intent::Zoom(0)),
-        ));
+    let minus = icon_button::<H>(
+        t,
+        "zoom-out",
+        &icons::MINUS,
+        "Smaller",
+        model.zoom > ZOOM_LEVELS[0],
+        Action::Dispatch(Intent::Zoom(-1)),
+    );
+    let level = row().key("zoom-level").w(48.0).center().child(label(
+        t,
+        format!("{:.0}%", model.zoom * 100.0),
+        Tone::Strong,
+    ));
+    let plus = icon_button::<H>(
+        t,
+        "zoom-in",
+        &icons::PLUS,
+        "Larger",
+        model.zoom < ZOOM_LEVELS[ZOOM_LEVELS.len() - 1],
+        Action::Dispatch(Intent::Zoom(1)),
+    );
+    let reset = button::<H>(
+        t,
+        "zoom-reset",
+        "Reset",
+        ButtonKind::Quiet,
+        (model.zoom - 1.0).abs() > f32::EPSILON,
+        Action::Dispatch(Intent::Zoom(0)),
+    );
+    let zoom = if size == SizeClass::Compact {
+        // four equal touch cells across the card
+        row().w_full().center_y().children(
+            [minus, level, plus, reset].map(|cell| row().grow(1.0).justify_center().child(cell)),
+        )
+    } else {
+        row()
+            .gap(space::XS)
+            .center_y()
+            .child(minus)
+            .child(level)
+            .child(plus)
+            .child(reset)
+    };
     let zoom_row = setting(
         t,
         size,
         "Text and interface size",
-        "Ctrl and + or − change it, Ctrl 0 resets",
+        if size == SizeClass::Compact {
+            "Make text and buttons bigger or smaller"
+        } else {
+            "Ctrl and + or − change it, Ctrl 0 resets"
+        },
         zoom,
     );
     let compact = size == SizeClass::Compact;

@@ -74,7 +74,7 @@ pub fn delete_dialog<H: Host>(t: &Theme, model: &Model, layer: &mut Vec<El>) {
             t,
             "confirm-delete",
             "Delete",
-            ButtonKind::Primary,
+            ButtonKind::Danger,
             true,
             Action::Dispatch(Intent::ConfirmDeleteRoom),
         ));

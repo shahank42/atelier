@@ -3,7 +3,8 @@
 use client_core::{Appearance, Intent, Model, ZOOM_LEVELS};
 use rune::{El, col, row};
 use ui::{
-    Action, ButtonKind, Host, Theme, Tone, body, button, label, panel, segmented, space, title,
+    Action, ButtonKind, Host, Theme, Tone, body, button, icon_button, icon_text_button, icons,
+    label, panel, segmented, space, title,
 };
 
 const APPEARANCE: &[(Appearance, &str)] = &[
@@ -55,11 +56,11 @@ pub fn page<H: Host>(t: &Theme, model: &Model) -> El {
             row()
                 .gap(space::XS)
                 .center_y()
-                .child(button::<H>(
+                .child(icon_button::<H>(
                     t,
                     "zoom-out",
-                    "−",
-                    ButtonKind::Quiet,
+                    &icons::MINUS,
+                    "Smaller",
                     model.zoom > ZOOM_LEVELS[0],
                     Action::Dispatch(Intent::Zoom(-1)),
                 ))
@@ -68,11 +69,11 @@ pub fn page<H: Host>(t: &Theme, model: &Model) -> El {
                     format!("{:.0}%", model.zoom * 100.0),
                     Tone::Strong,
                 )))
-                .child(button::<H>(
+                .child(icon_button::<H>(
                     t,
                     "zoom-in",
-                    "+",
-                    ButtonKind::Quiet,
+                    &icons::PLUS,
+                    "Larger",
                     model.zoom < ZOOM_LEVELS[ZOOM_LEVELS.len() - 1],
                     Action::Dispatch(Intent::Zoom(1)),
                 ))
@@ -90,9 +91,10 @@ pub fn page<H: Host>(t: &Theme, model: &Model) -> El {
         .w_full()
         .gap(space::MD)
         .center_y()
-        .child(button::<H>(
+        .child(icon_text_button::<H>(
             t,
             "settings-back",
+            &icons::BACK,
             "Back",
             ButtonKind::Quiet,
             true,

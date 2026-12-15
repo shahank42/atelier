@@ -12,6 +12,22 @@ const fail = (message: string): never => {
   throw new Error(`desktop e2e: ${message}`)
 }
 
+type Room = { id: string; name: string; purpose: string; status: string; pinned: boolean; createdAt: number }
+type Message = { author: string; body: string }
+
+const listRooms = async (): Promise<Array<Room>> => (await fetch(`${api}/rooms`)).json() as Promise<Array<Room>>
+// The rail's order: pinned rooms first, then the rest, each by creation time.
+const railOrder = (rooms: Array<Room>): Array<Room> =>
+  rooms.toSorted((a, b) => Number(b.pinned) - Number(a.pinned) || a.createdAt - b.createdAt)
+const settle = async <T>(read: () => Promise<T>, done: (value: T) => boolean): Promise<T> => {
+  let value = await read()
+  for (let i = 0; i < 20 && !done(value); i++) {
+    await Bun.sleep(250)
+    value = await read()
+  }
+  return value
+}
+
 const build = Bun.spawnSync(["cargo", "build", "--workspace"], { cwd: join(root, "client"), stdio: ["ignore", "inherit", "inherit"] })
 if (build.exitCode !== 0) fail("cargo build failed")
 
@@ -48,39 +64,42 @@ try {
   }
   const script = (name: string): string => join(root, "client/apps/desktop/scripts", name)
 
+  // New room -> Continue creates the room at once and selects it; then a message is sent in it.
   const shot = join(work, "round-trip.png")
   const tree = join(work, "tree.json")
   desktop("round-trip", ["--script", script("round-trip.json"), "--snap", shot, "--tree", tree])
 
+  const garden = (await listRooms()).find((room) => room.purpose === "Keep track of the garden")
+    ?? fail(`no room has purpose "Keep track of the garden"`)
+  if (garden.status !== "ready") fail(`${garden.name} is ${garden.status}, expected ready`)
+  const thread = (await (await fetch(`${api}/rooms/${garden.id}/messages`)).json()) as Array<Message>
+  const authors = thread.map((message) => message.author).join(",")
+  if (authors !== "you,front_desk" || thread[0]?.body !== "Plant tomatoes in May") fail(`unexpected thread ${JSON.stringify(thread)}`)
+
   const roundTrip = rendered(tree)
-  for (const expected of ["Travel", "Finances", "Home", "Garden", "Needs You", "Plant tomatoes in May", "[placeholder reply] Saved to Garden.", "Connected", "Ready"]) {
+  for (const expected of [
+    "Travel",
+    "Finances",
+    "Home",
+    garden.name,
+    "Needs You",
+    "Agents",
+    "Plant tomatoes in May",
+    `[placeholder reply] Saved to ${garden.name}.`
+  ]) {
     if (!roundTrip.texts.has(expected)) fail(`tree is missing "${expected}"`)
   }
   if (roundTrip.warnings.length > 0) fail(`layout warnings: ${JSON.stringify(roundTrip.warnings)}`)
 
-  const rooms = (await (await fetch(`${api}/rooms`)).json()) as Array<{ id: string; name: string; purpose: string; status: string }>
-  const garden = rooms.find((room) => room.name === "Garden") ?? fail("Garden was not persisted")
-  if (garden.status !== "ready") fail(`Garden is ${garden.status}, expected ready`)
-  if (garden.purpose !== "Keep track of the garden") {
-    fail(`Garden's purpose is ${JSON.stringify(garden.purpose)}, expected "Keep track of the garden"`)
-  }
-  const thread = (await (await fetch(`${api}/rooms/${garden.id}/messages`)).json()) as Array<{ author: string; body: string }>
-  const authors = thread.map((message) => message.author).join(",")
-  if (authors !== "you,front_desk" || thread[0]?.body !== "Plant tomatoes in May") fail(`unexpected thread ${JSON.stringify(thread)}`)
-
   const newRoomShot = join(work, "new-room.png")
   desktop("new room", ["--scene", "new-room", "--snap", newRoomShot])
 
-  const reviewShot = join(work, "new-room-review.png")
-  const reviewTree = join(work, "new-room-review.tree.json")
-  desktop("new room review", ["--script", script("new-room-review.json"), "--snap", reviewShot, "--tree", reviewTree])
-  const review = rendered(reviewTree)
-  if (!review.texts.has("Keep this room")) fail(`review step is missing "Keep this room": ${JSON.stringify([...review.texts])}`)
-  if (review.warnings.length > 0) fail(`layout warnings: ${JSON.stringify(review.warnings)}`)
-
   const menuTree = join(work, "menu-new-room.tree.json")
   desktop("menu new room", ["--script", script("menu-new-room.json"), "--tree", menuTree])
-  if (!rendered(menuTree).texts.has("Nothing is saved until you press Keep")) fail("File > New room in the app menu did not open the new-room dialog")
+  if (!rendered(menuTree).texts.has("Continue")) fail("File > New room in the app menu did not open the new-room dialog")
+
+  const roomMenuShot = join(work, "room-menu.png")
+  desktop("room menu", ["--script", script("room-menu.json"), "--snap", roomMenuShot])
 
   const settingsShot = join(work, "settings.png")
   desktop("settings", ["--scene", "light", "--script", script("settings.json"), "--snap", settingsShot])
@@ -89,42 +108,84 @@ try {
     fail(`Ctrl+, then Dark then Ctrl+= twice should save dark at 1.25, got ${JSON.stringify(saved)}`)
   }
 
-  // Motion gate: each interaction must add no animating frames over an idle baseline with the same timeline.
-  const motionFrames = (name: string): { animating: number; frames: number } => {
-    const run = Bun.spawnSync([join(root, "client/target/debug/atelier-desktop"), "--script", script(`motion-${name}.json`)], {
+  // Motion gate: nothing may move. rune flags the frame a menu, dialog or panel lands in as
+  // "animating" even when it lands whole, and its tree reports targets rather than what is drawn,
+  // so judge pixels. A change may land in one step (a hover clearing a frame later is fine); motion
+  // is the picture still changing after that, so the two frames after each flagged one must match.
+  const frameTimes = Array.from({ length: 160 }, (_, i) => 0.3 + i / 60)
+  const desktopRun = (args: Array<string>): void => {
+    const run = Bun.spawnSync([join(root, "client/target/debug/atelier-desktop"), ...args], {
       env: { ...process.env, ATELIER_API: api, ATELIER_PREFS: prefs },
-      stdout: "pipe",
-      stderr: "pipe"
+      stdout: "ignore",
+      stderr: "ignore"
     })
-    const log = `${run.stdout.toString()}${run.stderr.toString()}`
-    process.stderr.write(log.split("\n").filter((line) => line.startsWith("rune: ")).join("\n") + "\n")
-    if (run.exitCode !== 0) fail(`motion ${name} run exited with ${run.exitCode}`)
-    const animating = /rune: animating frames (\d+)/.exec(log) ?? fail(`motion ${name} printed no animating count`)
-    const frames = /rune: (\d+) frames at/.exec(log) ?? fail(`motion ${name} printed no frame count`)
-    return { animating: Number(animating[1]), frames: Number(frames[1]) }
+    if (run.exitCode !== 0) fail(`${args.join(" ")} exited with ${run.exitCode}`)
   }
-  motionFrames("baseline") // warm-up: the first idle run after boot animates more frames
-  const idle = motionFrames("baseline")
-  // The modal's focus trap flags one frame on open and one on close; a tree diff of those frames
-  // shows nothing drawn changes (the dialog lands at full opacity and size in its first frame).
-  const flaggedButStill: Record<string, number> = { "new-room": 2 }
+  const pixels = (name: string, at: number): string => {
+    const png = join(work, `motion-${name}-${at.toFixed(4)}.png`)
+    desktopRun(["--script", script(`motion-${name}.json`), "--at", at.toFixed(4), "--snap", png])
+    return new Bun.CryptoHasher("sha256").update(readFileSync(png)).digest("hex")
+  }
+  // Each run replays a script from the server's current rooms, and a run stopped mid-script leaves
+  // its pins behind (the script unpins only at its end). Every run therefore starts from no pins.
+  const resetPins = async (): Promise<void> => {
+    for (const room of await listRooms()) {
+      if (!room.pinned) continue
+      await fetch(`${api}/rooms/${room.id}/pin`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ pinned: false })
+      })
+    }
+  }
+  const moving = async (name: string): Promise<Array<string>> => {
+    const out = join(work, `motion-${name}.json`)
+    await resetPins()
+    desktopRun(["--script", script(`motion-${name}.json`), "--tree", out, "--tree-at", frameTimes.map((at) => at.toFixed(4)).join(",")])
+    const flagged = frameTimes.filter((_, i) =>
+      (JSON.parse(readFileSync(out.replace(/\.json$/, `.${i}.json`), "utf8")) as { animating: boolean }).animating
+    )
+    const found: Array<string> = []
+    for (const at of flagged) {
+      await resetPins()
+      const first = pixels(name, at + 1 / 60)
+      await resetPins()
+      if (first !== pixels(name, at + 2 / 60)) found.push(`moves at ${at.toFixed(3)}s`)
+    }
+    return found
+  }
   const motionFailures: Array<string> = []
-  for (const name of ["tabs", "rooms", "settings", "new-room", "menu"]) {
-    const run = motionFrames(name)
-    if (run.frames !== idle.frames) fail(`motion ${name} rendered ${run.frames} frames, baseline ${idle.frames}; timelines differ`)
-    const extra = run.animating - idle.animating - (flaggedButStill[name] ?? 0)
-    if (extra > 0) motionFailures.push(`motion ${name} has ${extra} animating frames (${run.animating} vs baseline ${idle.animating})`)
-    process.stdout.write(`desktop e2e: motion ${name} adds ${extra} animating frames (${run.animating} vs baseline ${idle.animating})\n`)
+  // pin: right-click room-1 > Pin, then right-click the pinned room (now room-0) > Unpin, so the list ends as it began.
+  for (const name of ["rail", "rooms", "room-menu", "pin", "settings", "new-room", "app-menu"]) {
+    const found = await moving(name)
+    if (found.length > 0) motionFailures.push(`motion ${name}: ${found.slice(0, 3).join("; ")}`)
+    process.stdout.write(`desktop e2e: motion ${name}: ${found.length} moving elements\n`)
   }
-
   if (motionFailures.length > 0) fail(motionFailures.join("; "))
+
+  // Pin from the room's right-click menu must persist; the room moves to the top of the rail.
+  const pinTarget = railOrder(await listRooms())[1] ?? fail("need a second room to pin")
+  desktop("pin room", ["--script", script("pin-room.json")])
+  const pinned = await settle(
+    async () => (await listRooms()).find((room) => room.id === pinTarget.id),
+    (room) => room?.pinned === true
+  )
+  if (pinned?.pinned !== true) fail(`right-click > Pin on ${pinTarget.name} did not persist`)
+
+  // Delete from the right-click menu, then confirm; the room and its messages are gone.
+  const doomed = railOrder(await listRooms())[1] ?? fail("need a second room to delete")
+  const countBefore = (await listRooms()).length
+  desktop("delete room", ["--script", script("delete-room.json")])
+  const remaining = await settle(listRooms, (rooms) => !rooms.some((room) => room.id === doomed.id))
+  if (remaining.some((room) => room.id === doomed.id)) fail(`right-click > Delete > confirm did not remove ${doomed.name}`)
+  if (remaining.length !== countBefore - 1) fail(`expected ${countBefore - 1} rooms after delete, got ${remaining.length}`)
+
   mkdirSync(artifacts, { recursive: true })
   copyFileSync(shot, join(artifacts, "desktop-round-trip.png"))
   copyFileSync(tree, join(artifacts, "desktop-round-trip.tree.json"))
   copyFileSync(settingsShot, join(artifacts, "desktop-settings.png"))
   copyFileSync(newRoomShot, join(artifacts, "desktop-new-room.png"))
-  copyFileSync(reviewShot, join(artifacts, "desktop-new-room-review.png"))
-  copyFileSync(reviewTree, join(artifacts, "desktop-new-room-review.tree.json"))
+  copyFileSync(roomMenuShot, join(artifacts, "desktop-room-menu.png"))
   process.stdout.write("desktop e2e: ok (screenshots at .artifacts/desktop-*.png)\n")
 } finally {
   server.kill()

@@ -18,6 +18,7 @@ export class Room extends Schema.Class<Room, { readonly brand: unique symbol }>(
   name: RoomName,
   purpose: RoomPurpose,
   status: RoomStatus,
+  pinned: Schema.Boolean,
   createdAt: Schema.Int
 }) {}
 
@@ -25,6 +26,12 @@ export class RoomDraft extends Schema.Class<RoomDraft, { readonly brand: unique 
   name: RoomName,
   purpose: RoomPurpose
 }) {}
+
+export class RoomBusy extends Schema.TaggedError<RoomBusy, { readonly brand: unique symbol }>()(
+  "RoomBusy",
+  { roomId: RoomId },
+  { httpApiStatus: 409 }
+) {}
 
 export class RoomNotFound extends Schema.TaggedError<RoomNotFound, { readonly brand: unique symbol }>()(
   "RoomNotFound",
@@ -41,4 +48,19 @@ export class RoomsGroup extends HttpApiGroup.make("rooms")
     })
   )
   .add(HttpApiEndpoint.post("draft", "/rooms/drafts", { payload: Schema.Struct({ idea: RoomIdea }), success: RoomDraft }))
+  .add(
+    HttpApiEndpoint.post("pin", "/rooms/:roomId/pin", {
+      params: { roomId: RoomId },
+      payload: Schema.Struct({ pinned: Schema.Boolean }),
+      success: Room,
+      error: RoomNotFound
+    })
+  )
+  .add(
+    HttpApiEndpoint.delete("remove", "/rooms/:roomId", {
+      params: { roomId: RoomId },
+      success: Schema.Void,
+      error: [RoomNotFound, RoomBusy]
+    })
+  )
 {}

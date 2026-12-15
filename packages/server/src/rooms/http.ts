@@ -10,6 +10,8 @@ export const RoomsHttp = HttpApiBuilder.group(AtelierApi, "rooms", Effect.fn(fun
   return handlers.handleAll({
     list: () => rooms.list,
     create: ({ payload }) => rooms.create(payload.name, payload.purpose),
-    draft: ({ payload }) => drafter.draft(payload.idea)
+    draft: ({ payload }) => drafter.draft(payload.idea),
+    pin: ({ params, payload }) => rooms.pin(params.roomId, payload.pinned),
+    remove: ({ params }) => rooms.remove(params.roomId)
   })
 }))

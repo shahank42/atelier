@@ -22,6 +22,12 @@ const bootServer = (gate: Latch.Latch) =>
 
 const client = HttpApiClient.make(AtelierApi)
 
+const byId = (rooms: ReadonlyArray<Room>, id: Room["id"]) => {
+  const room = rooms.find((candidate) => candidate.id === id)
+  expect(room).toBeDefined()
+  return room!
+}
+
 const byName = (rooms: ReadonlyArray<Room>, name: string) => {
   const room = rooms.find((candidate) => candidate.name === name)
   expect(room).toBeDefined()
@@ -122,4 +128,65 @@ test("rooms persist messages, isolate rooms, and walk the ready/working lifecycl
     expect(missing._tag).toBe("RoomNotFound")
   })))
 
+})
+
+test("rooms can be pinned and deleted, but a working room cannot be deleted", async () => {
+  process.env.ATELIER_DB = join(mkdtempSync(join(tmpdir(), "atelier-pin-")), "atelier.db")
+
+  await Effect.runPromise(Effect.scoped(Effect.gen(function*() {
+    const gate = yield* Latch.make(false)
+    const context = yield* Layer.build(bootServer(gate))
+    const api = yield* client.pipe(Effect.provide(context))
+
+    const starters = yield* api.rooms.list()
+    expect(starters.every((room) => room.pinned === false)).toBe(true)
+    const travel = byName(starters, "Travel")
+
+    const connected = yield* Deferred.make<void>()
+    const events = yield* Stream.unwrap(api.events()).pipe(
+      Stream.tap((event) => event._tag === "Connected" ? Deferred.succeed(connected, undefined) : Effect.void),
+      Stream.takeUntil((event: ServerEvent) => event._tag === "RoomDeleted"),
+      Stream.runCollect,
+      Effect.forkScoped
+    )
+    yield* Deferred.await(connected)
+
+    const pinned = yield* api.rooms.pin({ params: { roomId: travel.id }, payload: { pinned: true } })
+    expect(pinned.pinned).toBe(true)
+    expect(byName(yield* api.rooms.list(), "Travel").pinned).toBe(true)
+
+    const unpinned = yield* api.rooms.pin({ params: { roomId: travel.id }, payload: { pinned: false } })
+    expect(unpinned.pinned).toBe(false)
+
+    const missingPin = yield* api.rooms.pin({ params: { roomId: "no-such-room" as Room["id"] }, payload: { pinned: true } }).pipe(Effect.flip)
+    expect(missingPin._tag).toBe("RoomNotFound")
+
+    const garden = yield* api.rooms.create({ payload: { name: "Pottery", purpose: "" } })
+    yield* api.frontDesk.send({ params: { roomId: garden.id }, payload: { body: "Plant tomatoes" } })
+    const busy = yield* api.rooms.remove({ params: { roomId: garden.id } }).pipe(Effect.flip)
+    expect(busy._tag).toBe("RoomBusy")
+    expect(byId(yield* api.rooms.list(), garden.id).status).toBe("working")
+
+    yield* gate.open
+    yield* api.rooms.list().pipe(
+      Effect.repeat({ until: (all) => byId(all, garden.id).status === "ready", times: 50 })
+    )
+    yield* api.rooms.remove({ params: { roomId: garden.id } })
+    expect((yield* api.rooms.list()).some((room) => room.id === garden.id)).toBe(false)
+    expect(yield* api.frontDesk.messages({ params: { roomId: garden.id } }).pipe(Effect.flip)).toMatchObject({ _tag: "RoomNotFound" })
+
+    const seen = yield* Fiber.join(events)
+    expect(seen.map((event) => event._tag)).toEqual([
+      "Connected",
+      "RoomUpdated",
+      "RoomUpdated",
+      "RoomCreated",
+      "RoomStatusChanged",
+      "MessageAdded",
+      "RoomStatusChanged",
+      "MessageAdded",
+      "RoomDeleted"
+    ])
+    expect(seen.at(-1)).toEqual({ _tag: "RoomDeleted", roomId: garden.id })
+  })))
 })

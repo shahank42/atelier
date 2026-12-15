@@ -19,11 +19,17 @@ export const roomPurposeMigration = Effect.gen(function*() {
   yield* sql`ALTER TABLE rooms ADD COLUMN purpose TEXT NOT NULL DEFAULT ''`
 })
 
+export const roomPinnedMigration = Effect.gen(function*() {
+  const sql = yield* SqlClient.SqlClient
+  yield* sql`ALTER TABLE rooms ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0`
+})
+
 export const RoomRow = Schema.Struct({
   id: RoomId,
   name: Schema.String,
   purpose: Schema.String,
   lifecycle: Schema.String,
+  pinned: Schema.Int,
   createdAt: Schema.Int
 })
 export type RoomRow = typeof RoomRow.Type

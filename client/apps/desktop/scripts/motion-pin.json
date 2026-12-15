@@ -1,0 +1,38 @@
+{
+  "events": [
+    {
+      "t": 0.1,
+      "type": "tap",
+      "key": "room-0",
+      "wait_s": 15
+    },
+    {
+      "t": 0.5,
+      "type": "secondary-click",
+      "key": "room-1",
+      "wait_s": 5
+    },
+    {
+      "t": 0.7,
+      "type": "tap",
+      "key": "room-1-pin",
+      "wait_s": 5
+    },
+    {
+      "t": 1,
+      "type": "secondary-click",
+      "key": "room-0",
+      "wait_s": 5
+    },
+    {
+      "t": 1.3,
+      "type": "tap",
+      "key": "room-0-pin",
+      "wait_s": 5
+    },
+    {
+      "t": 3,
+      "focus": false
+    }
+  ]
+}

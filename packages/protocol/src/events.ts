@@ -6,6 +6,8 @@ import { Room, RoomId, RoomStatus } from "./rooms.ts"
 export const ServerEvent = Schema.Union([
   Schema.TaggedStruct("Connected", { rooms: Schema.Array(Room) }),
   Schema.TaggedStruct("RoomCreated", { room: Room }),
+  Schema.TaggedStruct("RoomUpdated", { room: Room }),
+  Schema.TaggedStruct("RoomDeleted", { roomId: RoomId }),
   Schema.TaggedStruct("RoomStatusChanged", { roomId: RoomId, status: RoomStatus }),
   Schema.TaggedStruct("MessageAdded", { message: Message })
 ])

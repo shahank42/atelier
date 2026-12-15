@@ -1,0 +1,26 @@
+{
+  "events": [
+    {
+      "t": 0.1,
+      "type": "tap",
+      "key": "room-0",
+      "wait_s": 15
+    },
+    {
+      "t": 0.5,
+      "type": "key",
+      "name": "b",
+      "cmd": true
+    },
+    {
+      "t": 0.8,
+      "type": "tap",
+      "key": "rail-toggle",
+      "wait_s": 5
+    },
+    {
+      "t": 3,
+      "focus": false
+    }
+  ]
+}

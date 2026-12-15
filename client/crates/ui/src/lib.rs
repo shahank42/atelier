@@ -4,10 +4,10 @@
 use client_core::Intent;
 use rune::{Anim, Color, El, Shadow, Spring, TextEdit, TextStyle, col, el, row, text};
 use rune_kit::{
-    Badge, BadgeVariant, Button, ButtonVariant, Dialog, Field, Kit, SegmentedControl, TextArea,
-    TextInput,
+    Badge, BadgeVariant, Button, ButtonVariant, Dialog, Kit, SegmentedControl, TextArea, TextInput,
 };
 
+pub mod context;
 pub mod icons;
 
 pub mod space {
@@ -97,8 +97,6 @@ pub enum Status {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Draft {
     RoomIdea,
-    RoomName,
-    RoomPurpose,
     Composer,
 }
 
@@ -106,8 +104,6 @@ pub enum Draft {
 pub enum Action {
     Dispatch(Intent),
     Submit(Draft, fn(String) -> Intent),
-    /// Keeps the new room from the name and purpose drafts.
-    KeepRoom,
 }
 
 pub trait Host: 'static {
@@ -124,11 +120,6 @@ pub trait Host: 'static {
                 if self.dispatch(to_intent(text)) {
                     *self.draft(*draft) = TextEdit::new("");
                 }
-            }
-            Action::KeepRoom => {
-                let name = self.draft(Draft::RoomName).text.trim().to_owned();
-                let purpose = self.draft(Draft::RoomPurpose).text.trim().to_owned();
-                self.dispatch(Intent::KeepRoom { name, purpose });
             }
         }
     }
@@ -332,29 +323,6 @@ pub fn error_line(t: &Theme, message: impl Into<String>) -> El {
     body(t, message, Tone::Danger)
 }
 
-/// A field with a visible label above it, for forms where the placeholder is not the label.
-pub fn labelled_field<H: Host>(
-    t: &Theme,
-    key: &str,
-    name: &str,
-    edit: &TextEdit,
-    placeholder: &str,
-    draft: Draft,
-) -> El {
-    Field::new()
-        .label(name)
-        .control(
-            TextInput::new(edit)
-                .label(name)
-                .placeholder(placeholder)
-                .width(None)
-                .on_edit(move |host: &mut H| host.draft(draft))
-                .build(&t.kit)
-                .key(key.to_owned()),
-        )
-        .build(&t.kit)
-}
-
 pub fn field<H: Host>(
     t: &Theme,
     key: &str,
@@ -440,8 +408,14 @@ pub struct DialogSpec<'a> {
 
 pub fn dialog<H: Host>(t: &Theme, spec: DialogSpec<'_>, body: El, layer: &mut Vec<El>) {
     let close = spec.close;
-    Dialog::new(spec.key, spec.title)
-        .description(spec.description)
+    let dialog = Dialog::new(spec.key, spec.title);
+    // an empty description draws nothing rather than a blank line
+    let dialog = if spec.description.is_empty() {
+        dialog
+    } else {
+        dialog.description(spec.description)
+    };
+    dialog
         .width(520.0)
         .fit()
         .open(spec.open)
@@ -459,30 +433,34 @@ pub fn app_menu<H: Host>(
     section: Option<&str>,
     layer: &mut Vec<El>,
 ) -> El {
-    let bar = || el().w(12.0).h(1.5).radius(1.0).fill(t.kit.c.text_muted);
-    let hamburger = col()
-        .w(12.0)
-        .h(9.0)
-        .justify_between()
-        .child(bar())
-        .child(bar())
-        .child(bar());
     let trigger = row()
         .key("app-menu")
         .label("Menu")
         .w(28.0)
         .h(28.0)
         .px(8.0)
-        .center_y()
+        .center()
         .radius(ROW_RADIUS)
         .hover(t.kit.c.hover)
         .press(t.kit.c.pressed)
         .press_motion(Anim::INSTANT, Anim::INSTANT)
-        .child(hamburger);
+        .child(glyph(t, &icons::MENU, 16.0, Tone::Muted));
 
     let file = vec![
-        menu_item::<H>("menu-new-room", "New room", "Ctrl+N", Intent::OpenNewRoom),
-        menu_item::<H>("menu-settings", "Settings", "Ctrl+,", Intent::OpenSettings),
+        menu_item::<H>(
+            "menu-new-room",
+            "New room",
+            &icons::PLUS,
+            "Ctrl+N",
+            Intent::OpenNewRoom,
+        ),
+        menu_item::<H>(
+            "menu-settings",
+            "Settings",
+            &icons::SETTINGS,
+            "Ctrl+,",
+            Intent::OpenSettings,
+        ),
     ];
     let menu = rune_kit::Menu::new("app-menu").item(submenu::<H>(
         "file",
@@ -505,11 +483,13 @@ pub fn app_menu<H: Host>(
 fn menu_item<H: Host>(
     key: &str,
     name: &str,
+    icon: &'static rune::Icon,
     shortcut: &str,
     intent: Intent,
 ) -> rune_kit::MenuEntry {
     let item = rune_kit::MenuItem::new(name)
         .key(key.to_owned())
+        .icon(icon)
         .shortcut(shortcut.to_owned());
     rune_kit::MenuEntry::item(item.on_select(move |host: &mut H| {
         host.dispatch(intent.clone());
@@ -535,6 +515,42 @@ pub fn glyph(t: &Theme, icon: &'static rune::Icon, size: f32, emphasis: Tone) ->
     rune::icon(icon, size).color(tone(t, emphasis))
 }
 
+/// A thin strip between two panels that drags one panel's width. It is invisible at rest and shows a
+/// 1 point line on hover and during the drag. `sign` is +1 when dragging right grows the panel on
+/// the left, and -1 when dragging left grows the panel on the right.
+pub fn resize_handle<H: Host>(
+    t: &Theme,
+    key: &str,
+    width: f32,
+    sign: f32,
+    to_intent: fn(f32) -> Intent,
+) -> El {
+    let line = el()
+        .w(1.0)
+        .h_full()
+        .fill(t.kit.c.border_strong)
+        .group_opacity(0.0, 1.0);
+    row()
+        .key(key.to_owned())
+        .w(6.0)
+        .mx(1.0)
+        .h_full()
+        .justify_center()
+        .hover_group()
+        .cursor(rune::Cursor::ResizeEw)
+        .on_drag::<H>(move |host, drag, _tx| {
+            // The width when the press lands; later moves are measured from it.
+            if matches!(drag.phase, rune::Phase::Down) {
+                drag.data = width;
+            }
+            if drag.cancelled() {
+                return;
+            }
+            host.dispatch(to_intent(drag.data + sign * drag.dx));
+        })
+        .child(line)
+}
+
 /// A square icon-only button. `name` is its accessible name and hover help.
 pub fn icon_button<H: Host>(
     t: &Theme,
@@ -545,6 +561,7 @@ pub fn icon_button<H: Host>(
     action: Action,
 ) -> El {
     rune_kit::IconButton::new(icon)
+        .variant(rune_kit::IconButtonVariant::Ghost)
         .label(name)
         .help(name)
         .disabled(!enabled)

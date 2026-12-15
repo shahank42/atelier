@@ -6,18 +6,18 @@ use std::time::Duration;
 use client_core::{Api, Appearance, Cmd, Intent, Model, Msg, NewRoom, Page, ZOOM_LEVELS};
 use rune::prefs::Prefs;
 use rune::{AppSpec, Cx, El, Key, KeyEvent, TextEdit, Tx, Waker, col, row};
-use ui::{Draft, Host, Theme, space};
+use ui::{Draft, Host, Theme, resize_handle, space};
 
 const NARROW_BELOW: f32 = 760.0;
 const APPEARANCE: &str = "appearance";
 const ZOOM: &str = "zoom";
+const RAIL_WIDTH: &str = "rail_width";
+const PANEL_WIDTH: &str = "panel_width";
 
 struct State {
     model: Model,
     api: Api,
     idea: TextEdit,
-    name: TextEdit,
-    purpose: TextEdit,
     composer: TextEdit,
     outbox: Sender<Msg>,
     inbox: Receiver<Msg>,
@@ -32,7 +32,7 @@ impl Default for State {
             std::env::var("ATELIER_API").unwrap_or_else(|_| "http://127.0.0.1:4319".to_owned());
         let prefs =
             std::env::var("ATELIER_PREFS").map_or_else(|_| Prefs::open("atelier"), Prefs::at);
-        let model = Model {
+        let mut model = Model {
             appearance: prefs.get(APPEARANCE).unwrap_or_default(),
             zoom: prefs
                 .get::<f32>(ZOOM)
@@ -40,12 +40,17 @@ impl Default for State {
                 .clamp(ZOOM_LEVELS[0], ZOOM_LEVELS[ZOOM_LEVELS.len() - 1]),
             ..Model::default()
         };
+        // The model clamps saved widths to its ranges; the command it returns is not saved again.
+        model.intent(Intent::ResizeRail(
+            prefs.get(RAIL_WIDTH).unwrap_or(model.rail_width),
+        ));
+        model.intent(Intent::ResizePanel(
+            prefs.get(PANEL_WIDTH).unwrap_or(model.panel_width),
+        ));
         Self {
             model,
             api: Api::new(base),
             idea: TextEdit::new(""),
-            name: TextEdit::new(""),
-            purpose: TextEdit::new(""),
             composer: TextEdit::new(""),
             outbox,
             inbox,
@@ -78,9 +83,11 @@ impl State {
                         Msg::RoomCreated(api.create_room(&name, &purpose))
                     }
                     Cmd::Send(room, body) => Msg::Sent(api.send(&room, &body)),
+                    Cmd::PinRoom(room, pinned) => Msg::RoomPinned(api.pin_room(&room, pinned)),
+                    Cmd::DeleteRoom(room) => Msg::RoomDeleted(room.clone(), api.delete_room(&room)),
                     Cmd::SaveAppearance(_)
                     | Cmd::SaveZoom(_)
-                    | Cmd::PrefillRoom(_)
+                    | Cmd::SaveLayout(..)
                     | Cmd::ResetNewRoom => return,
                 };
                 Self::deliver(&outbox, waker.as_ref(), msg);
@@ -93,6 +100,11 @@ impl State {
         let saved = match &cmd {
             Cmd::SaveAppearance(appearance) => Some(self.prefs.set(APPEARANCE, appearance)),
             Cmd::SaveZoom(zoom) => Some(self.prefs.set(ZOOM, zoom)),
+            Cmd::SaveLayout(rail, panel) => Some(
+                self.prefs
+                    .set(RAIL_WIDTH, rail)
+                    .and_then(|()| self.prefs.set(PANEL_WIDTH, panel)),
+            ),
             _ => None,
         };
         if let Some(result) = saved {
@@ -102,11 +114,6 @@ impl State {
             return None;
         }
         match cmd {
-            Cmd::PrefillRoom(draft) => {
-                self.name = TextEdit::new(draft.name);
-                self.purpose = TextEdit::new(draft.purpose);
-                None
-            }
             Cmd::ResetNewRoom => {
                 self.idea = TextEdit::new("");
                 None
@@ -145,11 +152,47 @@ impl Host for State {
     fn draft(&mut self, draft: Draft) -> &mut TextEdit {
         match draft {
             Draft::RoomIdea => &mut self.idea,
-            Draft::RoomName => &mut self.name,
-            Draft::RoomPurpose => &mut self.purpose,
             Draft::Composer => &mut self.composer,
         }
     }
+}
+
+/// The room rail, in its own column at the saved width.
+fn rail_column(state: &State, t: &Theme, layer: &mut Vec<El>) -> El {
+    col()
+        .key("rail-slot")
+        .w(state.model.rail_width)
+        .h_full()
+        .child(feature_rooms::rail::<State>(t, &state.model, layer))
+}
+
+/// The right panel, in its own column at the saved width.
+fn panel_column(state: &State, t: &Theme) -> El {
+    col()
+        .key("panel-slot")
+        .w(state.model.panel_width)
+        .h_full()
+        .child(feature_right_panel::right_panel::<State>(t, &state.model))
+}
+
+fn rail_handle(state: &State, t: &Theme) -> El {
+    resize_handle::<State>(
+        t,
+        "rail-resize",
+        state.model.rail_width,
+        1.0,
+        Intent::ResizeRail,
+    )
+}
+
+fn panel_handle(state: &State, t: &Theme) -> El {
+    resize_handle::<State>(
+        t,
+        "panel-resize",
+        state.model.panel_width,
+        -1.0,
+        Intent::ResizePanel,
+    )
 }
 
 fn view(state: &State, cx: &mut Cx<State>) -> El {
@@ -167,13 +210,13 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         let shell = if narrow {
             col().w_full().h_full().padding(space::SM).child(page)
         } else {
-            row()
-                .w_full()
-                .h_full()
-                .padding(space::SM)
-                .gap(space::SM)
-                .child(feature_rooms::rail::<State>(&t, &state.model, &mut layer))
-                .child(page)
+            let mut shell = row().w_full().h_full().padding(space::SM);
+            if state.model.rail_open {
+                shell = shell
+                    .child(rail_column(state, &t, &mut layer))
+                    .child(rail_handle(state, &t));
+            }
+            shell.child(page)
         };
         return ui::root(&t, shell, layer);
     }
@@ -181,23 +224,18 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     let shell = if narrow {
         col().w_full().h_full().padding(space::SM).child(desk)
     } else {
-        row()
-            .w_full()
-            .h_full()
-            .padding(space::SM)
-            .gap(space::SM)
-            .child(feature_rooms::rail::<State>(&t, &state.model, &mut layer))
+        let mut shell = row().w_full().h_full().padding(space::SM);
+        if state.model.rail_open {
+            shell = shell
+                .child(rail_column(state, &t, &mut layer))
+                .child(rail_handle(state, &t));
+        }
+        shell
             .child(desk)
-            .child(feature_right_panel::right_panel::<State>(&t, &state.model))
+            .child(panel_handle(state, &t))
+            .child(panel_column(state, &t))
     };
-    feature_new_room::mount::<State>(
-        &t,
-        &state.model,
-        &state.idea,
-        &state.name,
-        &state.purpose,
-        &mut layer,
-    );
+    feature_new_room::mount::<State>(&t, &state.model, &state.idea, &mut layer);
     ui::root(&t, shell, layer)
 }
 
@@ -206,6 +244,7 @@ fn on_key(state: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
         _ if ev.is_command(',') && state.model.page == Page::Settings => Intent::CloseSettings,
         _ if ev.is_command(',') => Intent::OpenSettings,
         _ if ev.is_command('n') => Intent::OpenNewRoom,
+        _ if ev.is_command('b') => Intent::ToggleRail,
         _ if ev.is_command('=') || ev.is_command('+') => Intent::Zoom(1),
         _ if ev.is_command('-') => Intent::Zoom(-1),
         _ if ev.is_command('0') => Intent::Zoom(0),

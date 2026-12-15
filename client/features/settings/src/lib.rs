@@ -99,12 +99,14 @@ pub fn page<H: Host>(t: &Theme, model: &Model) -> El {
             Action::Dispatch(Intent::CloseSettings),
         ))
         .child(title(t, "Settings"));
-    col()
-        .w_full()
-        .h_full()
-        .grow(1.0)
-        .padding(space::LG)
-        .gap(space::LG)
-        .child(header)
-        .child(panel(t, content.padding(space::LG)))
+    panel(
+        t,
+        col()
+            .h_full()
+            .grow(1.0)
+            .padding(space::LG)
+            .gap(space::XL)
+            .child(header)
+            .child(content),
+    )
 }

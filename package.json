@@ -21,6 +21,7 @@
     "test:server": "bun test packages/server",
     "test:client": "cd client && cargo test -p client-core",
     "e2e:desktop": "bun scripts/e2e-desktop.ts",
-    "ready": "bun run typecheck && bun run lint && bun run clippy && bun run fmt:check && bun run test:server && bun run test:client && bun run e2e:desktop"
+    "ready": "bun run typecheck && bun run lint && bun run clippy && bun run fmt:check && bun run test:server && bun run test:client && bun run e2e:desktop",
+    "android": "adb reverse tcp:4319 tcp:4319 && cd client/apps/android && rune android run --abi arm64-v8a"
   }
 }

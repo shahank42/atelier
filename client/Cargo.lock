@@ -294,6 +294,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "atelier-android"
+version = "0.0.1"
+dependencies = [
+ "atelier-desktop",
+ "rune",
+]
+
+[[package]]
 name = "atelier-desktop"
 version = "0.0.1"
 dependencies = [

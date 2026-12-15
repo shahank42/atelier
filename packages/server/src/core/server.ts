@@ -7,19 +7,13 @@ import { EventBus } from "../events/bus.ts"
 import { EventsHttp } from "../events/http.ts"
 import { FrontDesk } from "../front-desk/front-desk.ts"
 import { FrontDeskHttp } from "../front-desk/http.ts"
-import { messagesMigration } from "../front-desk/table.ts"
 import { HealthHttp } from "../health/http.ts"
 import { RoomsHttp } from "../rooms/http.ts"
 import { Rooms } from "../rooms/rooms.ts"
-import { roomPinnedMigration, roomPurposeMigration, roomsMigration } from "../rooms/table.ts"
 import { databaseLayer } from "./database.ts"
+import { migrations } from "./migrations.ts"
 
-const Database = databaseLayer({
-  "0001_rooms": roomsMigration,
-  "0002_messages": messagesMigration,
-  "0003_room_purpose": roomPurposeMigration,
-  "0004_room_pinned": roomPinnedMigration
-})
+const Database = databaseLayer(migrations)
 
 export const ApiLive = HttpApiBuilder.layer(AtelierApi).pipe(
   Layer.provide([HealthHttp, EventsHttp, RoomsHttp, FrontDeskHttp]),

@@ -67,13 +67,13 @@ impl Theme {
 /// Strong ease-out: moves at once, settles quickly.
 const EASE_OUT: Easing = Easing::cubic(0.23, 1.0, 0.32, 1.0);
 
-/// The app should feel instant. rune-kit's defaults are 250 ms springs with a bouncy press
-/// release; these replace them everywhere: no bounce, every motion at or under 150 ms.
+/// The app should feel instant: windows, menus, pages and tabs appear in the frame they are
+/// asked for. Only hover and press colour feedback eases, and briefly.
 fn motion() -> rune_kit::Motion {
     rune_kit::Motion {
-        control: Spring::new(0.12, 0.0),
-        overlay: Spring::new(0.15, 0.0),
-        disclosure: Spring::new(0.18, 0.0),
+        control: Spring::NONE,
+        overlay: Spring::NONE,
+        disclosure: Spring::NONE,
         hover: None,
         press: None,
     }

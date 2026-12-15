@@ -2,7 +2,9 @@
 #![allow(clippy::disallowed_methods)]
 
 use client_core::Intent;
-use rune::{Color, El, Shadow, TextEdit, TextStyle, col, el, row, text};
+use rune::{
+    Anim, Color, Curve, Easing, El, Shadow, Spring, TextEdit, TextStyle, col, el, row, text,
+};
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, ControlSize, Dialog, Field, Kit, SegmentedControl,
     TextInput,
@@ -57,8 +59,26 @@ impl Theme {
         kit.c.bg_base = base;
         kit.c.layer_01 = layer;
         kit.c.layer_02 = selected;
+        kit.motion = motion();
         Self { kit }
     }
+}
+
+/// Strong ease-out: moves at once, settles quickly.
+const EASE_OUT: Easing = Easing::cubic(0.23, 1.0, 0.32, 1.0);
+
+/// The app should feel instant. rune-kit's defaults are 250 ms springs with a bouncy press
+/// release; these replace them everywhere: no bounce, every motion at or under 150 ms.
+fn motion() -> rune_kit::Motion {
+    rune_kit::Motion {
+        control: Spring::new(0.12, 0.0),
+        overlay: Spring::new(0.15, 0.0),
+        disclosure: Spring::new(0.18, 0.0),
+        hover: None,
+        press: None,
+    }
+    .hover_motion(Anim::INSTANT, Curve::tween(0.1, EASE_OUT))
+    .press_motion(Anim::INSTANT, Curve::tween(0.12, EASE_OUT))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -281,6 +301,7 @@ pub fn nav_row<H: Host>(
         })
         .hover(t.kit.c.hover)
         .press(t.kit.c.pressed)
+        .press_motion(Anim::INSTANT, Curve::tween(0.12, EASE_OUT))
         .child(styled(name, font::BODY, ink).grow(1.0).truncate())
         .children(trailing)
         .on_press(move |host: &mut H| host.perform(&action))

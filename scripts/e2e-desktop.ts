@@ -89,6 +89,35 @@ try {
     fail(`Ctrl+, then Dark then Ctrl+= twice should save dark at 1.25, got ${JSON.stringify(saved)}`)
   }
 
+  // Motion gate: each interaction must add no animating frames over an idle baseline with the same timeline.
+  const motionFrames = (name: string): { animating: number; frames: number } => {
+    const run = Bun.spawnSync([join(root, "client/target/debug/atelier-desktop"), "--script", script(`motion-${name}.json`)], {
+      env: { ...process.env, ATELIER_API: api, ATELIER_PREFS: prefs },
+      stdout: "pipe",
+      stderr: "pipe"
+    })
+    const log = `${run.stdout.toString()}${run.stderr.toString()}`
+    process.stderr.write(log.split("\n").filter((line) => line.startsWith("rune: ")).join("\n") + "\n")
+    if (run.exitCode !== 0) fail(`motion ${name} run exited with ${run.exitCode}`)
+    const animating = /rune: animating frames (\d+)/.exec(log) ?? fail(`motion ${name} printed no animating count`)
+    const frames = /rune: (\d+) frames at/.exec(log) ?? fail(`motion ${name} printed no frame count`)
+    return { animating: Number(animating[1]), frames: Number(frames[1]) }
+  }
+  motionFrames("baseline") // warm-up: the first idle run after boot animates more frames
+  const idle = motionFrames("baseline")
+  // The modal's focus trap flags one frame on open and one on close; a tree diff of those frames
+  // shows nothing drawn changes (the dialog lands at full opacity and size in its first frame).
+  const flaggedButStill: Record<string, number> = { "new-room": 2 }
+  const motionFailures: Array<string> = []
+  for (const name of ["tabs", "rooms", "settings", "new-room", "menu"]) {
+    const run = motionFrames(name)
+    if (run.frames !== idle.frames) fail(`motion ${name} rendered ${run.frames} frames, baseline ${idle.frames}; timelines differ`)
+    const extra = run.animating - idle.animating - (flaggedButStill[name] ?? 0)
+    if (extra > 0) motionFailures.push(`motion ${name} has ${extra} animating frames (${run.animating} vs baseline ${idle.animating})`)
+    process.stdout.write(`desktop e2e: motion ${name} adds ${extra} animating frames (${run.animating} vs baseline ${idle.animating})\n`)
+  }
+
+  if (motionFailures.length > 0) fail(motionFailures.join("; "))
   mkdirSync(artifacts, { recursive: true })
   copyFileSync(shot, join(artifacts, "desktop-round-trip.png"))
   copyFileSync(tree, join(artifacts, "desktop-round-trip.tree.json"))

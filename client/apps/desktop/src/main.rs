@@ -160,16 +160,25 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     };
     cx.zoom(state.model.zoom);
     let t = Theme::new(dark);
-    if state.model.page == Page::Settings {
-        return ui::root(
-            &t,
-            feature_settings::page::<State>(&t, &state.model),
-            Vec::new(),
-        );
-    }
+    let narrow = cx.window_size().0 < NARROW_BELOW;
     let mut layer = Vec::new();
+    if state.model.page == Page::Settings {
+        let page = feature_settings::page::<State>(&t, &state.model);
+        let shell = if narrow {
+            col().w_full().h_full().padding(space::SM).child(page)
+        } else {
+            row()
+                .w_full()
+                .h_full()
+                .padding(space::SM)
+                .gap(space::SM)
+                .child(feature_rooms::rail::<State>(&t, &state.model, &mut layer))
+                .child(page)
+        };
+        return ui::root(&t, shell, layer);
+    }
     let desk = feature_front_desk::front_desk::<State>(&t, &state.model, &state.composer);
-    let shell = if cx.window_size().0 < NARROW_BELOW {
+    let shell = if narrow {
         col().w_full().h_full().padding(space::SM).child(desk)
     } else {
         row()

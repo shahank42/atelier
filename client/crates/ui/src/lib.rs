@@ -2,9 +2,7 @@
 #![allow(clippy::disallowed_methods)]
 
 use client_core::Intent;
-use rune::{
-    Anim, Color, Curve, Easing, El, Shadow, Spring, TextEdit, TextStyle, col, el, row, text,
-};
+use rune::{Anim, Color, El, Shadow, Spring, TextEdit, TextStyle, col, el, row, text};
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, Dialog, Field, Kit, SegmentedControl, TextArea,
     TextInput,
@@ -64,21 +62,16 @@ impl Theme {
     }
 }
 
-/// Strong ease-out: moves at once, settles quickly.
-const EASE_OUT: Easing = Easing::cubic(0.23, 1.0, 0.32, 1.0);
-
-/// The app should feel instant: windows, menus, pages and tabs appear in the frame they are
-/// asked for. Only hover and press colour feedback eases, and briefly.
+/// Nothing animates: windows, menus, pages, tabs, rooms and hover or press colours all change
+/// in the frame they are asked for.
 fn motion() -> rune_kit::Motion {
     rune_kit::Motion {
         control: Spring::NONE,
         overlay: Spring::NONE,
         disclosure: Spring::NONE,
-        hover: None,
-        press: None,
+        hover: Some((Anim::INSTANT, Anim::INSTANT)),
+        press: Some((Anim::INSTANT, Anim::INSTANT)),
     }
-    .hover_motion(Anim::INSTANT, Curve::tween(0.1, EASE_OUT))
-    .press_motion(Anim::INSTANT, Curve::tween(0.12, EASE_OUT))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -192,6 +185,10 @@ pub fn root(t: &Theme, shell: El, layer: Vec<El>) -> El {
         el().w_full().h_full().fill(t.kit.c.page).child(shell),
         layer,
     )
+    .motion(Spring::NONE)
+    .instant_changes()
+    .instant_entrances()
+    .hover_motion_within(Anim::INSTANT, Anim::INSTANT)
 }
 
 pub fn panel(t: &Theme, content: El) -> El {
@@ -296,7 +293,7 @@ pub fn nav_row<H: Host>(
         })
         .hover(t.kit.c.hover)
         .press(t.kit.c.pressed)
-        .press_motion(Anim::INSTANT, Curve::tween(0.12, EASE_OUT))
+        .press_motion(Anim::INSTANT, Anim::INSTANT)
         .child(styled(name, font::BODY, ink).grow(1.0).truncate())
         .children(trailing)
         .on_press(move |host: &mut H| host.perform(&action))
@@ -386,7 +383,6 @@ pub fn text_area<H: Host>(
         .label(placeholder.to_owned())
         .placeholder(placeholder)
         .width(None)
-        .auto_grow(3, 8)
         .return_inserts_newline(true)
         .on_edit(move |host: &mut H| host.draft(draft))
         .on_submit(move |host: &mut H, _| host.perform(&Action::Submit(draft, submit)))
@@ -454,8 +450,7 @@ pub fn dialog<H: Host>(t: &Theme, spec: DialogSpec<'_>, body: El, layer: &mut Ve
         .build(&t.kit, layer);
 }
 
-/// The app menu: one hamburger button that opens a menu headed "Atelier", with File and View
-/// submenus. Items dispatch intents, so the menu never reaches into features.
+/// The app menu: one hamburger button that opens a menu with a single File submenu. Items dispatch intents, so the menu never reaches into features.
 pub fn app_menu<H: Host>(
     t: &Theme,
     open: Option<&str>,
@@ -480,22 +475,19 @@ pub fn app_menu<H: Host>(
         .radius(ROW_RADIUS)
         .hover(t.kit.c.hover)
         .press(t.kit.c.pressed)
+        .press_motion(Anim::INSTANT, Anim::INSTANT)
         .child(hamburger);
 
     let file = vec![
         menu_item::<H>("menu-new-room", "New room", "Ctrl+N", Intent::OpenNewRoom),
         menu_item::<H>("menu-settings", "Settings", "Ctrl+,", Intent::OpenSettings),
     ];
-    let view = vec![
-        menu_item::<H>("menu-zoom-in", "Zoom in", "Ctrl+=", Intent::Zoom(1)),
-        menu_item::<H>("menu-zoom-out", "Zoom out", "Ctrl+-", Intent::Zoom(-1)),
-        menu_item::<H>("menu-zoom-reset", "Actual size", "Ctrl+0", Intent::Zoom(0)),
-    ];
-    let menu = rune_kit::Menu::new("app-menu")
-        .label("Atelier")
-        .group_label("Atelier")
-        .item(submenu::<H>("file", "File", section == Some("file"), file))
-        .item(submenu::<H>("view", "View", section == Some("view"), view));
+    let menu = rune_kit::Menu::new("app-menu").item(submenu::<H>(
+        "file",
+        "File",
+        section == Some("file"),
+        file,
+    ));
 
     rune_kit::Menubar::new("app-menubar")
         .label("Application menu")
@@ -504,7 +496,7 @@ pub fn app_menu<H: Host>(
         .on_open_change::<H>(|host, next| {
             host.dispatch(Intent::SetMenu(next.map(str::to_owned)));
         })
-        .menu(rune_kit::MenubarMenu::new("Atelier", menu))
+        .menu(rune_kit::MenubarMenu::new("Application menu", menu))
         .build(&t.kit, layer)
 }
 

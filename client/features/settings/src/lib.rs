@@ -12,7 +12,7 @@ const APPEARANCE: &[(Appearance, &str)] = &[
     (Appearance::System, "System"),
 ];
 
-/// The settings page fills the whole window; it opens and closes without motion.
+/// The settings page fills the space right of the rail; it opens and closes without motion.
 pub fn page<H: Host>(t: &Theme, model: &Model) -> El {
     let appearance = row()
         .w_full()
@@ -102,6 +102,7 @@ pub fn page<H: Host>(t: &Theme, model: &Model) -> El {
     col()
         .w_full()
         .h_full()
+        .grow(1.0)
         .padding(space::LG)
         .gap(space::LG)
         .child(header)

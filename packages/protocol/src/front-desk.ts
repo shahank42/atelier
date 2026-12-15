@@ -1,6 +1,6 @@
 import { Schema } from "effect"
 import { HttpApiEndpoint, HttpApiGroup } from "effect/http-api"
-import { RoomId, RoomNotFound } from "./rooms.ts"
+import { RoomBusy, RoomId, RoomNotFound } from "./rooms.ts"
 
 export const MessageId = Schema.String.pipe(Schema.brand("MessageId"))
 export type MessageId = typeof MessageId.Type
@@ -17,12 +17,6 @@ export class Message extends Schema.Class<Message, { readonly brand: unique symb
   body: MessageBody,
   createdAt: Schema.Int
 }) {}
-
-export class RoomBusy extends Schema.TaggedError<RoomBusy, { readonly brand: unique symbol }>()(
-  "RoomBusy",
-  { roomId: RoomId },
-  { httpApiStatus: 409 }
-) {}
 
 export class FrontDeskGroup extends HttpApiGroup.make("frontDesk")
   .add(

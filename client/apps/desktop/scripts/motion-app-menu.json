@@ -1,0 +1,26 @@
+{
+  "events": [
+    {
+      "t": 0.1,
+      "type": "tap",
+      "key": "room-0",
+      "wait_s": 15
+    },
+    {
+      "t": 0.5,
+      "type": "tap",
+      "key": "app-menu",
+      "wait_s": 5
+    },
+    {
+      "t": 0.7,
+      "type": "tap",
+      "key": "file",
+      "wait_s": 3
+    },
+    {
+      "t": 3,
+      "focus": false
+    }
+  ]
+}

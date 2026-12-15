@@ -1,10 +1,10 @@
 #![forbid(unsafe_code)]
 
-use client_core::{Appearance, Intent, Model, ZOOM_LEVELS};
+use client_core::{Appearance, Intent, Model, SizeClass, ZOOM_LEVELS};
 use rune::{El, col, row};
 use ui::{
-    Action, ButtonKind, DialogSpec, Host, Theme, Tone, body, button, dialog, label, segmented,
-    space,
+    Action, ButtonKind, Host, Theme, Tone, body, button, group, icon_button, icons, label, panel,
+    panel_header, segmented, setting_row, space, title,
 };
 
 const APPEARANCE: &[(Appearance, &str)] = &[
@@ -13,89 +13,114 @@ const APPEARANCE: &[(Appearance, &str)] = &[
     (Appearance::System, "System"),
 ];
 
-pub fn mount<H: Host>(t: &Theme, model: &Model, layer: &mut Vec<El>) {
-    let appearance = row()
+/// One setting. Wide: name on the left, control on the right. Compact: name above, control below.
+fn setting(t: &Theme, size: SizeClass, name: &str, detail: &str, control: El) -> El {
+    if size != SizeClass::Compact {
+        return setting_row(t, name, detail, control);
+    }
+    col()
         .w_full()
-        .gap(space::LG)
-        .justify_between()
-        .center_y()
+        .gap(space::SM)
         .child(
             col()
                 .gap(2.0)
-                .child(body(t, "Appearance", Tone::Strong))
-                .child(label(
-                    t,
-                    "Light, dark, or follow this computer",
-                    Tone::Faint,
-                )),
+                .child(body(t, name, Tone::Strong))
+                .child(body(t, detail, Tone::Faint)),
         )
-        .child(segmented::<H, Appearance>(
+        .child(control)
+}
+
+/// The settings page fills the space right of the rail on wide screens, and the whole screen on phones.
+pub fn page<H: Host>(t: &Theme, model: &Model, size: SizeClass) -> El {
+    let appearance = setting(
+        t,
+        size,
+        "Appearance",
+        "Light, dark, or follow this computer",
+        segmented::<H, Appearance>(
             t,
             "appearance",
             APPEARANCE,
             model.appearance,
             Intent::SetAppearance,
-        ));
-    let size = row()
-        .w_full()
-        .gap(space::LG)
-        .justify_between()
-        .center_y()
-        .child(
-            col()
-                .gap(2.0)
-                .child(body(t, "Text and interface size", Tone::Strong))
-                .child(label(
-                    t,
-                    "Ctrl and + or − change it, Ctrl 0 resets",
-                    Tone::Faint,
-                )),
-        )
-        .child(
-            row()
-                .gap(space::XS)
-                .center_y()
-                .child(button::<H>(
-                    t,
-                    "zoom-out",
-                    "−",
-                    ButtonKind::Quiet,
-                    model.zoom > ZOOM_LEVELS[0],
-                    Action::Dispatch(Intent::Zoom(-1)),
-                ))
-                .child(row().key("zoom-level").w(48.0).center().child(label(
-                    t,
-                    format!("{:.0}%", model.zoom * 100.0),
-                    Tone::Strong,
-                )))
-                .child(button::<H>(
-                    t,
-                    "zoom-in",
-                    "+",
-                    ButtonKind::Quiet,
-                    model.zoom < ZOOM_LEVELS[ZOOM_LEVELS.len() - 1],
-                    Action::Dispatch(Intent::Zoom(1)),
-                ))
-                .child(button::<H>(
-                    t,
-                    "zoom-reset",
-                    "Reset",
-                    ButtonKind::Quiet,
-                    (model.zoom - 1.0).abs() > f32::EPSILON,
-                    Action::Dispatch(Intent::Zoom(0)),
-                )),
-        );
-    let spec = DialogSpec {
-        key: "settings",
-        title: "Settings",
-        description: "Ctrl+, opens this anywhere",
-        open: model.settings_open,
-        close: Intent::CloseSettings,
-    };
-    dialog::<H>(
-        t,
-        spec,
-        col().w_full().gap(space::LG).child(appearance).child(size),
-        layer,
+        ),
     );
+    let zoom = row()
+        .gap(space::XS)
+        .center_y()
+        .child(icon_button::<H>(
+            t,
+            "zoom-out",
+            &icons::MINUS,
+            "Smaller",
+            model.zoom > ZOOM_LEVELS[0],
+            Action::Dispatch(Intent::Zoom(-1)),
+        ))
+        .child(row().key("zoom-level").w(48.0).center().child(label(
+            t,
+            format!("{:.0}%", model.zoom * 100.0),
+            Tone::Strong,
+        )))
+        .child(icon_button::<H>(
+            t,
+            "zoom-in",
+            &icons::PLUS,
+            "Larger",
+            model.zoom < ZOOM_LEVELS[ZOOM_LEVELS.len() - 1],
+            Action::Dispatch(Intent::Zoom(1)),
+        ))
+        .child(button::<H>(
+            t,
+            "zoom-reset",
+            "Reset",
+            ButtonKind::Quiet,
+            (model.zoom - 1.0).abs() > f32::EPSILON,
+            Action::Dispatch(Intent::Zoom(0)),
+        ));
+    let zoom_row = setting(
+        t,
+        size,
+        "Text and interface size",
+        "Ctrl and + or − change it, Ctrl 0 resets",
+        zoom,
+    );
+    let compact = size == SizeClass::Compact;
+    let header = panel_header(
+        t,
+        row()
+            .pl(if compact {
+                ui::size::TOUCH_HEADER_INSET
+            } else {
+                space::SM
+            })
+            .pr(space::XL)
+            .gap(if compact { space::XS } else { space::SM })
+            .child(icon_button::<H>(
+                t,
+                "settings-back",
+                &icons::BACK,
+                "Back",
+                true,
+                Action::Dispatch(Intent::CloseSettings),
+            ))
+            .child(title(t, "Settings")),
+    );
+    let (inset, top) = if compact {
+        (space::LG, space::LG)
+    } else {
+        (space::XL, space::XXL)
+    };
+    panel(
+        t,
+        col().h_full().grow(1.0).child(header).child(
+            row().w_full().justify_center().child(
+                col()
+                    .w_full()
+                    .max_w(640.0)
+                    .px(inset)
+                    .py(top)
+                    .child(group(t, vec![appearance, zoom_row])),
+            ),
+        ),
+    )
 }

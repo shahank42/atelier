@@ -1,0 +1,25 @@
+{
+  "events": [
+    {
+      "t": 0.1,
+      "type": "tap",
+      "key": "room-0",
+      "wait_s": 15
+    },
+    {
+      "t": 0.5,
+      "type": "secondary-click",
+      "key": "room-1",
+      "wait_s": 5
+    },
+    {
+      "t": 0.9,
+      "type": "key",
+      "name": "Escape"
+    },
+    {
+      "t": 3,
+      "focus": false
+    }
+  ]
+}

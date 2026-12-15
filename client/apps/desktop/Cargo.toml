@@ -12,6 +12,7 @@ feature-rooms = { workspace = true }
 feature-front-desk = { workspace = true }
 feature-right-panel = { workspace = true }
 feature-settings = { workspace = true }
+feature-new-room = { workspace = true }
 
 [lints]
 workspace = true

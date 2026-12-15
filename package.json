@@ -23,6 +23,7 @@
     "test:client": "cd client && cargo test -p client-core",
     "e2e:desktop": "bun scripts/e2e-desktop.ts",
     "ready": "bun run typecheck && bun run lint && bun run clippy && bun run fmt:check && bun run test:server && bun run test:tear && bun run test:client && bun run e2e:desktop",
-    "test:tear": "cd packages/server && tear test --runs 200"
+    "test:tear": "cd packages/server && tear test --runs 200",
+    "android": "bash scripts/android.sh"
   }
 }

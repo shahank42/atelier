@@ -1,4 +1,4 @@
-import { Room, RoomId, RoomNotFound } from "@atelier/protocol"
+import { Room, RoomBusy, RoomId, RoomNotFound } from "@atelier/protocol"
 import { Clock, Context, Effect, Layer, Option, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
 import { EventBus } from "../events/bus.ts"
@@ -9,13 +9,15 @@ const starterRooms = ["Travel", "Finances", "Home"]
 
 const toRoom = (row: RoomRow) =>
   decodeLifecycle(row.lifecycle).pipe(
-    Effect.map(({ status }) => new Room({ id: row.id, name: row.name, status, createdAt: row.createdAt }))
+    Effect.map(({ status }) => new Room({ id: row.id, name: row.name, purpose: row.purpose, status, pinned: row.pinned === 1, createdAt: row.createdAt }))
   )
 
 export class Rooms extends Context.Service<Rooms, {
   readonly list: Effect.Effect<ReadonlyArray<Room>>
   find(roomId: RoomId): Effect.Effect<Room, RoomNotFound>
-  create(name: string): Effect.Effect<Room>
+  create(name: string, purpose: string): Effect.Effect<Room>
+  pin(roomId: RoomId, pinned: boolean): Effect.Effect<Room, RoomNotFound>
+  remove(roomId: RoomId): Effect.Effect<void, RoomNotFound | RoomBusy>
   transition<A>(
     roomId: RoomId,
     event: LifecycleEvent,
@@ -31,13 +33,13 @@ export class Rooms extends Context.Service<Rooms, {
       const findRow = SqlSchema.findOneOption({
         Request: RoomId,
         Result: RoomRow,
-        execute: (id) => sql`SELECT id, name, lifecycle, created_at AS createdAt FROM rooms WHERE id = ${id}`
+        execute: (id) => sql`SELECT id, name, purpose, lifecycle, pinned, created_at AS createdAt FROM rooms WHERE id = ${id}`
       })
 
       const allRows = SqlSchema.findAll({
         Request: Schema.Void,
         Result: RoomRow,
-        execute: () => sql`SELECT id, name, lifecycle, created_at AS createdAt FROM rooms ORDER BY created_at, rowid`
+        execute: () => sql`SELECT id, name, purpose, lifecycle, pinned, created_at AS createdAt FROM rooms ORDER BY created_at, rowid`
       })
 
       const requireRow = (roomId: RoomId) =>
@@ -49,20 +51,45 @@ export class Rooms extends Context.Service<Rooms, {
           }))
         )
 
+      const find = (roomId: RoomId) => requireRow(roomId).pipe(Effect.flatMap(toRoom))
+
       const list = allRows().pipe(Effect.orDie, Effect.flatMap(Effect.forEach(toRoom)))
 
-      const create = Effect.fn("Rooms.create")(function*(name: string) {
+      const create = Effect.fn("Rooms.create")(function*(name: string, purpose: string) {
         const lifecycle = yield* initialLifecycle
         const room = new Room({
           id: RoomId.make(crypto.randomUUID()),
           name,
+          purpose,
           status: lifecycle.status,
+          pinned: false,
           createdAt: yield* Clock.currentTimeMillis
         })
-        yield* sql`INSERT INTO rooms (id, name, lifecycle, created_at)
-                   VALUES (${room.id}, ${name}, ${lifecycle.encoded}, ${room.createdAt})`.pipe(Effect.orDie)
+        yield* sql`INSERT INTO rooms (id, name, purpose, lifecycle, pinned, created_at)
+                   VALUES (${room.id}, ${name}, ${purpose}, ${lifecycle.encoded}, 0, ${room.createdAt})`.pipe(Effect.orDie)
         yield* bus.publish({ _tag: "RoomCreated", room })
         return room
+      })
+
+      const pin = Effect.fn("Rooms.pin")(function*(roomId: RoomId, pinned: boolean) {
+        yield* requireRow(roomId)
+        yield* sql`UPDATE rooms SET pinned = ${pinned ? 1 : 0} WHERE id = ${roomId}`.pipe(Effect.orDie)
+        const room = yield* find(roomId)
+        yield* bus.publish({ _tag: "RoomUpdated", room })
+        return room
+      })
+
+      // A working room has a reply in flight, so it cannot be deleted until the reply lands.
+      const remove = Effect.fn("Rooms.remove")(function*(roomId: RoomId) {
+        const deleted = yield* sql.withTransaction(Effect.gen(function*() {
+          const row = yield* requireRow(roomId)
+          if ((yield* decodeLifecycle(row.lifecycle)).status === "working") return false
+          yield* sql`DELETE FROM messages WHERE room_id = ${roomId}`
+          yield* sql`DELETE FROM rooms WHERE id = ${roomId}`
+          return true
+        })).pipe(Effect.catchTag("SqlError", Effect.die))
+        if (!deleted) return yield* new RoomBusy({ roomId })
+        yield* bus.publish({ _tag: "RoomDeleted", roomId })
       })
 
       const transition = Effect.fn("Rooms.transition")(
@@ -81,12 +108,14 @@ export class Rooms extends Context.Service<Rooms, {
         }
       )
 
-      if ((yield* list).length === 0) yield* Effect.forEach(starterRooms, create, { discard: true })
+      if ((yield* list).length === 0) yield* Effect.forEach(starterRooms, (name) => create(name, ""), { discard: true })
 
       return Rooms.of({
         list,
-        find: (roomId) => requireRow(roomId).pipe(Effect.flatMap(toRoom)),
+        find,
         create,
+        pin,
+        remove,
         transition
       })
     })

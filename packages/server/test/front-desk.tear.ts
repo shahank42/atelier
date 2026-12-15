@@ -3,15 +3,15 @@
 import type { Room, RoomId } from "@atelier/protocol"
 import { assert, choice, expect, host, test, type Choice } from "@anomaly/tear/mbt"
 import { ConfigProvider, Deferred, Effect, Layer, ManagedRuntime } from "effect"
+import { Database } from "bun:sqlite"
 import { mkdtempSync } from "node:fs"
 import { join } from "node:path"
 import { databaseLayer } from "../src/core/database.ts"
+import { migrations } from "../src/core/migrations.ts"
 import { EventBus } from "../src/events/bus.ts"
 import { FrontDesk } from "../src/front-desk/front-desk.ts"
 import { ReplyWriter } from "../src/front-desk/reply-writer.ts"
-import { messagesMigration } from "../src/front-desk/table.ts"
 import { Rooms } from "../src/rooms/rooms.ts"
-import { roomsMigration } from "../src/rooms/table.ts"
 
 const roomNames = ["Travel", "Home"] as const
 type RoomName = (typeof roomNames)[number]
@@ -19,9 +19,17 @@ type RoomName = (typeof roomNames)[number]
 type Act =
   | { op: "send"; room: RoomName; body: string }
   | { op: "answer"; room: RoomName }
+  | { op: "pin"; room: RoomName; pinned: boolean }
+  | { op: "delete"; room: RoomName }
   | { op: "restart" }
-type Reply = "sent" | "busy" | "answered" | "nothing-pending" | "restarted"
-interface Snap { rooms: Record<string, { status: Room["status"]; thread: string[] }> }
+type Reply = "sent" | "busy" | "gone" | "answered" | "nothing-pending" | "pinned" | "deleted" | "restarted"
+interface Snap {
+  rooms: Record<string, { status: Room["status"]; thread: string[] }>
+  /** Rooms whose reply is still being written. */
+  pending: string[]
+  /** Messages whose room no longer exists. */
+  orphans: number
+}
 
 // The reply writer waits until the test answers, so "working" lasts as long as the test wants.
 class App {
@@ -45,7 +53,7 @@ class App {
     const layer = FrontDesk.layer.pipe(
       Layer.provideMerge(Rooms.layer),
       Layer.provide([EventBus.layer, writer]),
-      Layer.provide(databaseLayer({ "0001_rooms": roomsMigration, "0002_messages": messagesMigration })),
+      Layer.provide(databaseLayer(migrations)),
       Layer.provide(ConfigProvider.layer(ConfigProvider.fromEnvRecord({ ATELIER_DB: this.db }))),
       Layer.orDie
     )
@@ -68,7 +76,23 @@ async function actOn(app: App, a: Act): Promise<Reply> {
       case "send":
         return app.run(FrontDesk.use((f) => f.send(app.id(a.room), a.body)).pipe(
           Effect.as("sent" as const),
-          Effect.catchTag("RoomBusy", () => Effect.succeed("busy" as const))
+          Effect.catchTags({
+            RoomBusy: () => Effect.succeed("busy" as const),
+            RoomNotFound: () => Effect.succeed("gone" as const)
+          })
+        ))
+      case "pin":
+        return app.run(Rooms.use((r) => r.pin(app.id(a.room), a.pinned)).pipe(
+          Effect.as("pinned" as const),
+          Effect.catchTag("RoomNotFound", () => Effect.succeed("gone" as const))
+        ))
+      case "delete":
+        return app.run(Rooms.use((r) => r.remove(app.id(a.room))).pipe(
+          Effect.as("deleted" as const),
+          Effect.catchTags({
+            RoomBusy: () => Effect.succeed("busy" as const),
+            RoomNotFound: () => Effect.succeed("gone" as const)
+          })
         ))
       case "answer": {
         const gate = app.pending.get(a.room)
@@ -105,12 +129,15 @@ const atelier = host<App, Act, Reply, Snap>({
   },
   async observe(app) {
     const rooms: Snap["rooms"] = {}
-    for (const name of roomNames) {
-      const room = await app.run(Rooms.use((r) => r.find(app.id(name))))
-      const thread = await app.run(FrontDesk.use((f) => f.messages(app.id(name))))
-      rooms[name] = { status: room.status, thread: thread.map((m) => `${m.author}: ${m.body}`) }
+    // Deleted rooms are simply absent.
+    for (const room of await app.run(Rooms.use((r) => r.list))) {
+      const thread = await app.run(FrontDesk.use((f) => f.messages(room.id)))
+      rooms[room.name] = { status: room.status, thread: thread.map((m) => `${m.author}: ${m.body}`) }
     }
-    return { rooms }
+    const db = new Database(app.db, { readonly: true })
+    const orphans = (db.query("SELECT count(*) AS n FROM messages WHERE room_id NOT IN (SELECT id FROM rooms)").get() as { n: number }).n
+    db.close()
+    return { rooms, pending: [...app.pending.keys()], orphans }
   },
   close: (app) => app.runtime.dispose()
 })
@@ -125,6 +152,9 @@ export default test<Act, { sent: number }, { atelier: typeof atelier }>({
     return [
       ...roomNames.map((room) => choice<Act>({ op: "send", room, body: `m${w.state.sent}` }, 2)),
       ...roomNames.map((room) => choice<Act>({ op: "answer", room }, 2)),
+      ...roomNames.map((room) => choice<Act>({ op: "pin", room, pinned: true })),
+      ...roomNames.map((room) => choice<Act>({ op: "pin", room, pinned: false })),
+      ...roomNames.map((room) => choice<Act>({ op: "delete", room })),
       choice<Act>({ op: "restart" })
     ]
   },
@@ -133,6 +163,11 @@ export default test<Act, { sent: number }, { atelier: typeof atelier }>({
     w.hosts.atelier.send(a)
   },
   check(w) {
+    const snap = w.snapshots.atelier
+    expect(snap.orphans, "no-orphan-messages").toEqual(0)
+    for (const name of snap.pending) {
+      assert(name in snap.rooms, "working-room-survives", `${name} was deleted while its reply was being written`)
+    }
     for (const [name, room] of Object.entries(w.snapshots.atelier.rooms)) {
       room.thread.forEach((line, i) => {
         assert(line.startsWith(i % 2 === 0 ? "you:" : "front_desk:"), "thread-alternates", `${name}: ${room.thread.join(" / ")}`)

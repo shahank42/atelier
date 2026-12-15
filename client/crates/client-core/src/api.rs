@@ -4,7 +4,7 @@ use serde::de::DeserializeOwned;
 use serde_json::json;
 use ureq::Agent;
 
-use crate::protocol::{Message, Room, RoomId, ServerEvent};
+use crate::protocol::{Message, Room, RoomDraft, RoomId, ServerEvent};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ApiError {
@@ -55,11 +55,39 @@ impl Api {
         )
     }
 
-    pub fn create_room(&self, name: &str) -> Result<Room, ApiError> {
+    pub fn create_room(&self, name: &str, purpose: &str) -> Result<Room, ApiError> {
         decode(
             self.agent
                 .post(format!("{}/rooms", self.base))
-                .send_json(json!({ "name": name })),
+                .send_json(json!({ "name": name, "purpose": purpose })),
+        )
+    }
+
+    pub fn pin_room(&self, room: &RoomId, pinned: bool) -> Result<Room, ApiError> {
+        decode(
+            self.agent
+                .post(format!("{}/rooms/{}/pin", self.base, room.as_str()))
+                .send_json(json!({ "pinned": pinned })),
+        )
+    }
+
+    pub fn delete_room(&self, room: &RoomId) -> Result<(), ApiError> {
+        let response = self
+            .agent
+            .delete(format!("{}/rooms/{}", self.base, room.as_str()))
+            .call()
+            .map_err(|err| ApiError::Unreachable(err.to_string()))?;
+        match response.status().is_success() {
+            true => Ok(()),
+            false => Err(ApiError::Rejected(response.status().as_u16())),
+        }
+    }
+
+    pub fn draft_room(&self, idea: &str) -> Result<RoomDraft, ApiError> {
+        decode(
+            self.agent
+                .post(format!("{}/rooms/drafts", self.base))
+                .send_json(json!({ "idea": idea })),
         )
     }
 

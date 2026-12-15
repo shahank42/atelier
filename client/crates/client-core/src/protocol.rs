@@ -33,8 +33,19 @@ pub enum Author {
 pub struct Room {
     pub id: RoomId,
     pub name: String,
+    #[serde(default)]
+    pub purpose: String,
+    #[serde(default)]
+    pub pinned: bool,
     pub status: RoomStatus,
     pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoomDraft {
+    pub name: String,
+    pub purpose: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -52,6 +63,8 @@ pub struct Message {
 pub enum ServerEvent {
     Connected { rooms: Vec<Room> },
     RoomCreated { room: Room },
+    RoomUpdated { room: Room },
+    RoomDeleted { room_id: RoomId },
     RoomStatusChanged { room_id: RoomId, status: RoomStatus },
     MessageAdded { message: Message },
 }

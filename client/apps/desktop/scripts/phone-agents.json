@@ -1,0 +1,16 @@
+{
+  "events": [
+    {
+      "t": 0.1,
+      "type": "tap",
+      "key": "room-0",
+      "wait_s": 15
+    },
+    {
+      "t": 0.5,
+      "type": "tap",
+      "key": "agents-toggle",
+      "wait_s": 10
+    }
+  ]
+}

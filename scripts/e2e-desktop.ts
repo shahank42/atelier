@@ -108,6 +108,32 @@ try {
     fail(`Ctrl+, then Dark then Ctrl+= twice should save dark at 1.25, got ${JSON.stringify(saved)}`)
   }
 
+  // Phone (390x844, one screen at a time, sheets for dialogs) and medium (800x900, rail beside the room).
+  const phoneRooms = ["--scene", "phone-rooms", "--size", "390x844"]
+  const phoneChecked = (label: string, treePath: string, expected: Array<string | RegExp>): void => {
+    const { texts, warnings } = rendered(treePath)
+    for (const want of expected) {
+      const found = typeof want === "string" ? texts.has(want) : [...texts].some((text) => want.test(text))
+      if (!found) fail(`${label}: tree is missing ${String(want)}`)
+    }
+    if (warnings.length > 0) fail(`${label}: layout warnings: ${JSON.stringify(warnings)}`)
+  }
+  const phoneStep = (name: string, args: Array<string>, expected: Array<string | RegExp>): void => {
+    const treePath = join(work, `${name}.tree.json`)
+    desktop(name, [...args, "--snap", join(work, `${name}.png`), "--tree", treePath])
+    phoneChecked(name, treePath, expected)
+  }
+  const roomName = railOrder(await listRooms())[0]?.name ?? fail("need a room for the phone checks")
+  phoneStep("phone-rooms", phoneRooms, ["Needs You", "New room", roomName])
+  phoneStep("phone-back", [...phoneRooms, "--script", script("phone-back.json")], ["Needs You", "New room"])
+  phoneStep("phone-room", [...phoneRooms, "--script", script("phone-open-room.json")], [roomName])
+  phoneStep("phone-new-room", [...phoneRooms, "--script", script("phone-new-room.json")], ["Continue"])
+  phoneStep("phone-room-menu", [...phoneRooms, "--script", script("phone-long-press.json")], [/Delete/])
+  phoneStep("phone-settings", [...phoneRooms, "--script", script("phone-settings.json")], ["Settings"])
+  phoneStep("phone-settings-back", [...phoneRooms, "--script", script("phone-settings-back.json")], ["Needs You", "New room"])
+  phoneStep("phone-agents", [...phoneRooms, "--script", script("phone-agents.json")], ["Agents", "No agents running"])
+  phoneStep("phone-medium-agents", ["--size", "800x900", "--script", script("phone-agents.json")], ["Needs You", "Agents", "No agents running"])
+
   // Motion gate: nothing may move. rune flags the frame a menu, dialog or panel lands in as
   // "animating" even when it lands whole, and its tree reports targets rather than what is drawn,
   // so judge pixels. A change may land in one step (a hover clearing a frame later is fine); motion
@@ -121,9 +147,9 @@ try {
     })
     if (run.exitCode !== 0) fail(`${args.join(" ")} exited with ${run.exitCode}`)
   }
-  const pixels = (name: string, at: number): string => {
+  const pixels = (name: string, at: number, base: Array<string>): string => {
     const png = join(work, `motion-${name}-${at.toFixed(4)}.png`)
-    desktopRun(["--script", script(`motion-${name}.json`), "--at", at.toFixed(4), "--snap", png])
+    desktopRun(["--script", script(`motion-${name}.json`), "--at", at.toFixed(4), "--snap", png, ...base])
     return new Bun.CryptoHasher("sha256").update(readFileSync(png)).digest("hex")
   }
   // Each run replays a script from the server's current rooms, and a run stopped mid-script leaves
@@ -138,30 +164,40 @@ try {
       })
     }
   }
-  const moving = async (name: string): Promise<Array<string>> => {
+  const moving = async (name: string, base: Array<string>): Promise<Array<string>> => {
     const out = join(work, `motion-${name}.json`)
     await resetPins()
-    desktopRun(["--script", script(`motion-${name}.json`), "--tree", out, "--tree-at", frameTimes.map((at) => at.toFixed(4)).join(",")])
+    desktopRun(["--script", script(`motion-${name}.json`), "--tree", out, "--tree-at", frameTimes.map((at) => at.toFixed(4)).join(","), ...base])
     const flagged = frameTimes.filter((_, i) =>
       (JSON.parse(readFileSync(out.replace(/\.json$/, `.${i}.json`), "utf8")) as { animating: boolean }).animating
     )
     const found: Array<string> = []
     for (const at of flagged) {
       await resetPins()
-      const first = pixels(name, at + 1 / 60)
+      const first = pixels(name, at + 1 / 60, base)
       await resetPins()
-      if (first !== pixels(name, at + 2 / 60)) found.push(`moves at ${at.toFixed(3)}s`)
+      if (first !== pixels(name, at + 2 / 60, base)) found.push(`moves at ${at.toFixed(3)}s`)
     }
     return found
   }
   const motionFailures: Array<string> = []
   // pin: right-click room-1 > Pin, then right-click the pinned room (now room-0) > Unpin, so the list ends as it began.
   for (const name of ["rail", "rooms", "room-menu", "pin", "settings", "new-room", "app-menu"]) {
-    const found = await moving(name)
+    const found = await moving(name, [])
     if (found.length > 0) motionFailures.push(`motion ${name}: ${found.slice(0, 3).join("; ")}`)
     process.stdout.write(`desktop e2e: motion ${name}: ${found.length} moving elements\n`)
   }
   if (motionFailures.length > 0) fail(motionFailures.join("; "))
+
+  const phoneMotion = ["phone-rooms", "phone-room", "phone-long-press", "phone-new-room", "phone-agents", "phone-settings", "medium-agents"]
+  const phoneMotionFailures: Array<string> = []
+  for (const name of phoneMotion) {
+    const base = name === "medium-agents" ? ["--size", "800x900"] : phoneRooms
+    const found = await moving(name, base)
+    if (found.length > 0) phoneMotionFailures.push(`motion ${name}: ${found.slice(0, 3).join("; ")}`)
+    process.stdout.write(`desktop e2e: motion ${name}: ${found.length} moving elements\n`)
+  }
+  if (phoneMotionFailures.length > 0) fail(phoneMotionFailures.join("; "))
 
   // Pin from the room's right-click menu must persist; the room moves to the top of the rail.
   const pinTarget = railOrder(await listRooms())[1] ?? fail("need a second room to pin")
@@ -186,6 +222,9 @@ try {
   copyFileSync(settingsShot, join(artifacts, "desktop-settings.png"))
   copyFileSync(newRoomShot, join(artifacts, "desktop-new-room.png"))
   copyFileSync(roomMenuShot, join(artifacts, "desktop-room-menu.png"))
+  for (const name of ["phone-rooms", "phone-back", "phone-room", "phone-new-room", "phone-room-menu", "phone-settings", "phone-settings-back", "phone-agents", "phone-medium-agents"]) {
+    copyFileSync(join(work, `${name}.png`), join(artifacts, `${name}.png`))
+  }
   process.stdout.write("desktop e2e: ok (screenshots at .artifacts/desktop-*.png)\n")
 } finally {
   server.kill()

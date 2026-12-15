@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::disallowed_methods)]
 
-use client_core::Intent;
+use client_core::{Intent, SizeClass};
 use rune::{Anim, Color, El, Shadow, Spring, TextEdit, TextStyle, col, el, row, text};
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, Dialog, Kit, SegmentedControl, TextArea, TextInput,
@@ -27,6 +27,11 @@ pub mod size {
     pub const ROW: f32 = 28.0;
     /// Width cap for the thread and composer, so long lines stay readable.
     pub const READABLE: f32 = 720.0;
+    /// The smallest touch target (Compact windows): rows, icon buttons and buttons grow to this.
+    pub const TOUCH: f32 = 44.0;
+    /// Phone header inset: a 44 pt icon button around a 16 pt icon puts the icon on the 16 pt
+    /// content edge the rows, thread and settings share.
+    pub const TOUCH_HEADER_INSET: f32 = 2.0;
 }
 
 mod font {
@@ -45,10 +50,13 @@ const CARD_RADIUS: f32 = 10.0;
 
 pub struct Theme {
     kit: Kit,
+    size: SizeClass,
+    /// System insets in points as [top, right, bottom, left]; only Compact windows pad for them.
+    safe: [f32; 4],
 }
 
 impl Theme {
-    pub fn new(dark: bool) -> Self {
+    pub fn new(dark: bool, size: SizeClass) -> Self {
         let mut kit = Kit::neutral(dark);
         let (deep, base, layer, selected) = if dark {
             (
@@ -71,7 +79,31 @@ impl Theme {
         kit.c.layer_01 = layer;
         kit.c.layer_02 = selected;
         kit.motion = motion();
-        Self { kit }
+        Self {
+            kit,
+            size,
+            safe: [0.0; 4],
+        }
+    }
+
+    /// Sets the system insets (status bar, navigation bar, keyboard) as [top, right, bottom, left].
+    pub fn with_safe_area(mut self, insets: [f32; 4]) -> Self {
+        self.safe = insets;
+        self
+    }
+
+    pub fn size(&self) -> SizeClass {
+        self.size
+    }
+
+    /// Phones: touch targets are at least 44 points and nothing depends on hover.
+    pub fn touch(&self) -> bool {
+        self.size == SizeClass::Compact
+    }
+
+    /// Height of a sidebar or list row: 28 on desktop, 44 on touch.
+    pub fn row_height(&self) -> f32 {
+        if self.touch() { size::TOUCH } else { size::ROW }
     }
 }
 
@@ -136,6 +168,15 @@ pub trait Host: 'static {
     }
 }
 
+/// Hover colour for rows and buttons. Touch screens have no hover, and a tap must not leave one behind.
+fn hover(t: &Theme) -> Color {
+    if t.touch() {
+        Color::TRANSPARENT
+    } else {
+        t.kit.c.hover
+    }
+}
+
 fn tone(t: &Theme, tone: Tone) -> Color {
     match tone {
         Tone::Strong => t.kit.c.text_base,
@@ -172,6 +213,10 @@ pub fn body(t: &Theme, label: impl Into<String>, emphasis: Tone) -> El {
     styled(label, font::BODY, tone(t, emphasis)).wrap()
 }
 
+fn body_text(t: &Theme, label: impl Into<String>) -> El {
+    body(t, label, Tone::Muted)
+}
+
 pub fn label(t: &Theme, label: impl Into<String>, emphasis: Tone) -> El {
     styled(label, font::LABEL, tone(t, emphasis))
 }
@@ -186,7 +231,14 @@ pub fn section(t: &Theme, label: impl Into<String>) -> El {
 
 pub fn root(t: &Theme, shell: El, layer: Vec<El>) -> El {
     rune_kit::root(
-        el().w_full().h_full().fill(t.kit.c.page).child(shell),
+        el().w_full()
+            .h_full()
+            .fill(if t.touch() {
+                t.kit.c.bg_base
+            } else {
+                t.kit.c.page
+            })
+            .child(shell),
         layer,
     )
     .motion(Spring::NONE)
@@ -196,10 +248,15 @@ pub fn root(t: &Theme, shell: El, layer: Vec<El>) -> El {
 }
 
 pub fn panel(t: &Theme, content: El) -> El {
-    content
-        .fill(t.kit.c.bg_base)
-        .radius(PANEL_RADIUS)
-        .box_shadow(hairline(t.kit.c.border_muted))
+    let content = content.fill(t.kit.c.bg_base);
+    // Phones run edge to edge: no inset card, no rounded corners against the screen edge.
+    if t.touch() {
+        content
+    } else {
+        content
+            .radius(PANEL_RADIUS)
+            .box_shadow(hairline(t.kit.c.border_muted))
+    }
 }
 
 /// A pane header: fixed height, centred content, a hairline under it. Callers set the inset.
@@ -302,7 +359,7 @@ pub fn count_row(t: &Theme, key: &str, name: &str, count: usize) -> El {
     row()
         .key(key.to_owned())
         .w_full()
-        .h(size::ROW)
+        .h(t.row_height())
         .px(space::SM)
         .center_y()
         .justify_between()
@@ -327,7 +384,7 @@ pub fn nav_row<H: Host>(
     };
     row()
         .key(key)
-        .h(size::ROW)
+        .h(t.row_height())
         .px(space::SM)
         .gap(space::SM)
         .center_y()
@@ -338,7 +395,7 @@ pub fn nav_row<H: Host>(
         } else {
             Color::TRANSPARENT
         })
-        .hover(t.kit.c.hover)
+        .hover(hover(t))
         .press(t.kit.c.pressed)
         .press_motion(Anim::INSTANT, Anim::INSTANT)
         .child(styled(name, font::BODY, ink).grow(1.0).truncate())
@@ -364,12 +421,17 @@ pub fn button<H: Host>(
         ButtonKind::Primary => ButtonVariant::Submit,
         ButtonKind::Quiet => ButtonVariant::Ghost,
     };
-    Button::new(name)
+    let button = Button::new(name)
         .variant(variant)
         .disabled(!enabled)
         .on_press(move |host: &mut H| host.perform(&action))
         .build(&t.kit)
-        .key(key.to_owned())
+        .key(key.to_owned());
+    if t.touch() {
+        button.min_h(size::TOUCH)
+    } else {
+        button
+    }
 }
 
 /// A faint danger line under a form: what went wrong, in plain words.
@@ -462,7 +524,118 @@ pub struct DialogSpec<'a> {
     pub close: Intent,
 }
 
+/// Which edge a sheet slides in from: the bottom on phones, the right in a narrow window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SheetEdge {
+    Bottom,
+    Right,
+}
+
+pub struct SheetSpec<'a> {
+    pub key: &'a str,
+    /// Empty draws no heading.
+    pub title: &'a str,
+    /// Empty draws no line under the heading.
+    pub description: &'a str,
+    pub open: bool,
+    pub close: Intent,
+    pub edge: SheetEdge,
+    /// A fixed panel height in points; `None` fits the content.
+    pub height: Option<f32>,
+}
+
+/// Width of a right-edge sheet.
+const SIDE_SHEET_W: f32 = 340.0;
+
+/// A panel over the page that slides from one edge, behind a scrim. A tap on the scrim or Escape
+/// dispatches `close`. Nothing animates: it appears in the frame it opens.
+pub fn sheet<H: Host>(t: &Theme, spec: SheetSpec<'_>, body: El, layer: &mut Vec<El>) {
+    if !spec.open {
+        return;
+    }
+    let close = spec.close.clone();
+    let heading = spec.title.to_owned();
+    let mut head = col().w_full().px(space::LG).gap(space::XS);
+    if !spec.title.is_empty() {
+        head = head.child(title(t, spec.title));
+    }
+    if !spec.description.is_empty() {
+        head = head.child(body_text(t, spec.description));
+    }
+    let body = col().w_full().grow(1.0).min_h(0.0).child(body);
+    let (layer_box, panel) = match spec.edge {
+        SheetEdge::Bottom => {
+            // Rune has no per-corner radius, so the sheet floats a little above the bottom edge.
+            let [_, _, bottom, _] = t.safe;
+            let grabber = row()
+                .w_full()
+                .justify_center()
+                .pt(space::SM)
+                .pb(space::XS)
+                .child(el().w(36.0).h(4.0).radius(2.0).fill(t.kit.c.border_strong));
+            let mut card = col()
+                .w_full()
+                .radius(PANEL_RADIUS)
+                .fill(t.kit.c.layer_01)
+                .child(grabber)
+                .child(head.pb(space::SM))
+                .child(body.pb(space::LG));
+            if let Some(height) = spec.height {
+                card = card.h(height);
+            }
+            let layer_box = col()
+                .w_full()
+                .h_full()
+                .justify_end()
+                .px(space::SM)
+                .pb(space::SM + bottom);
+            (layer_box, card)
+        }
+        SheetEdge::Right => {
+            let panel = col()
+                .h_full()
+                .w(SIDE_SHEET_W)
+                .fill(t.kit.c.layer_01)
+                .border_sides([0.0, 0.0, 0.0, 1.0], t.kit.c.border_muted)
+                .child(head.pt(space::LG).pb(space::SM))
+                .child(body);
+            (row().w_full().h_full().justify_end(), panel)
+        }
+    };
+    let mut dialog = rune_kit::headless::Dialog::new(spec.key.to_owned())
+        .open(true)
+        .modal(true)
+        .click_outside(true)
+        .label(if heading.is_empty() {
+            spec.key.to_owned()
+        } else {
+            heading
+        })
+        .scrim(el().fill(t.kit.c.scrim))
+        .layer_box(layer_box)
+        .content(panel);
+    dialog = dialog.on_close(move |host: &mut H| {
+        host.dispatch(close.clone());
+    });
+    dialog.build(layer);
+}
+
 pub fn dialog<H: Host>(t: &Theme, spec: DialogSpec<'_>, body: El, layer: &mut Vec<El>) {
+    if t.touch() {
+        // Phones: the same content, as a bottom sheet.
+        let sheet_spec = SheetSpec {
+            key: spec.key,
+            title: spec.title,
+            description: spec.description,
+            open: spec.open,
+            close: spec.close,
+            edge: SheetEdge::Bottom,
+            height: None,
+        };
+        // the sheet already pads its foot
+        sheet::<H>(t, sheet_spec, body.px(space::LG), layer);
+        return;
+    }
     let close = spec.close;
     let dialog = Dialog::new(spec.key, spec.title);
     // an empty description draws nothing rather than a blank line
@@ -489,15 +662,16 @@ pub fn app_menu<H: Host>(
     section: Option<&str>,
     layer: &mut Vec<El>,
 ) -> El {
+    let hit = if t.touch() { size::TOUCH } else { 28.0 };
     let trigger = row()
         .key("app-menu")
         .label("Menu")
-        .w(28.0)
-        .h(28.0)
+        .w(hit)
+        .h(hit)
         .px(8.0)
         .center()
         .radius(ROW_RADIUS)
-        .hover(t.kit.c.hover)
+        .hover(hover(t))
         .press(t.kit.c.pressed)
         .press_motion(Anim::INSTANT, Anim::INSTANT)
         .child(glyph(t, &icons::MENU, 16.0, Tone::Muted));
@@ -619,11 +793,17 @@ pub fn icon_button<H: Host>(
     enabled: bool,
     action: Action,
 ) -> El {
-    rune_kit::IconButton::new(icon)
+    let button = rune_kit::IconButton::new(icon)
         .variant(rune_kit::IconButtonVariant::Ghost)
         .label(name)
-        .help(name)
-        .disabled(!enabled)
+        .disabled(!enabled);
+    // Touch screens get no hover help: a tap would leave the tooltip up.
+    let button = if t.touch() {
+        button.side(size::TOUCH)
+    } else {
+        button.help(name)
+    };
+    button
         .on_press(move |host: &mut H| host.perform(&action))
         .build(&t.kit)
         .key(key.to_owned())
@@ -640,13 +820,13 @@ pub fn action_row<H: Host>(
     row()
         .key(key.to_owned())
         .w_full()
-        .h(size::ROW)
+        .h(t.row_height())
         .px(space::SM)
         .gap(space::SM)
         .center_y()
         .radius(ROW_RADIUS)
         .label(name.to_owned())
-        .hover(t.kit.c.hover)
+        .hover(hover(t))
         .press(t.kit.c.pressed)
         .press_motion(Anim::INSTANT, Anim::INSTANT)
         .child(glyph(t, icon, 16.0, Tone::Muted))
@@ -668,11 +848,16 @@ pub fn icon_text_button<H: Host>(
         ButtonKind::Primary => ButtonVariant::Submit,
         ButtonKind::Quiet => ButtonVariant::Ghost,
     };
-    Button::new(name)
+    let button = Button::new(name)
         .variant(variant)
         .leading_with(move |ink| rune::icon(icon, 16.0).color(ink))
         .disabled(!enabled)
         .on_press(move |host: &mut H| host.perform(&action))
         .build(&t.kit)
-        .key(key.to_owned())
+        .key(key.to_owned());
+    if t.touch() {
+        button.min_h(size::TOUCH)
+    } else {
+        button
+    }
 }

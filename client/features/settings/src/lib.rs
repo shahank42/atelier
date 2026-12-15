@@ -1,9 +1,9 @@
 #![forbid(unsafe_code)]
 
-use client_core::{Appearance, Intent, Model, ZOOM_LEVELS};
+use client_core::{Appearance, Intent, Model, SizeClass, ZOOM_LEVELS};
 use rune::{El, col, row};
 use ui::{
-    Action, ButtonKind, Host, Theme, Tone, button, group, icon_button, icons, label, panel,
+    Action, ButtonKind, Host, Theme, Tone, body, button, group, icon_button, icons, label, panel,
     panel_header, segmented, setting_row, space, title,
 };
 
@@ -13,10 +13,28 @@ const APPEARANCE: &[(Appearance, &str)] = &[
     (Appearance::System, "System"),
 ];
 
-/// The settings page fills the space right of the rail; it opens and closes without motion.
-pub fn page<H: Host>(t: &Theme, model: &Model) -> El {
-    let appearance = setting_row(
+/// One setting. Wide: name on the left, control on the right. Compact: name above, control below.
+fn setting(t: &Theme, size: SizeClass, name: &str, detail: &str, control: El) -> El {
+    if size != SizeClass::Compact {
+        return setting_row(t, name, detail, control);
+    }
+    col()
+        .w_full()
+        .gap(space::SM)
+        .child(
+            col()
+                .gap(2.0)
+                .child(body(t, name, Tone::Strong))
+                .child(body(t, detail, Tone::Faint)),
+        )
+        .child(control)
+}
+
+/// The settings page fills the space right of the rail on wide screens, and the whole screen on phones.
+pub fn page<H: Host>(t: &Theme, model: &Model, size: SizeClass) -> El {
+    let appearance = setting(
         t,
+        size,
         "Appearance",
         "Light, dark, or follow this computer",
         segmented::<H, Appearance>(
@@ -59,18 +77,24 @@ pub fn page<H: Host>(t: &Theme, model: &Model) -> El {
             (model.zoom - 1.0).abs() > f32::EPSILON,
             Action::Dispatch(Intent::Zoom(0)),
         ));
-    let size = setting_row(
+    let zoom_row = setting(
         t,
+        size,
         "Text and interface size",
         "Ctrl and + or − change it, Ctrl 0 resets",
         zoom,
     );
+    let compact = size == SizeClass::Compact;
     let header = panel_header(
         t,
         row()
-            .pl(space::SM)
+            .pl(if compact {
+                ui::size::TOUCH_HEADER_INSET
+            } else {
+                space::SM
+            })
             .pr(space::XL)
-            .gap(space::SM)
+            .gap(if compact { space::XS } else { space::SM })
             .child(icon_button::<H>(
                 t,
                 "settings-back",
@@ -81,6 +105,11 @@ pub fn page<H: Host>(t: &Theme, model: &Model) -> El {
             ))
             .child(title(t, "Settings")),
     );
+    let (inset, top) = if compact {
+        (space::LG, space::LG)
+    } else {
+        (space::XL, space::XXL)
+    };
     panel(
         t,
         col().h_full().grow(1.0).child(header).child(
@@ -88,9 +117,9 @@ pub fn page<H: Host>(t: &Theme, model: &Model) -> El {
                 col()
                     .w_full()
                     .max_w(640.0)
-                    .px(space::XL)
-                    .py(space::XXL)
-                    .child(group(t, vec![appearance, size])),
+                    .px(inset)
+                    .py(top)
+                    .child(group(t, vec![appearance, zoom_row])),
             ),
         ),
     )

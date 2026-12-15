@@ -39,6 +39,35 @@ pub enum Page {
     Settings,
 }
 
+/// The window's width class. Derived from the window size each frame; never stored.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SizeClass {
+    /// Phones: one screen at a time.
+    Compact,
+    /// Narrow windows: the rail and the room, no agents panel.
+    Medium,
+    /// Desktop: rail, room and agents panel.
+    Expanded,
+}
+
+/// Maps a window width in points to its size class.
+pub fn size_class(width_pt: f32) -> SizeClass {
+    if width_pt < 600.0 {
+        SizeClass::Compact
+    } else if width_pt < 1000.0 {
+        SizeClass::Medium
+    } else {
+        SizeClass::Expanded
+    }
+}
+
+/// Which screen a compact window shows: the room list or one room.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Screen {
+    Rooms,
+    Room,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Appearance {
@@ -103,6 +132,10 @@ pub enum Intent {
     AskDeleteRoom(RoomId),
     ConfirmDeleteRoom,
     CancelDeleteRoom,
+    /// Goes back to the room list (compact) and closes the agents sheet and room menu.
+    ShowRooms,
+    /// Opens or closes the agents panel (sheet in medium and compact).
+    ToggleAgents,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -161,6 +194,10 @@ pub struct Model {
     pub confirm_delete: Option<RoomId>,
     /// Whether the rooms rail is shown beside the front desk.
     pub rail_open: bool,
+    /// Which screen a compact window shows.
+    pub screen: Screen,
+    /// Whether the agents panel (or sheet, when narrow) is open.
+    pub agents_open: bool,
 }
 
 impl Default for Model {
@@ -182,6 +219,8 @@ impl Default for Model {
             room_menu: None,
             confirm_delete: None,
             rail_open: true,
+            screen: Screen::Room,
+            agents_open: false,
         }
     }
 }
@@ -213,7 +252,10 @@ impl Model {
             self.menu_section = None;
         }
         match intent {
-            Intent::SelectRoom(id) => self.select(id),
+            Intent::SelectRoom(id) => {
+                self.screen = Screen::Room;
+                self.select(id)
+            }
             Intent::OpenNewRoom => {
                 self.new_room = NewRoom::Describing { error: None };
                 vec![Cmd::ResetNewRoom]
@@ -301,6 +343,16 @@ impl Model {
             }
             Intent::ToggleRail => {
                 self.rail_open = !self.rail_open;
+                Vec::new()
+            }
+            Intent::ShowRooms => {
+                self.screen = Screen::Rooms;
+                self.agents_open = false;
+                self.room_menu = None;
+                Vec::new()
+            }
+            Intent::ToggleAgents => {
+                self.agents_open = !self.agents_open;
                 Vec::new()
             }
             Intent::SetSubmenu(section) => {
@@ -432,6 +484,8 @@ impl Model {
             Ok(room) => {
                 let id = room.id.clone();
                 self.upsert_room(room);
+                // A room the user just made opens on its thread, at any size.
+                self.screen = Screen::Room;
                 self.select(id)
             }
             Err(err) => {
@@ -1205,5 +1259,117 @@ mod room_tests {
             r#"{"_tag":"RoomUpdated","room":{"id":"b","name":"Beta","status":"ready","createdAt":2,"pinned":true}}"#,
         )));
         assert_eq!(ordered_ids(&model), vec!["b", "c", "a"]);
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+
+    fn id(value: &str) -> RoomId {
+        serde_json::from_str(&format!("\"{value}\"")).expect("room id")
+    }
+
+    /// Rooms "a" and "b", online, with "a" selected.
+    fn online() -> Model {
+        let mut model = Model::default();
+        model.apply(Msg::Event(
+            serde_json::from_str(
+                r#"{"_tag":"Connected","rooms":[{"id":"a","name":"Alpha","status":"ready","createdAt":1},{"id":"b","name":"Beta","status":"ready","createdAt":2}]}"#,
+            )
+            .expect("server event json"),
+        ));
+        model
+    }
+
+    #[test]
+    fn size_class_breakpoints() {
+        assert_eq!(size_class(0.0), SizeClass::Compact);
+        assert_eq!(size_class(390.0), SizeClass::Compact);
+        assert_eq!(size_class(599.9), SizeClass::Compact);
+        assert_eq!(size_class(600.0), SizeClass::Medium);
+        assert_eq!(size_class(800.0), SizeClass::Medium);
+        assert_eq!(size_class(999.9), SizeClass::Medium);
+        assert_eq!(size_class(1000.0), SizeClass::Expanded);
+        assert_eq!(size_class(1120.0), SizeClass::Expanded);
+    }
+
+    #[test]
+    fn a_fresh_model_starts_on_a_room_with_agents_closed() {
+        let model = Model::default();
+        assert_eq!(model.screen, Screen::Room);
+        assert!(!model.agents_open);
+    }
+
+    #[test]
+    fn selecting_a_room_always_shows_the_room() {
+        let mut model = online();
+        model.intent(Intent::ShowRooms);
+        assert_eq!(model.screen, Screen::Rooms);
+        assert_eq!(
+            model.intent(Intent::SelectRoom(id("b"))),
+            vec![Cmd::LoadThread(id("b"))]
+        );
+        assert_eq!(model.screen, Screen::Room);
+        assert_eq!(model.selected, Some(id("b")));
+    }
+
+    #[test]
+    fn show_rooms_goes_back_to_the_list_and_closes_agents_and_the_room_menu() {
+        let mut model = online();
+        model.intent(Intent::ToggleAgents);
+        model.intent(Intent::OpenRoomMenu(id("a"), 1.0, 2.0));
+        assert!(model.intent(Intent::ShowRooms).is_empty());
+        assert_eq!(model.screen, Screen::Rooms);
+        assert!(!model.agents_open);
+        assert_eq!(model.room_menu, None);
+        assert_eq!(
+            model.selected,
+            Some(id("a")),
+            "going back keeps the selection"
+        );
+    }
+
+    #[test]
+    fn toggle_agents_flips_and_leaves_the_screen_alone() {
+        let mut model = online();
+        assert!(model.intent(Intent::ToggleAgents).is_empty());
+        assert!(model.agents_open);
+        model.intent(Intent::ShowRooms);
+        assert!(!model.agents_open, "showing the list closes agents");
+        model.intent(Intent::ToggleAgents);
+        assert!(model.agents_open);
+        assert_eq!(
+            model.screen,
+            Screen::Rooms,
+            "agents do not change the screen"
+        );
+    }
+
+    #[test]
+    fn a_created_room_opens_its_thread_screen() {
+        let mut model = online();
+        model.intent(Intent::ShowRooms);
+        model.new_room = NewRoom::Saving;
+        model.apply(Msg::RoomCreated(Ok(serde_json::from_str(
+            r#"{"id":"c","name":"Garden","purpose":"","status":"ready","createdAt":3}"#,
+        )
+        .expect("room json"))));
+        assert_eq!(model.screen, Screen::Room);
+        assert_eq!(model.selected, Some(id("c")));
+    }
+
+    #[test]
+    fn a_server_selection_on_connect_does_not_change_the_screen() {
+        let mut model = Model::default();
+        model.intent(Intent::ShowRooms);
+        model.apply(Msg::Event(
+            serde_json::from_str(
+                r#"{"_tag":"Connected","rooms":[{"id":"a","name":"Alpha","status":"ready","createdAt":1}]}"#,
+            )
+            .expect("server event json"),
+        ));
+        assert_eq!(model.selected, Some(id("a")));
+        assert_eq!(model.screen, Screen::Rooms);
     }
 }

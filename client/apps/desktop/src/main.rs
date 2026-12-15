@@ -1,14 +1,17 @@
 #![forbid(unsafe_code)]
 
+use std::cell::Cell;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
-use client_core::{Api, Appearance, Cmd, Intent, Model, Msg, NewRoom, Page, ZOOM_LEVELS};
+use client_core::{
+    Api, Appearance, Cmd, Intent, Model, Msg, NewRoom, Page, Screen, SizeClass, ZOOM_LEVELS,
+    size_class,
+};
 use rune::prefs::Prefs;
 use rune::{AppSpec, Cx, El, Key, KeyEvent, TextEdit, Tx, Waker, col, row};
 use ui::{Draft, Host, Theme, resize_handle, space};
 
-const NARROW_BELOW: f32 = 760.0;
 const APPEARANCE: &str = "appearance";
 const ZOOM: &str = "zoom";
 const RAIL_WIDTH: &str = "rail_width";
@@ -23,6 +26,8 @@ struct State {
     inbox: Receiver<Msg>,
     waker: Option<Waker>,
     prefs: Prefs,
+    /// The size class the last frame laid out at, read by Escape handling (which gets no `Cx`).
+    size: Cell<SizeClass>,
 }
 
 impl Default for State {
@@ -56,6 +61,7 @@ impl Default for State {
             inbox,
             waker: None,
             prefs,
+            size: Cell::new(SizeClass::Expanded),
         }
     }
 }
@@ -202,41 +208,93 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         Appearance::System => cx.system_dark(),
     };
     cx.zoom(state.model.zoom);
-    let t = Theme::new(dark);
-    let narrow = cx.window_size().0 < NARROW_BELOW;
+    let (width, _) = cx.window_size();
+    let size = size_class(width);
+    state.size.set(size);
+    let [top, right, bottom, left] = cx.safe_area();
+    let bottom = bottom.max(cx.keyboard_inset());
+    let t = Theme::new(dark, size).with_safe_area([top, right, bottom, left]);
     let mut layer = Vec::new();
-    if state.model.page == Page::Settings {
-        let page = feature_settings::page::<State>(&t, &state.model);
-        let shell = if narrow {
-            col().w_full().h_full().padding(space::SM).child(page)
+    let settings = state.model.page == Page::Settings;
+    let shell = if size == SizeClass::Compact {
+        // Phones show one screen at a time; the rooms list and the room swap in place.
+        let page = if settings {
+            feature_settings::page::<State>(&t, &state.model, size)
+        } else if state.model.screen == Screen::Rooms {
+            feature_rooms::rooms_screen::<State>(&t, &state.model, &mut layer)
         } else {
-            let mut shell = row().w_full().h_full().padding(space::SM);
-            if state.model.rail_open {
-                shell = shell
-                    .child(rail_column(state, &t, &mut layer))
-                    .child(rail_handle(state, &t));
-            }
-            shell.child(page)
+            feature_front_desk::front_desk::<State>(&t, &state.model, &state.composer, size)
         };
-        return ui::root(&t, shell, layer);
-    }
-    let desk = feature_front_desk::front_desk::<State>(&t, &state.model, &state.composer);
-    let shell = if narrow {
-        col().w_full().h_full().padding(space::SM).child(desk)
+        col().w_full().h_full().child(page)
     } else {
-        let mut shell = row().w_full().h_full().padding(space::SM);
+        let mut shell = row().w_full().h_full();
         if state.model.rail_open {
             shell = shell
                 .child(rail_column(state, &t, &mut layer))
                 .child(rail_handle(state, &t));
         }
-        shell
-            .child(desk)
-            .child(panel_handle(state, &t))
-            .child(panel_column(state, &t))
+        if settings {
+            shell.child(feature_settings::page::<State>(&t, &state.model, size))
+        } else {
+            shell = shell.child(feature_front_desk::front_desk::<State>(
+                &t,
+                &state.model,
+                &state.composer,
+                size,
+            ));
+            if size == SizeClass::Expanded {
+                shell = shell
+                    .child(panel_handle(state, &t))
+                    .child(panel_column(state, &t));
+            }
+            shell
+        }
     };
-    feature_new_room::mount::<State>(&t, &state.model, &state.idea, &mut layer);
+    // Compact screens run edge to edge and keep only the system insets; wider layouts keep their gutter.
+    let pad = if size == SizeClass::Compact {
+        0.0
+    } else {
+        space::SM
+    };
+    let shell = shell
+        .pt(pad + top)
+        .pr(pad + right)
+        .pb(pad + bottom)
+        .pl(pad + left);
+    if !settings && size != SizeClass::Expanded {
+        feature_right_panel::right_panel_sheet::<State>(&t, &state.model, &mut layer);
+    }
+    if !settings {
+        feature_new_room::mount::<State>(&t, &state.model, &state.idea, &mut layer);
+    }
     ui::root(&t, shell, layer)
+}
+
+/// What Escape closes first. Android Back reaches the app as Escape, so this is also the Back order:
+/// menus and sheets, then Settings, then the room back to the rooms list on phones.
+fn back_intent(model: &Model, size: SizeClass) -> Option<Intent> {
+    if model.menu.is_some() {
+        return Some(Intent::SetMenu(None));
+    }
+    if model.room_menu.is_some() {
+        return Some(Intent::CloseRoomMenu);
+    }
+    if !matches!(model.new_room, NewRoom::Closed) {
+        return Some(Intent::CloseNewRoom);
+    }
+    if model.confirm_delete.is_some() {
+        return Some(Intent::CancelDeleteRoom);
+    }
+    if size != SizeClass::Expanded && model.agents_open {
+        return Some(Intent::ToggleAgents);
+    }
+    if model.page == Page::Settings {
+        return Some(Intent::CloseSettings);
+    }
+    if size == SizeClass::Compact && model.screen == Screen::Room {
+        return Some(Intent::ShowRooms);
+    }
+    None
 }
 
 fn on_key(state: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
@@ -248,9 +306,10 @@ fn on_key(state: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
         _ if ev.is_command('=') || ev.is_command('+') => Intent::Zoom(1),
         _ if ev.is_command('-') => Intent::Zoom(-1),
         _ if ev.is_command('0') => Intent::Zoom(0),
-        Key::Escape if state.model.menu.is_some() => Intent::SetMenu(None),
-        Key::Escape if state.model.page == Page::Settings => Intent::CloseSettings,
-        Key::Escape if !matches!(state.model.new_room, NewRoom::Closed) => Intent::CloseNewRoom,
+        Key::Escape => match back_intent(&state.model, state.size.get()) {
+            Some(intent) => intent,
+            None => return false,
+        },
         _ => return false,
     };
     state.dispatch(intent);
@@ -270,6 +329,14 @@ fn main() {
         ("new-room", |state| {
             state.model.appearance = Appearance::Light;
             state.model.new_room = NewRoom::Describing { error: None };
+        }),
+        ("phone-rooms", |state| {
+            state.model.appearance = Appearance::Light;
+            state.model.screen = Screen::Rooms;
+        }),
+        ("phone-room", |state| {
+            state.model.appearance = Appearance::Light;
+            state.model.screen = Screen::Room;
         }),
     ];
     spec.setup = Some(|state: &mut State, waker| {

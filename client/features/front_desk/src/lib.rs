@@ -1,19 +1,28 @@
 #![forbid(unsafe_code)]
 
-use client_core::{Author, Intent, Model, Thread};
+use client_core::{Author, Intent, Model, SizeClass, Thread};
 use rune::{El, ScrollSpec, TextEdit, col, el, row};
 use ui::{
     Action, Draft, Host, Theme, Tone, bare_area, body, bubble, composer, icon_button, icons, label,
     message, panel, panel_header, size, space, title,
 };
 
-fn thread(t: &Theme, model: &Model) -> El {
+/// Side inset of the thread and composer: the desktop inset, or a narrow margin on phones.
+fn inset(class: SizeClass) -> f32 {
+    if matches!(class, SizeClass::Compact) {
+        space::LG
+    } else {
+        space::XL
+    }
+}
+
+fn thread(t: &Theme, model: &Model, class: SizeClass) -> El {
     let mut thread = col()
         .key("thread-column")
         .w_full()
         .max_w(size::READABLE)
         .gap(space::MD)
-        .px(space::XL)
+        .px(inset(class))
         .py(space::XL);
     match model.selected_thread() {
         None | Some(Thread::Loading) => thread.child(body(t, "Loading…", Tone::Faint)),
@@ -43,7 +52,53 @@ fn thread(t: &Theme, model: &Model) -> El {
     }
 }
 
-pub fn front_desk<H: Host>(t: &Theme, model: &Model, draft: &TextEdit) -> El {
+/// The room header. Phones get a back button and the Agents button; medium windows add the Agents button.
+fn header<H: Host>(t: &Theme, model: &Model, name: String, class: SizeClass) -> El {
+    let agents = icon_button::<H>(
+        t,
+        "agents-toggle",
+        &icons::AGENT,
+        "Agents",
+        true,
+        Action::Dispatch(Intent::ToggleAgents),
+    );
+    if matches!(class, SizeClass::Compact) {
+        return row()
+            .px(size::TOUCH_HEADER_INSET)
+            .gap(space::XS)
+            .child(icon_button::<H>(
+                t,
+                "back-to-rooms",
+                &icons::BACK,
+                "Rooms",
+                true,
+                Action::Dispatch(Intent::ShowRooms),
+            ))
+            .child(title(t, name))
+            .child(el().grow(1.0))
+            .child(agents);
+    }
+    let mut head = row().px(space::XL).gap(space::SM);
+    if !model.rail_open {
+        head = head.child(icon_button::<H>(
+            t,
+            "rail-toggle",
+            &icons::SIDEBAR,
+            "Show sidebar",
+            true,
+            Action::Dispatch(Intent::ToggleRail),
+        ));
+    }
+    head = head
+        .child(title(t, name))
+        .child(label(t, "Front Desk", Tone::Faint).ml(space::XS));
+    if matches!(class, SizeClass::Medium) {
+        head = head.child(el().grow(1.0)).child(agents);
+    }
+    head
+}
+
+pub fn front_desk<H: Host>(t: &Theme, model: &Model, draft: &TextEdit, class: SizeClass) -> El {
     let name = model
         .selected_room()
         .map_or_else(|| "Front Desk".to_owned(), |room| room.name.clone());
@@ -78,26 +133,11 @@ pub fn front_desk<H: Host>(t: &Theme, model: &Model, draft: &TextEdit) -> El {
         send,
     ));
 
-    let mut head = row().px(space::XL).gap(space::SM);
-    if !model.rail_open {
-        head = head.child(icon_button::<H>(
-            t,
-            "rail-toggle",
-            &icons::SIDEBAR,
-            "Show sidebar",
-            true,
-            Action::Dispatch(Intent::ToggleRail),
-        ));
-    }
     let mut pane = col()
         .key("front-desk")
         .w_full()
         .h_full()
-        .child(panel_header(
-            t,
-            head.child(title(t, name))
-                .child(label(t, "Front Desk", Tone::Faint).ml(space::XS)),
-        ))
+        .child(panel_header(t, header::<H>(t, model, name, class)))
         .child(
             row()
                 .key("thread")
@@ -107,14 +147,15 @@ pub fn front_desk<H: Host>(t: &Theme, model: &Model, draft: &TextEdit) -> El {
                 .grow(1.0)
                 .shrink()
                 .min_h(0.0)
-                .child(thread(t, model)),
+                .child(thread(t, model, class)),
         );
     if let Some(notice) = &model.notice {
-        pane = pane.child(el().key("notice").px(space::XL).pb(space::SM).child(body(
-            t,
-            notice.clone(),
-            Tone::Danger,
-        )));
+        pane = pane.child(
+            el().key("notice")
+                .px(inset(class))
+                .pb(space::SM)
+                .child(body(t, notice.clone(), Tone::Danger)),
+        );
     }
     panel(
         t,
@@ -127,7 +168,7 @@ pub fn front_desk<H: Host>(t: &Theme, model: &Model, draft: &TextEdit) -> El {
                 .child(
                     el().w_full()
                         .max_w(size::READABLE)
-                        .px(space::XL)
+                        .px(inset(class))
                         .child(card),
                 ),
         ),

@@ -1,0 +1,10 @@
+{
+  "events": [
+    {
+      "t": 0.1,
+      "type": "tap",
+      "key": "new-room",
+      "wait_s": 10
+    }
+  ]
+}

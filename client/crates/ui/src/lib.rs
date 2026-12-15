@@ -16,6 +16,17 @@ pub mod space {
     pub const MD: f32 = 12.0;
     pub const LG: f32 = 16.0;
     pub const XL: f32 = 20.0;
+    pub const XXL: f32 = 24.0;
+}
+
+/// Shared heights so every column lines up: pane headers, list rows.
+pub mod size {
+    /// Every pane header (sidebar, room, Agents, Settings) is this tall, so titles share a line.
+    pub const HEADER: f32 = 44.0;
+    /// Sidebar and list rows.
+    pub const ROW: f32 = 28.0;
+    /// Width cap for the thread and composer, so long lines stay readable.
+    pub const READABLE: f32 = 720.0;
 }
 
 mod font {
@@ -191,10 +202,53 @@ pub fn panel(t: &Theme, content: El) -> El {
         .box_shadow(hairline(t.kit.c.border_muted))
 }
 
+/// A pane header: fixed height, centred content, a hairline under it. Callers set the inset.
 pub fn panel_header(t: &Theme, content: El) -> El {
     content
         .w_full()
+        .h(size::HEADER)
+        .center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], t.kit.c.border_muted)
+}
+
+/// The sidebar header: same height as the pane headers, with no line.
+pub fn rail_header(content: El) -> El {
+    content.w_full().h(size::HEADER).center_y()
+}
+
+/// Rows grouped in one quiet card, separated by hairlines.
+pub fn group(t: &Theme, rows: Vec<El>) -> El {
+    let last = rows.len().saturating_sub(1);
+    let mut card = col()
+        .w_full()
+        .radius(CARD_RADIUS)
+        .fill(t.kit.c.layer_01)
+        .box_shadow(hairline(t.kit.c.border_muted));
+    for (index, item) in rows.into_iter().enumerate() {
+        let item = item.w_full().px(space::LG).py(space::MD);
+        card = card.child(if index == last {
+            item
+        } else {
+            item.border_sides([0.0, 0.0, 1.0, 0.0], t.kit.c.border_muted)
+        });
+    }
+    card
+}
+
+/// One setting: a name with a faint line under it on the left, its control on the right.
+pub fn setting_row(t: &Theme, name: &str, detail: &str, control: El) -> El {
+    row()
+        .gap(space::LG)
+        .justify_between()
+        .center_y()
+        .child(
+            col()
+                .gap(2.0)
+                .shrink()
+                .child(body(t, name, Tone::Strong))
+                .child(label(t, detail, Tone::Faint)),
+        )
+        .child(control)
 }
 
 pub fn card(t: &Theme, heading: &str, content: El) -> El {
@@ -248,8 +302,8 @@ pub fn count_row(t: &Theme, key: &str, name: &str, count: usize) -> El {
     row()
         .key(key.to_owned())
         .w_full()
-        .h(32.0)
-        .px(10.0)
+        .h(size::ROW)
+        .px(space::SM)
         .center_y()
         .justify_between()
         .radius(ROW_RADIUS)
@@ -273,8 +327,8 @@ pub fn nav_row<H: Host>(
     };
     row()
         .key(key)
-        .h(32.0)
-        .px(10.0)
+        .h(size::ROW)
+        .px(space::SM)
         .gap(space::SM)
         .center_y()
         .radius(ROW_RADIUS)
@@ -360,7 +414,9 @@ pub fn text_area<H: Host>(
         .key(key.to_owned())
 }
 
-pub fn bare_field<H: Host>(
+/// A borderless text box that grows with its text up to a cap, then scrolls. Return submits;
+/// Shift+Return adds a line.
+pub fn bare_area<H: Host>(
     t: &Theme,
     key: &str,
     edit: &TextEdit,
@@ -373,7 +429,7 @@ pub fn bare_field<H: Host>(
         .label(placeholder.to_owned())
         .placeholder(placeholder, t.kit.c.text_faint)
         .color(t.kit.c.text_base)
-        .single_line()
+        .max_h(200.0)
         .on_edit(move |host: &mut H| host.draft(draft))
         .on_submit(move |host: &mut H, _| host.perform(&Action::Submit(draft, submit)))
 }
@@ -547,6 +603,9 @@ pub fn resize_handle<H: Host>(
                 return;
             }
             host.dispatch(to_intent(drag.data + sign * drag.dx));
+            if matches!(drag.phase, rune::Phase::Up) {
+                host.dispatch(Intent::SaveLayout);
+            }
         })
         .child(line)
 }
@@ -568,6 +627,31 @@ pub fn icon_button<H: Host>(
         .on_press(move |host: &mut H| host.perform(&action))
         .build(&t.kit)
         .key(key.to_owned())
+}
+
+/// A sidebar row with an icon before its label: same height and inset as the room rows.
+pub fn action_row<H: Host>(
+    t: &Theme,
+    key: &str,
+    icon: &'static rune::Icon,
+    name: &str,
+    action: Action,
+) -> El {
+    row()
+        .key(key.to_owned())
+        .w_full()
+        .h(size::ROW)
+        .px(space::SM)
+        .gap(space::SM)
+        .center_y()
+        .radius(ROW_RADIUS)
+        .label(name.to_owned())
+        .hover(t.kit.c.hover)
+        .press(t.kit.c.pressed)
+        .press_motion(Anim::INSTANT, Anim::INSTANT)
+        .child(glyph(t, icon, 16.0, Tone::Muted))
+        .child(styled(name, font::BODY, t.kit.c.text_muted))
+        .on_press(move |host: &mut H| host.perform(&action))
 }
 
 /// A text button with an icon before its label.

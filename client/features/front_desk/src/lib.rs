@@ -3,18 +3,18 @@
 use client_core::{Author, Intent, Model, Thread};
 use rune::{El, ScrollSpec, TextEdit, col, el, row};
 use ui::{
-    Action, Draft, Host, Theme, Tone, bare_field, body, bubble, composer, icon_button, icons,
-    label, message, panel, panel_header, space, title,
+    Action, Draft, Host, Theme, Tone, bare_area, body, bubble, composer, icon_button, icons, label,
+    message, panel, panel_header, size, space, title,
 };
 
 fn thread(t: &Theme, model: &Model) -> El {
     let mut thread = col()
         .key("thread-column")
         .w_full()
-        .max_w(720.0)
-        .gap(10.0)
+        .max_w(size::READABLE)
+        .gap(space::MD)
         .px(space::XL)
-        .py(18.0);
+        .py(space::XL);
     match model.selected_thread() {
         None | Some(Thread::Loading) => thread.child(body(t, "Loading…", Tone::Faint)),
         Some(Thread::Ready(messages)) if messages.is_empty() => {
@@ -48,7 +48,7 @@ pub fn front_desk<H: Host>(t: &Theme, model: &Model, draft: &TextEdit) -> El {
         .selected_room()
         .map_or_else(|| "Front Desk".to_owned(), |room| room.name.clone());
     let send = Action::Submit(Draft::Composer, Intent::Send);
-    let input = bare_field::<H>(
+    let input = bare_area::<H>(
         t,
         "composer",
         draft,
@@ -65,8 +65,8 @@ pub fn front_desk<H: Host>(t: &Theme, model: &Model, draft: &TextEdit) -> El {
             .center_y()
             .gap(space::SM)
             .pl(space::LG)
-            .pr(10.0)
-            .py(10.0),
+            .pr(space::SM)
+            .py(space::SM),
     )
     .child(input)
     .child(icon_button::<H>(
@@ -78,12 +78,7 @@ pub fn front_desk<H: Host>(t: &Theme, model: &Model, draft: &TextEdit) -> El {
         send,
     ));
 
-    let mut head = row()
-        .px(space::XL)
-        .pt(14.0)
-        .pb(space::MD)
-        .gap(10.0)
-        .center_y();
+    let mut head = row().px(space::XL).gap(space::SM);
     if !model.rail_open {
         head = head.child(icon_button::<H>(
             t,
@@ -101,7 +96,7 @@ pub fn front_desk<H: Host>(t: &Theme, model: &Model, draft: &TextEdit) -> El {
         .child(panel_header(
             t,
             head.child(title(t, name))
-                .child(label(t, "Front Desk", Tone::Faint)),
+                .child(label(t, "Front Desk", Tone::Faint).ml(space::XS)),
         ))
         .child(
             row()
@@ -127,9 +122,14 @@ pub fn front_desk<H: Host>(t: &Theme, model: &Model, draft: &TextEdit) -> El {
             row()
                 .w_full()
                 .justify_center()
-                .px(14.0)
-                .pb(14.0)
-                .child(el().w_full().max_w(720.0).child(card)),
+                .pb(space::LG)
+                // the same width and inset as the thread, so the card lines up with the messages
+                .child(
+                    el().w_full()
+                        .max_w(size::READABLE)
+                        .px(space::XL)
+                        .child(card),
+                ),
         ),
     )
     .grow(1.0)

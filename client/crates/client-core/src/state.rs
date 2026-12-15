@@ -90,6 +90,8 @@ pub enum Intent {
     ResizeRail(f32),
     /// Sets the right panel's width in points (clamped to 240..=480).
     ResizePanel(f32),
+    /// Saves both widths, at the end of a drag.
+    SaveLayout,
     /// Which app menu is open (`None` closes it).
     SetMenu(Option<String>),
     /// Which submenu inside the open app menu is open (`None` closes it).
@@ -305,13 +307,15 @@ impl Model {
                 self.menu_section = section;
                 Vec::new()
             }
+            // Dragging only moves the edge; the widths are written once, when the drag ends.
+            Intent::SaveLayout => vec![Cmd::SaveLayout(self.rail_width, self.panel_width)],
             Intent::ResizeRail(width) => {
                 let width = width.clamp(180.0, 360.0);
                 if (width - self.rail_width).abs() < f32::EPSILON {
                     return Vec::new();
                 }
                 self.rail_width = width;
-                vec![Cmd::SaveLayout(self.rail_width, self.panel_width)]
+                Vec::new()
             }
             Intent::ResizePanel(width) => {
                 let width = width.clamp(240.0, 480.0);
@@ -319,7 +323,7 @@ impl Model {
                     return Vec::new();
                 }
                 self.panel_width = width;
-                vec![Cmd::SaveLayout(self.rail_width, self.panel_width)]
+                Vec::new()
             }
             Intent::Zoom(dir) => {
                 let zoom = step_zoom(self.zoom, dir);
@@ -903,18 +907,18 @@ mod menu_tests {
     }
 
     #[test]
-    fn panel_resizes_clamp_and_save_the_layout() {
+    fn panel_resizes_clamp_and_save_once_at_the_end() {
         let mut model = Model::default();
-        assert_eq!(
-            model.intent(Intent::ResizeRail(50.0)),
-            vec![Cmd::SaveLayout(180.0, 300.0)]
+        assert!(
+            model.intent(Intent::ResizeRail(50.0)).is_empty(),
+            "a drag move writes nothing to disk"
         );
+        assert!(model.intent(Intent::ResizePanel(900.0)).is_empty());
+        assert_eq!((model.rail_width, model.panel_width), (180.0, 480.0));
         assert_eq!(
-            model.intent(Intent::ResizePanel(900.0)),
+            model.intent(Intent::SaveLayout),
             vec![Cmd::SaveLayout(180.0, 480.0)]
         );
-        assert!(model.intent(Intent::ResizePanel(480.0)).is_empty());
-        assert_eq!(model.panel_width, 480.0);
     }
 
     #[test]

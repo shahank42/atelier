@@ -6,8 +6,8 @@ use client_core::{Intent, Model, Room, RoomStatus};
 use rune::{El, PointerPress, Tx, col, el, row};
 use ui::icons;
 use ui::{
-    Action, ButtonKind, Host, Theme, Tone, app_menu, body, glyph, icon_button, icon_text_button,
-    label, nav_row, section, space, title, working_dot,
+    Action, Host, Theme, Tone, action_row, app_menu, body, glyph, icon_button, label, nav_row,
+    rail_header, section, size, space, title, working_dot,
 };
 
 /// A pin glyph for a pinned room and the working dot, after its name.
@@ -48,13 +48,9 @@ pub fn rail<H: Host>(t: &Theme, model: &Model, layer: &mut Vec<El>) -> El {
     }
     context::delete_dialog::<H>(t, model, layer);
 
-    let header = row()
-        .key("rail-header")
-        .w_full()
-        .px(10.0)
-        .pb(space::XS)
-        .gap(space::SM)
-        .center_y()
+    // The menu and toggle buttons are 28 wide around a 16 icon: a 2 inset puts both icons on the
+    // same edges as the row icons and counts below.
+    let header = rail_header(row().key("rail-header").px(2.0).gap(space::XS))
         .child(app_menu::<H>(
             t,
             model.menu.as_deref(),
@@ -74,8 +70,8 @@ pub fn rail<H: Host>(t: &Theme, model: &Model, layer: &mut Vec<El>) -> El {
     let needs_you = row()
         .key("needs-you")
         .w_full()
-        .h(32.0)
-        .px(10.0)
+        .h(size::ROW)
+        .px(space::SM)
         .gap(space::SM)
         .center_y()
         .child(glyph(t, &icons::INBOX, 16.0, Tone::Muted))
@@ -87,23 +83,24 @@ pub fn rail<H: Host>(t: &Theme, model: &Model, layer: &mut Vec<El>) -> El {
         .key("rail")
         .w_full()
         .h_full()
-        .px(10.0)
-        .py(14.0)
-        .gap(space::SM)
+        .px(space::SM)
+        .pb(space::SM)
         .child(header)
-        .child(needs_you)
-        .child(row().px(10.0).pt(space::SM).child(section(t, "Rooms")))
-        .child(rooms.grow(1.0).shrink().min_h(0.0))
+        .child(needs_you.mt(space::XS))
         .child(
-            icon_text_button::<H>(
-                t,
-                "new-room",
-                &icons::PLUS,
-                "New room",
-                ButtonKind::Quiet,
-                true,
-                Action::Dispatch(Intent::OpenNewRoom),
-            )
-            .w_full(),
+            row()
+                .h(size::ROW)
+                .px(space::SM)
+                .mt(space::LG)
+                .center_y()
+                .child(section(t, "Rooms")),
         )
+        .child(rooms.grow(1.0).shrink().min_h(0.0))
+        .child(action_row::<H>(
+            t,
+            "new-room",
+            &icons::PLUS,
+            "New room",
+            Action::Dispatch(Intent::OpenNewRoom),
+        ))
 }

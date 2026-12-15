@@ -407,6 +407,8 @@ pub fn nav_row<H: Host>(
 pub enum ButtonKind {
     Primary,
     Quiet,
+    /// Destructive: the confirm button of a delete.
+    Danger,
 }
 
 pub fn button<H: Host>(
@@ -420,6 +422,7 @@ pub fn button<H: Host>(
     let variant = match kind {
         ButtonKind::Primary => ButtonVariant::Submit,
         ButtonKind::Quiet => ButtonVariant::Ghost,
+        ButtonKind::Danger => ButtonVariant::Danger,
     };
     let button = Button::new(name)
         .variant(variant)
@@ -847,6 +850,7 @@ pub fn icon_text_button<H: Host>(
     let variant = match kind {
         ButtonKind::Primary => ButtonVariant::Submit,
         ButtonKind::Quiet => ButtonVariant::Ghost,
+        ButtonKind::Danger => ButtonVariant::Danger,
     };
     let button = Button::new(name)
         .variant(variant)

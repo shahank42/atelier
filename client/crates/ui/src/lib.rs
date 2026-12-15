@@ -8,6 +8,8 @@ use rune_kit::{
     TextInput,
 };
 
+pub mod icons;
+
 pub mod space {
     pub const XS: f32 = 4.0;
     pub const SM: f32 = 8.0;
@@ -526,4 +528,50 @@ fn submenu<H: Host>(
         .on_submenu(move |host: &mut H, is_open: bool| {
             host.dispatch(Intent::SetSubmenu(is_open.then(|| key.to_owned())));
         })
+}
+
+/// An icon in the given tone, sized to sit beside body text.
+pub fn glyph(t: &Theme, icon: &'static rune::Icon, size: f32, emphasis: Tone) -> El {
+    rune::icon(icon, size).color(tone(t, emphasis))
+}
+
+/// A square icon-only button. `name` is its accessible name and hover help.
+pub fn icon_button<H: Host>(
+    t: &Theme,
+    key: &str,
+    icon: &'static rune::Icon,
+    name: &str,
+    enabled: bool,
+    action: Action,
+) -> El {
+    rune_kit::IconButton::new(icon)
+        .label(name)
+        .help(name)
+        .disabled(!enabled)
+        .on_press(move |host: &mut H| host.perform(&action))
+        .build(&t.kit)
+        .key(key.to_owned())
+}
+
+/// A text button with an icon before its label.
+pub fn icon_text_button<H: Host>(
+    t: &Theme,
+    key: &str,
+    icon: &'static rune::Icon,
+    name: &str,
+    kind: ButtonKind,
+    enabled: bool,
+    action: Action,
+) -> El {
+    let variant = match kind {
+        ButtonKind::Primary => ButtonVariant::Submit,
+        ButtonKind::Quiet => ButtonVariant::Ghost,
+    };
+    Button::new(name)
+        .variant(variant)
+        .leading_with(move |ink| rune::icon(icon, 16.0).color(ink))
+        .disabled(!enabled)
+        .on_press(move |host: &mut H| host.perform(&action))
+        .build(&t.kit)
+        .key(key.to_owned())
 }

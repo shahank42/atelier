@@ -5,6 +5,7 @@ members = [
     "apps/desktop",
     "crates/client-core",
     "crates/ui",
+    "features/account",
     "features/front_desk",
     "features/new_room",
     "features/right_panel",
@@ -26,9 +27,13 @@ feature-front-desk = { path = "features/front_desk" }
 feature-new-room = { path = "features/new_room" }
 feature-right-panel = { path = "features/right_panel" }
 feature-settings = { path = "features/settings" }
+feature-account = { path = "features/account" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ureq = { version = "3", features = ["json"] }
+convex = { version = "0.11", default-features = false, features = ["rustls-tls-webpki-roots"] }
+tokio = { version = "1", default-features = false, features = ["rt", "macros", "sync", "net", "time"] }
+futures-util = { version = "0.3", default-features = false }
 
 [patch.crates-io]
 wgpu = { git = "https://github.com/anomalyco/rune", rev = "dcb89e80517ae531839e994be74476a917287b30" }

@@ -10,7 +10,8 @@
       "error",
       {
         "allow": [
-          "_tag"
+          "_tag",
+          "_id"
         ]
       }
     ]

@@ -1,12 +1,14 @@
 #![forbid(unsafe_code)]
 
 use std::cell::Cell;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
 use client_core::{
-    Api, Appearance, Cmd, Intent, Model, Msg, NewRoom, Page, Screen, SizeClass, ZOOM_LEVELS,
-    size_class,
+    Api, Appearance, CloudClient, CloudState, Cmd, Computer, Intent, Link, Model, Msg, NewRoom,
+    Notification, Page, Screen, Session, SizeClass, ZOOM_LEVELS, configured_url, size_class,
 };
 use rune::prefs::Prefs;
 use rune::{AppSpec, Cx, El, Key, KeyEvent, TextEdit, Tx, Waker, col, row};
@@ -16,16 +18,24 @@ const APPEARANCE: &str = "appearance";
 const ZOOM: &str = "zoom";
 const RAIL_WIDTH: &str = "rail_width";
 const PANEL_WIDTH: &str = "panel_width";
+const CLOUD: &str = "cloud";
 
 pub struct State {
     model: Model,
     api: Api,
+    /// This computer's API address, to go back to.
+    local: String,
     idea: TextEdit,
     composer: TextEdit,
+    email: TextEdit,
+    password: TextEdit,
     outbox: Sender<Msg>,
     inbox: Receiver<Msg>,
     waker: Option<Waker>,
     prefs: Prefs,
+    cloud: CloudClient,
+    /// Bumped each time the window switches computer; a stream from an older generation goes quiet.
+    generation: Arc<AtomicU64>,
     /// The size class the last frame laid out at, read by Escape handling (which gets no `Cx`).
     size: Cell<SizeClass>,
 }
@@ -45,6 +55,7 @@ impl Default for State {
                 .clamp(ZOOM_LEVELS[0], ZOOM_LEVELS[ZOOM_LEVELS.len() - 1]),
             ..Model::default()
         };
+        model.set_cloud_configured(configured_url().is_some());
         // The model clamps saved widths to its ranges; the command it returns is not saved again.
         model.intent(Intent::ResizeRail(
             prefs.get(RAIL_WIDTH).unwrap_or(model.rail_width),
@@ -54,13 +65,19 @@ impl Default for State {
         ));
         Self {
             model,
-            api: Api::new(base),
+            api: Api::new(base.clone()),
+            local: base.clone(),
             idea: TextEdit::new(""),
             composer: TextEdit::new(""),
+            email: TextEdit::new(""),
+            password: TextEdit::new(""),
+            // Replaced in setup, once the waker exists; with no address it does nothing.
+            cloud: CloudClient::new(None, base, outbox.clone(), || {}),
             outbox,
             inbox,
             waker: None,
             prefs,
+            generation: Arc::new(AtomicU64::new(0)),
             size: Cell::new(SizeClass::Expanded),
         }
     }
@@ -81,6 +98,7 @@ impl State {
                 continue;
             };
             let (api, outbox, waker) = (self.api.clone(), self.outbox.clone(), self.waker.clone());
+            let generation = self.generation.load(Ordering::SeqCst);
             std::thread::spawn(move || {
                 let msg = match cmd {
                     Cmd::LoadThread(room) => Msg::ThreadLoaded(room.clone(), api.messages(&room)),
@@ -94,15 +112,27 @@ impl State {
                     Cmd::SaveAppearance(_)
                     | Cmd::SaveZoom(_)
                     | Cmd::SaveLayout(..)
-                    | Cmd::ResetNewRoom => return,
+                    | Cmd::ResetNewRoom
+                    | Cmd::Cloud(_)
+                    | Cmd::SaveSession(_)
+                    | Cmd::Reconnect(..)
+                    | Cmd::Relink(_) => return,
                 };
-                Self::deliver(&outbox, waker.as_ref(), msg);
+                Self::deliver(
+                    &outbox,
+                    waker.as_ref(),
+                    Msg::Reply(generation, Box::new(msg)),
+                );
             });
         }
     }
 
     /// Cmds this app answers itself, leaving the ones that need the server.
     fn local(&mut self, cmd: Cmd) -> Option<Cmd> {
+        if let Cmd::Cloud(_) | Cmd::SaveSession(_) | Cmd::Reconnect(..) | Cmd::Relink(_) = cmd {
+            self.account(cmd);
+            return None;
+        }
         let saved = match &cmd {
             Cmd::SaveAppearance(appearance) => Some(self.prefs.set(APPEARANCE, appearance)),
             Cmd::SaveZoom(zoom) => Some(self.prefs.set(ZOOM, zoom)),
@@ -128,17 +158,61 @@ impl State {
         }
     }
 
+    /// Account commands: the cloud worker, the saved session and the switch between computers.
+    fn account(&mut self, cmd: Cmd) {
+        match cmd {
+            Cmd::Cloud(cmd) => self.cloud.send(cmd),
+            Cmd::SaveSession(session) => {
+                let saved = match session {
+                    Some(session) => self.prefs.set(CLOUD, &session),
+                    None => self.prefs.remove(CLOUD),
+                };
+                if let Err(err) = saved {
+                    self.model.notice = Some(format!("couldn't save your settings: {err}"));
+                }
+            }
+            Cmd::Reconnect(generation, link) => self.reconnect(generation, link),
+            Cmd::Relink(link) => self.api.relink(&link),
+            _ => {}
+        }
+    }
+
+    /// Points the API at a remote computer's tunnel, or back at this one, and streams from it.
+    /// The model picked the generation; the older stream sees it has moved on and goes quiet.
+    fn reconnect(&mut self, generation: u64, link: Option<Link>) {
+        self.generation.store(generation, Ordering::SeqCst);
+        self.api = match link {
+            Some(link) => Api::new(link.base).with_token(Some(link.token)),
+            None => Api::new(self.local.clone()),
+        };
+        self.connect_generation(generation);
+    }
+
     fn connect(&self) {
+        self.connect_generation(self.generation.load(Ordering::SeqCst));
+    }
+
+    fn connect_generation(&self, generation: u64) {
+        let current = Arc::clone(&self.generation);
+        let live = move || current.load(Ordering::SeqCst) == generation;
         let (api, outbox, waker) = (self.api.clone(), self.outbox.clone(), self.waker.clone());
         std::thread::spawn(move || {
             for attempt in 1.. {
-                if !Self::deliver(&outbox, waker.as_ref(), Msg::Reconnecting { attempt }) {
+                let reconnecting = Msg::Reconnecting {
+                    generation,
+                    attempt,
+                };
+                if !live() || !Self::deliver(&outbox, waker.as_ref(), reconnecting) {
                     return;
                 }
                 let down = api.stream_events(|event| {
-                    Self::deliver(&outbox, waker.as_ref(), Msg::Event(event));
+                    if live() {
+                        Self::deliver(&outbox, waker.as_ref(), Msg::Event(generation, event));
+                    }
                 });
-                if !Self::deliver(&outbox, waker.as_ref(), Msg::StreamDown(down)) {
+                if !live()
+                    || !Self::deliver(&outbox, waker.as_ref(), Msg::StreamDown(generation, down))
+                {
                     return;
                 }
                 std::thread::sleep(Duration::from_secs(u64::from(attempt.min(5))));
@@ -159,6 +233,8 @@ impl Host for State {
         match draft {
             Draft::RoomIdea => &mut self.idea,
             Draft::Composer => &mut self.composer,
+            Draft::Email => &mut self.email,
+            Draft::Password => &mut self.password,
         }
     }
 }
@@ -201,6 +277,21 @@ fn panel_handle(state: &State, t: &Theme) -> El {
     )
 }
 
+/// The page that replaces the rooms: settings or the Atelier Cloud account.
+fn full_page(state: &State, t: &Theme, size: SizeClass) -> Option<El> {
+    match state.model.page {
+        Page::Rooms => None,
+        Page::Settings => Some(feature_settings::page::<State>(t, &state.model, size)),
+        Page::Account => Some(feature_account::page::<State>(
+            t,
+            &state.model,
+            size,
+            &state.email,
+            &state.password,
+        )),
+    }
+}
+
 fn view(state: &State, cx: &mut Cx<State>) -> El {
     let dark = match state.model.appearance {
         Appearance::Dark => true,
@@ -215,15 +306,18 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     let bottom = bottom.max(cx.keyboard_inset());
     let t = Theme::new(dark, size).with_safe_area([top, right, bottom, left]);
     let mut layer = Vec::new();
-    let settings = state.model.page == Page::Settings;
+    let page = full_page(state, &t, size);
+    let rooms = state.model.page == Page::Rooms;
     let shell = if size == SizeClass::Compact {
         // Phones show one screen at a time; the rooms list and the room swap in place.
-        let page = if settings {
-            feature_settings::page::<State>(&t, &state.model, size)
-        } else if state.model.screen == Screen::Rooms {
-            feature_rooms::rooms_screen::<State>(&t, &state.model, &mut layer)
-        } else {
-            feature_front_desk::front_desk::<State>(&t, &state.model, &state.composer, size)
+        let page = match page {
+            Some(page) => page,
+            None if state.model.screen == Screen::Rooms => {
+                feature_rooms::rooms_screen::<State>(&t, &state.model, &mut layer)
+            }
+            None => {
+                feature_front_desk::front_desk::<State>(&t, &state.model, &state.composer, size)
+            }
         };
         col().w_full().h_full().child(page)
     } else {
@@ -233,21 +327,22 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
                 .child(rail_column(state, &t, &mut layer))
                 .child(rail_handle(state, &t));
         }
-        if settings {
-            shell.child(feature_settings::page::<State>(&t, &state.model, size))
-        } else {
-            shell = shell.child(feature_front_desk::front_desk::<State>(
-                &t,
-                &state.model,
-                &state.composer,
-                size,
-            ));
-            if size == SizeClass::Expanded {
-                shell = shell
-                    .child(panel_handle(state, &t))
-                    .child(panel_column(state, &t));
+        match page {
+            Some(page) => shell.child(page),
+            None => {
+                shell = shell.child(feature_front_desk::front_desk::<State>(
+                    &t,
+                    &state.model,
+                    &state.composer,
+                    size,
+                ));
+                if size == SizeClass::Expanded {
+                    shell = shell
+                        .child(panel_handle(state, &t))
+                        .child(panel_column(state, &t));
+                }
+                shell
             }
-            shell
         }
     };
     // Compact screens run edge to edge and keep only the system insets; wider layouts keep their gutter.
@@ -261,10 +356,10 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         .pr(pad + right)
         .pb(pad + bottom)
         .pl(pad + left);
-    if !settings && size != SizeClass::Expanded {
+    if rooms && size != SizeClass::Expanded {
         feature_right_panel::right_panel_sheet::<State>(&t, &state.model, &mut layer);
     }
-    if !settings {
+    if rooms {
         feature_new_room::mount::<State>(&t, &state.model, &state.idea, &mut layer);
     }
     ui::root(&t, shell, layer)
@@ -287,6 +382,9 @@ fn back_intent(model: &Model, size: SizeClass) -> Option<Intent> {
     }
     if size != SizeClass::Expanded && model.agents_open {
         return Some(Intent::ToggleAgents);
+    }
+    if model.page == Page::Account {
+        return Some(Intent::CloseAccount);
     }
     if model.page == Page::Settings {
         return Some(Intent::CloseSettings);
@@ -339,10 +437,52 @@ pub fn spec() -> AppSpec<State> {
             state.model.appearance = Appearance::Light;
             state.model.screen = Screen::Room;
         }),
+        ("account", |state| {
+            state.model.appearance = Appearance::Light;
+            state.model.set_cloud_configured(true);
+            state.model.page = Page::Account;
+        }),
+        ("account-signed-in", |state| {
+            state.model.appearance = Appearance::Light;
+            state.model.set_cloud_configured(true);
+            state.model.cloud = CloudState::SignedIn {
+                email: "sam@example.com".to_owned(),
+            };
+            state.model.computers = vec![
+                Computer {
+                    id: "n1".to_owned(),
+                    name: "Studio Mac".to_owned(),
+                    online: true,
+                    active_tasks: 2,
+                },
+                Computer {
+                    id: "n2".to_owned(),
+                    name: "Kitchen PC".to_owned(),
+                    online: false,
+                    active_tasks: 0,
+                },
+            ];
+            state.model.notifications = vec![Notification {
+                id: "n-1".to_owned(),
+                title: "Garden is ready".to_owned(),
+                body: "Plant tomatoes in May".to_owned(),
+                unread: true,
+            }];
+            state.model.page = Page::Account;
+        }),
     ];
     spec.setup = Some(|state: &mut State, waker| {
+        let wake = waker.clone();
+        let local = state.local.clone();
+        state.cloud = CloudClient::new(configured_url(), local, state.outbox.clone(), move || {
+            wake()
+        });
         state.waker = Some(waker);
         state.connect();
+        // A saved session signs back in; nothing touches the network without one.
+        if let Some(session) = state.prefs.get::<Session>(CLOUD) {
+            state.dispatch(Intent::RestoreSession(session));
+        }
     });
     spec.poll = Some(|state: &mut State, _, _: &mut Tx| {
         let mut changed = false;

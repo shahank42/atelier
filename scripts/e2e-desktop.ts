@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, copyFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, copyFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -107,6 +107,37 @@ try {
   if (saved.appearance !== "dark" || saved.zoom !== 1.25) {
     fail(`Ctrl+, then Dark then Ctrl+= twice should save dark at 1.25, got ${JSON.stringify(saved)}`)
   }
+
+  // Atelier Cloud page: the sign-in form, with no network (this run has no cloud address).
+  const accountShot = join(work, "account.png")
+  const accountTree = join(work, "account.tree.json")
+  desktop("account", ["--scene", "account", "--snap", accountShot, "--tree", accountTree])
+  const account = rendered(accountTree)
+  for (const expected of ["Atelier Cloud", "Sign in", "Create account", "Email", "Password"]) {
+    if (!account.texts.has(expected)) fail(`account page is missing "${expected}"`)
+  }
+  if (account.warnings.length > 0) fail(`account page layout warnings: ${JSON.stringify(account.warnings)}`)
+  // Typing into the password field draws bullets: neither the tree nor the picture may show the plaintext.
+  const secret = "correct-horse-9"
+  const typing = join(work, "account-password.json")
+  writeFileSync(typing, JSON.stringify({ events: [
+    { t: 0.1, type: "tap", key: "account-password", wait_s: 10 },
+    { t: 0.3, type: "type", text: secret }
+  ] }))
+  const maskedShot = join(work, "account-masked.png")
+  const maskedTree = join(work, "account-masked.tree.json")
+  desktop("account masked", ["--scene", "account", "--script", typing, "--snap", maskedShot, "--tree", maskedTree])
+  const maskedRaw = readFileSync(maskedTree, "utf8")
+  if (maskedRaw.includes(secret)) fail("typed password is in plaintext in the account tree")
+  if (!maskedRaw.includes('"secure": true')) fail("password field is not a secure input in the account tree")
+  const signedInShot = join(work, "account-signed-in.png")
+  const signedInTree = join(work, "account-signed-in.tree.json")
+  desktop("account signed in", ["--scene", "account-signed-in", "--snap", signedInShot, "--tree", signedInTree])
+  const signedIn = rendered(signedInTree)
+  for (const expected of ["YOUR COMPUTERS", "This computer", "Studio Mac", "Kitchen PC", "Online", "Offline", "Working on it", "Garden is ready", "Sign out"]) {
+    if (!signedIn.texts.has(expected)) fail(`signed-in account page is missing "${expected}"`)
+  }
+  if (signedIn.warnings.length > 0) fail(`signed-in account layout warnings: ${JSON.stringify(signedIn.warnings)}`)
 
   // Phone (390x844, one screen at a time, sheets for dialogs) and medium (800x900, rail beside the room).
   const phoneRooms = ["--scene", "phone-rooms", "--size", "390x844"]
@@ -220,6 +251,9 @@ try {
   copyFileSync(shot, join(artifacts, "desktop-round-trip.png"))
   copyFileSync(tree, join(artifacts, "desktop-round-trip.tree.json"))
   copyFileSync(settingsShot, join(artifacts, "desktop-settings.png"))
+  copyFileSync(accountShot, join(artifacts, "desktop-account.png"))
+  copyFileSync(maskedShot, join(artifacts, "desktop-account-masked.png"))
+  copyFileSync(signedInShot, join(artifacts, "desktop-account-signed-in.png"))
   copyFileSync(newRoomShot, join(artifacts, "desktop-new-room.png"))
   copyFileSync(roomMenuShot, join(artifacts, "desktop-room-menu.png"))
   for (const name of ["phone-rooms", "phone-back", "phone-room", "phone-new-room", "phone-room-menu", "phone-settings", "phone-settings-back", "phone-agents", "phone-medium-agents"]) {

@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use client_core::{Appearance, Intent, Model, SizeClass, ZOOM_LEVELS};
+use client_core::{Appearance, CloudState, Intent, Model, SizeClass, ZOOM_LEVELS};
 use rune::{El, col, row};
 use ui::{
     Action, ButtonKind, Host, Theme, Tone, body, button, group, icon_button, icons, label, panel,
@@ -100,6 +100,24 @@ pub fn page<H: Host>(t: &Theme, model: &Model, size: SizeClass) -> El {
         zoom,
     );
     let compact = size == SizeClass::Compact;
+    let mut rows = vec![appearance, zoom_row];
+    // Without a cloud address there is no account to open.
+    if model.cloud != CloudState::Unavailable {
+        rows.push(setting(
+            t,
+            size,
+            "Atelier Cloud",
+            "Your other computers, from this one",
+            button::<H>(
+                t,
+                "cloud-open",
+                "Open",
+                ButtonKind::Quiet,
+                true,
+                Action::Dispatch(Intent::OpenAccount),
+            ),
+        ));
+    }
     let header = panel_header(
         t,
         row()
@@ -134,7 +152,7 @@ pub fn page<H: Host>(t: &Theme, model: &Model, size: SizeClass) -> El {
                     .max_w(640.0)
                     .px(inset)
                     .py(top)
-                    .child(group(t, vec![appearance, zoom_row])),
+                    .child(group(t, rows)),
             ),
         ),
     )

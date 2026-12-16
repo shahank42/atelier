@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 
 use crate::api::ApiError;
+use crate::cloud::{CloudCmd, CloudMsg, Computer, Link, Notification, Session};
 use crate::protocol::{Message, Room, RoomDraft, RoomId, RoomStatus, ServerEvent};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,6 +38,28 @@ pub enum Page {
     #[default]
     Rooms,
     Settings,
+    Account,
+}
+
+/// Atelier Cloud: whether this computer can reach an account at all, and where the account stands.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CloudState {
+    /// No cloud address is configured: the app is only this computer.
+    Unavailable,
+    SignedOut,
+    SigningIn,
+    SignedIn {
+        email: String,
+    },
+    /// The last sign-in attempt failed; the sign-in form shows why.
+    Error(String),
+}
+
+/// The computer the window is showing: this one, or one of the account's computers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Target {
+    ThisComputer,
+    Remote { node_id: String },
 }
 
 /// The window's width class. Derived from the window size each frame; never stored.
@@ -136,19 +159,43 @@ pub enum Intent {
     ShowRooms,
     /// Opens or closes the agents panel (sheet in medium and compact).
     ToggleAgents,
+    OpenAccount,
+    /// Goes back to Settings from the account page.
+    CloseAccount,
+    SignIn {
+        email: String,
+        password: String,
+    },
+    SignUp {
+        email: String,
+        password: String,
+    },
+    SignOut,
+    /// Signs back in with a session saved by an earlier launch.
+    RestoreSession(Session),
+    /// Shows this computer or one of the account's computers. Offline computers are ignored.
+    SwitchTarget(Target),
 }
 
+/// Stream messages carry the generation of the connection that sent them. A switch of computer
+/// bumps the model's generation, so anything from the connection left behind is ignored.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Msg {
-    Reconnecting { attempt: u32 },
-    Event(ServerEvent),
-    StreamDown(ApiError),
+    Reconnecting {
+        generation: u64,
+        attempt: u32,
+    },
+    Event(u64, ServerEvent),
+    StreamDown(u64, ApiError),
+    /// An HTTP reply, tagged with the generation that was live when the request went out.
+    Reply(u64, Box<Msg>),
     ThreadLoaded(RoomId, Result<Vec<Message>, ApiError>),
     RoomDrafted(Result<RoomDraft, ApiError>),
     RoomCreated(Result<Room, ApiError>),
     Sent(Result<Message, ApiError>),
     RoomPinned(Result<Room, ApiError>),
     RoomDeleted(RoomId, Result<(), ApiError>),
+    Cloud(CloudMsg),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -167,6 +214,14 @@ pub enum Cmd {
     SaveLayout(f32, f32),
     PinRoom(RoomId, bool),
     DeleteRoom(RoomId),
+    Cloud(CloudCmd),
+    /// Saves the session for the next launch, or forgets it.
+    SaveSession(Option<Session>),
+    /// Reads the rooms and threads from another computer, or from this one when `None`.
+    /// The generation is the one the new connection must tag its messages with.
+    Reconnect(u64, Option<Link>),
+    /// Gives the API of the computer on screen a renewed connect token.
+    Relink(Link),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -198,6 +253,13 @@ pub struct Model {
     pub screen: Screen,
     /// Whether the agents panel (or sheet, when narrow) is open.
     pub agents_open: bool,
+    pub cloud: CloudState,
+    /// The account's computers, while signed in.
+    pub computers: Vec<Computer>,
+    pub notifications: Vec<Notification>,
+    pub target: Target,
+    /// The connection generation: bumped on every switch of computer.
+    pub generation: u64,
 }
 
 impl Default for Model {
@@ -221,11 +283,25 @@ impl Default for Model {
             rail_open: true,
             screen: Screen::Room,
             agents_open: false,
+            cloud: CloudState::Unavailable,
+            computers: Vec::new(),
+            notifications: Vec::new(),
+            target: Target::ThisComputer,
+            generation: 0,
         }
     }
 }
 
 impl Model {
+    /// Called once at start: with a cloud address the account can be used, without one it cannot.
+    pub fn set_cloud_configured(&mut self, configured: bool) {
+        self.cloud = if configured {
+            CloudState::SignedOut
+        } else {
+            CloudState::Unavailable
+        };
+    }
+
     pub fn selected_room(&self) -> Option<&Room> {
         let id = self.selected.as_ref()?;
         self.rooms.iter().find(|room| &room.id == id)
@@ -355,6 +431,47 @@ impl Model {
                 self.agents_open = !self.agents_open;
                 Vec::new()
             }
+            Intent::OpenAccount => {
+                self.page = Page::Account;
+                Vec::new()
+            }
+            Intent::CloseAccount => {
+                self.page = Page::Settings;
+                Vec::new()
+            }
+            Intent::SignIn { email, password } => self.start_sign_in(email, password, false),
+            Intent::SignUp { email, password } => self.start_sign_in(email, password, true),
+            Intent::RestoreSession(session) => {
+                if self.cloud != CloudState::SignedOut {
+                    return Vec::new();
+                }
+                self.cloud = CloudState::SigningIn;
+                vec![Cmd::Cloud(CloudCmd::Restore(session))]
+            }
+            Intent::SignOut => {
+                if !matches!(self.cloud, CloudState::SignedIn { .. }) {
+                    return Vec::new();
+                }
+                self.sign_out()
+            }
+            Intent::SwitchTarget(target) => {
+                if self.target == target {
+                    return Vec::new();
+                }
+                match target {
+                    Target::ThisComputer => self.reconnect(Target::ThisComputer, None),
+                    Target::Remote { node_id } => {
+                        let online = self
+                            .computers
+                            .iter()
+                            .any(|computer| computer.id == node_id && computer.online);
+                        if !online || !matches!(self.cloud, CloudState::SignedIn { .. }) {
+                            return Vec::new();
+                        }
+                        vec![Cmd::Cloud(CloudCmd::ConnectTo(node_id))]
+                    }
+                }
+            }
             Intent::SetSubmenu(section) => {
                 self.menu_section = section;
                 Vec::new()
@@ -397,17 +514,25 @@ impl Model {
 
     pub fn apply(&mut self, msg: Msg) -> Vec<Cmd> {
         match msg {
-            Msg::Reconnecting { attempt } => {
+            Msg::Reconnecting {
+                generation,
+                attempt,
+            } if generation == self.generation => {
                 self.connection = ConnectionState::Connecting { attempt };
                 Vec::new()
             }
-            Msg::StreamDown(err) => {
+            Msg::StreamDown(generation, err) if generation == self.generation => {
                 self.connection = ConnectionState::Offline {
                     reason: err.to_string(),
                 };
                 Vec::new()
             }
-            Msg::Event(event) => self.on_event(event),
+            Msg::Event(generation, event) if generation == self.generation => self.on_event(event),
+            // A connection the window has left behind cannot change what it shows.
+            Msg::Reply(generation, reply) if generation == self.generation => self.apply(*reply),
+            Msg::Reconnecting { .. } | Msg::StreamDown(..) | Msg::Event(..) | Msg::Reply(..) => {
+                Vec::new()
+            }
             Msg::ThreadLoaded(room, Ok(messages)) => {
                 self.threads.insert(room, Thread::Ready(messages));
                 Vec::new()
@@ -444,7 +569,131 @@ impl Model {
             }
             Msg::RoomDrafted(result) => self.on_room_drafted(result),
             Msg::RoomCreated(result) => self.on_room_created(result),
+            Msg::Cloud(msg) => self.on_cloud(msg),
         }
+    }
+
+    fn start_sign_in(&mut self, email: String, password: String, create: bool) -> Vec<Cmd> {
+        if matches!(
+            self.cloud,
+            CloudState::Unavailable | CloudState::SigningIn | CloudState::SignedIn { .. }
+        ) {
+            return Vec::new();
+        }
+        let email = email.trim().to_owned();
+        if email.is_empty() || password.is_empty() {
+            self.cloud = CloudState::Error("Enter an email and a password.".to_owned());
+            return Vec::new();
+        }
+        self.cloud = CloudState::SigningIn;
+        vec![Cmd::Cloud(CloudCmd::SignIn {
+            email,
+            password,
+            create,
+        })]
+    }
+
+    fn on_cloud(&mut self, msg: CloudMsg) -> Vec<Cmd> {
+        match msg {
+            CloudMsg::SignedIn(session) => {
+                self.cloud = CloudState::SignedIn {
+                    email: session.email.clone(),
+                };
+                vec![Cmd::SaveSession(Some(session))]
+            }
+            CloudMsg::SignInFailed(reason) => {
+                self.cloud = CloudState::Error(reason);
+                Vec::new()
+            }
+            CloudMsg::RestoreFailed => {
+                self.cloud = CloudState::SignedOut;
+                vec![Cmd::SaveSession(None)]
+            }
+            CloudMsg::Renewed(refresh_token) => match &self.cloud {
+                CloudState::SignedIn { email } => vec![Cmd::SaveSession(Some(Session {
+                    email: email.clone(),
+                    refresh_token,
+                }))],
+                _ => Vec::new(),
+            },
+            CloudMsg::SessionExpired => {
+                if !matches!(self.cloud, CloudState::SignedIn { .. }) {
+                    return Vec::new();
+                }
+                self.notice = Some(
+                    "Your Atelier Cloud sign-in has ended. Sign in again to see your computers."
+                        .to_owned(),
+                );
+                self.sign_out()
+            }
+            // Lists that arrive after sign-out are dropped.
+            CloudMsg::Computers(computers) => {
+                if matches!(self.cloud, CloudState::SignedIn { .. }) {
+                    self.computers = computers;
+                }
+                Vec::new()
+            }
+            CloudMsg::Notifications(notifications) => {
+                if matches!(self.cloud, CloudState::SignedIn { .. }) {
+                    self.notifications = notifications;
+                }
+                Vec::new()
+            }
+            CloudMsg::Connected { node_id, link } => {
+                if !matches!(self.cloud, CloudState::SignedIn { .. }) {
+                    return Vec::new();
+                }
+                self.reconnect(Target::Remote { node_id }, Some(link))
+            }
+            // A renewal for a computer that is no longer on screen is dropped.
+            CloudMsg::Refreshed { generation, link } => {
+                let remote = matches!(self.target, Target::Remote { .. });
+                let signed_in = matches!(self.cloud, CloudState::SignedIn { .. });
+                if signed_in && remote && generation == self.generation {
+                    vec![Cmd::Relink(link)]
+                } else {
+                    Vec::new()
+                }
+            }
+            CloudMsg::Problem(reason) => {
+                self.notice = Some(reason);
+                Vec::new()
+            }
+        }
+    }
+
+    /// Drops the account's state and, when a remote computer was showing, goes back to this one.
+    fn sign_out(&mut self) -> Vec<Cmd> {
+        self.cloud = CloudState::SignedOut;
+        self.computers.clear();
+        self.notifications.clear();
+        let mut cmds = vec![Cmd::Cloud(CloudCmd::SignOut), Cmd::SaveSession(None)];
+        if self.target != Target::ThisComputer {
+            cmds.extend(self.reconnect(Target::ThisComputer, None));
+        }
+        cmds
+    }
+
+    /// Points the window at another computer: the rooms and threads of the last one are dropped.
+    /// Starts a new generation, so the stream of the computer left behind goes quiet.
+    fn reconnect(&mut self, target: Target, link: Option<Link>) -> Vec<Cmd> {
+        self.generation += 1;
+        // Only a remote computer's connect token expires, so only that one is kept fresh.
+        let keep = match &target {
+            Target::Remote { node_id } => Some((node_id.clone(), self.generation)),
+            Target::ThisComputer => None,
+        };
+        self.target = target;
+        self.rooms.clear();
+        self.threads.clear();
+        self.selected = None;
+        self.room_menu = None;
+        self.confirm_delete = None;
+        self.connection = ConnectionState::Connecting { attempt: 1 };
+        vec![
+            Cmd::Reconnect(self.generation, link),
+            Cmd::Cloud(CloudCmd::KeepFresh(keep)),
+        ]
     }
 
     /// A draft only matters while the dialog waits for it; a late one is dropped.
@@ -632,7 +881,7 @@ mod tests {
 
     fn online() -> Model {
         let mut model = Model::default();
-        model.apply(Msg::Event(event(
+        model.apply(Msg::Event(0, event(
             r#"{"_tag":"Connected","rooms":[{"id":"r1","name":"Travel","status":"ready","createdAt":1}]}"#,
         )));
         model
@@ -641,7 +890,7 @@ mod tests {
     #[test]
     fn connect_select_send_and_dedupe_round_trip() {
         let mut model = Model::default();
-        let cmds = model.apply(Msg::Event(event(
+        let cmds = model.apply(Msg::Event(0, event(
             r#"{"_tag":"Connected","rooms":[{"id":"r1","name":"Travel","status":"ready","createdAt":1}]}"#,
         )));
         assert_eq!(model.connection, ConnectionState::Online);
@@ -654,11 +903,12 @@ mod tests {
 
         model.apply(Msg::ThreadLoaded(room.clone(), Ok(Vec::new())));
         let added = r#"{"_tag":"MessageAdded","message":{"id":"m1","roomId":"r1","author":"you","body":"hi","createdAt":2}}"#;
-        model.apply(Msg::Event(event(added)));
-        model.apply(Msg::Event(event(added)));
-        model.apply(Msg::Event(event(
-            r#"{"_tag":"RoomStatusChanged","roomId":"r1","status":"working"}"#,
-        )));
+        model.apply(Msg::Event(0, event(added)));
+        model.apply(Msg::Event(0, event(added)));
+        model.apply(Msg::Event(
+            0,
+            event(r#"{"_tag":"RoomStatusChanged","roomId":"r1","status":"working"}"#),
+        ));
         assert!(
             matches!(model.selected_thread(), Some(Thread::Ready(messages)) if messages.len() == 1)
         );
@@ -696,7 +946,7 @@ mod tests {
             "a room without a purpose still reads"
         );
 
-        model.apply(Msg::StreamDown(ApiError::Unreachable("down".into())));
+        model.apply(Msg::StreamDown(0, ApiError::Unreachable("down".into())));
         assert!(matches!(model.connection, ConnectionState::Offline { .. }));
         model.intent(Intent::OpenNewRoom);
         assert!(
@@ -898,7 +1148,7 @@ mod tests {
     #[test]
     fn offline_blocks_describing() {
         let mut model = online();
-        model.apply(Msg::StreamDown(ApiError::Unreachable("down".into())));
+        model.apply(Msg::StreamDown(0, ApiError::Unreachable("down".into())));
 
         model.intent(Intent::OpenNewRoom);
         assert!(
@@ -1005,7 +1255,7 @@ mod room_tests {
     /// Rooms "a" (created 1) and "b" (created 2), with "a" selected.
     fn two_rooms() -> Model {
         let mut model = Model::default();
-        model.apply(Msg::Event(event(
+        model.apply(Msg::Event(0, event(
             r#"{"_tag":"Connected","rooms":[{"id":"a","name":"Alpha","status":"ready","createdAt":1},{"id":"b","name":"Beta","status":"ready","createdAt":2}]}"#,
         )));
         model
@@ -1075,13 +1325,13 @@ mod room_tests {
             "pinned rooms come first"
         );
 
-        model.apply(Msg::Event(event(
+        model.apply(Msg::Event(0, event(
             r#"{"_tag":"RoomUpdated","room":{"id":"b","name":"Beta","status":"ready","createdAt":2,"pinned":false}}"#,
         )));
         assert!(!is_pinned(&model, "b"), "an unpin event unpins the room");
         assert_eq!(ordered_ids(&model), vec!["a", "b"]);
 
-        model.apply(Msg::Event(event(
+        model.apply(Msg::Event(0, event(
             r#"{"_tag":"RoomUpdated","room":{"id":"zz","name":"Ghost","status":"ready","createdAt":9,"pinned":true}}"#,
         )));
         assert_eq!(
@@ -1103,7 +1353,10 @@ mod room_tests {
     #[test]
     fn a_late_pin_result_cannot_bring_back_a_deleted_room() {
         let mut model = two_rooms();
-        model.apply(Msg::Event(event(r#"{"_tag":"RoomDeleted","roomId":"b"}"#)));
+        model.apply(Msg::Event(
+            0,
+            event(r#"{"_tag":"RoomDeleted","roomId":"b"}"#),
+        ));
         assert!(
             model
                 .apply(Msg::RoomPinned(Ok(room(
@@ -1138,12 +1391,15 @@ mod room_tests {
     #[test]
     fn reselection_follows_pinned_order_and_loads_the_thread() {
         let mut model = two_rooms();
-        model.apply(Msg::Event(event(
+        model.apply(Msg::Event(0, event(
             r#"{"_tag":"RoomCreated","room":{"id":"c","name":"Gamma","status":"ready","createdAt":3,"pinned":true}}"#,
         )));
         model.intent(Intent::SelectRoom(id("b")));
 
-        let cmds = model.apply(Msg::Event(event(r#"{"_tag":"RoomDeleted","roomId":"b"}"#)));
+        let cmds = model.apply(Msg::Event(
+            0,
+            event(r#"{"_tag":"RoomDeleted","roomId":"b"}"#),
+        ));
         assert_eq!(model.selected, Some(id("c")), "the pinned room comes first");
         assert_eq!(cmds, vec![Cmd::LoadThread(id("c"))]);
     }
@@ -1161,7 +1417,10 @@ mod room_tests {
     fn deleting_the_last_room_leaves_nothing_selected() {
         let mut model = two_rooms();
         model.apply(Msg::RoomDeleted(id("b"), Ok(())));
-        model.apply(Msg::Event(event(r#"{"_tag":"RoomDeleted","roomId":"a"}"#)));
+        model.apply(Msg::Event(
+            0,
+            event(r#"{"_tag":"RoomDeleted","roomId":"a"}"#),
+        ));
         assert!(model.rooms.is_empty());
         assert_eq!(model.selected, None);
         assert!(model.threads.is_empty());
@@ -1209,7 +1468,10 @@ mod room_tests {
     fn a_delete_from_the_server_closes_a_dialog_for_that_room() {
         let mut model = two_rooms();
         model.intent(Intent::AskDeleteRoom(id("b")));
-        model.apply(Msg::Event(event(r#"{"_tag":"RoomDeleted","roomId":"b"}"#)));
+        model.apply(Msg::Event(
+            0,
+            event(r#"{"_tag":"RoomDeleted","roomId":"b"}"#),
+        ));
         assert_eq!(model.confirm_delete, None);
         assert!(model.intent(Intent::ConfirmDeleteRoom).is_empty());
     }
@@ -1220,7 +1482,7 @@ mod room_tests {
         model.intent(Intent::AskDeleteRoom(id("b")));
         model.intent(Intent::OpenRoomMenu(id("a"), 1.0, 2.0));
 
-        model.apply(Msg::Event(event(
+        model.apply(Msg::Event(0, event(
             r#"{"_tag":"Connected","rooms":[{"id":"a","name":"Alpha","status":"ready","createdAt":1}]}"#,
         )));
         assert_eq!(model.confirm_delete, None, "the dialog's room is gone");
@@ -1234,7 +1496,7 @@ mod room_tests {
     #[test]
     fn offline_blocks_pin_and_delete() {
         let mut model = two_rooms();
-        model.apply(Msg::StreamDown(ApiError::Unreachable("down".into())));
+        model.apply(Msg::StreamDown(0, ApiError::Unreachable("down".into())));
 
         assert!(model.intent(Intent::PinRoom(id("a"), true)).is_empty());
         assert!(!is_pinned(&model, "a"));
@@ -1252,10 +1514,10 @@ mod room_tests {
     #[test]
     fn ordered_rooms_puts_pinned_first_then_by_creation() {
         let mut model = two_rooms();
-        model.apply(Msg::Event(event(
+        model.apply(Msg::Event(0, event(
             r#"{"_tag":"RoomCreated","room":{"id":"c","name":"Gamma","status":"ready","createdAt":0}}"#,
         )));
-        model.apply(Msg::Event(event(
+        model.apply(Msg::Event(0, event(
             r#"{"_tag":"RoomUpdated","room":{"id":"b","name":"Beta","status":"ready","createdAt":2,"pinned":true}}"#,
         )));
         assert_eq!(ordered_ids(&model), vec!["b", "c", "a"]);
@@ -1273,7 +1535,7 @@ mod layout_tests {
     /// Rooms "a" and "b", online, with "a" selected.
     fn online() -> Model {
         let mut model = Model::default();
-        model.apply(Msg::Event(
+        model.apply(Msg::Event(0,
             serde_json::from_str(
                 r#"{"_tag":"Connected","rooms":[{"id":"a","name":"Alpha","status":"ready","createdAt":1},{"id":"b","name":"Beta","status":"ready","createdAt":2}]}"#,
             )
@@ -1363,7 +1625,7 @@ mod layout_tests {
     fn a_server_selection_on_connect_does_not_change_the_screen() {
         let mut model = Model::default();
         model.intent(Intent::ShowRooms);
-        model.apply(Msg::Event(
+        model.apply(Msg::Event(0,
             serde_json::from_str(
                 r#"{"_tag":"Connected","rooms":[{"id":"a","name":"Alpha","status":"ready","createdAt":1}]}"#,
             )
@@ -1371,5 +1633,488 @@ mod layout_tests {
         ));
         assert_eq!(model.selected, Some(id("a")));
         assert_eq!(model.screen, Screen::Rooms);
+    }
+}
+
+#[cfg(test)]
+mod cloud_tests {
+    use super::*;
+
+    fn session(email: &str) -> Session {
+        Session {
+            email: email.to_owned(),
+            refresh_token: "refresh-1".to_owned(),
+        }
+    }
+
+    fn computer(id: &str, online: bool) -> Computer {
+        Computer {
+            id: id.to_owned(),
+            name: format!("Desk {id}"),
+            online,
+            active_tasks: 0,
+        }
+    }
+
+    fn configured() -> Model {
+        let mut model = Model::default();
+        model.set_cloud_configured(true);
+        model
+    }
+
+    fn signed_in() -> Model {
+        let mut model = configured();
+        model.apply(Msg::Cloud(CloudMsg::SignedIn(session("a@example.com"))));
+        model.apply(Msg::Cloud(CloudMsg::Computers(vec![
+            computer("n1", true),
+            computer("n2", false),
+        ])));
+        model
+    }
+
+    fn link() -> Link {
+        Link {
+            base: "https://tunnel.example".to_owned(),
+            token: "connect-1".to_owned(),
+        }
+    }
+
+    #[test]
+    fn without_a_cloud_address_nothing_signs_in_or_reaches_the_network() {
+        let mut model = Model::default();
+        assert_eq!(model.cloud, CloudState::Unavailable);
+        assert!(
+            model
+                .intent(Intent::SignIn {
+                    email: "a@example.com".into(),
+                    password: "pw".into(),
+                })
+                .is_empty()
+        );
+        assert!(
+            model
+                .intent(Intent::RestoreSession(session("a@example.com")))
+                .is_empty()
+        );
+        assert_eq!(model.cloud, CloudState::Unavailable);
+    }
+
+    #[test]
+    fn sign_in_needs_an_email_and_a_password() {
+        let mut model = configured();
+        assert!(
+            model
+                .intent(Intent::SignIn {
+                    email: "  ".into(),
+                    password: "pw".into(),
+                })
+                .is_empty()
+        );
+        assert_eq!(
+            model.cloud,
+            CloudState::Error("Enter an email and a password.".into())
+        );
+        assert!(
+            model
+                .intent(Intent::SignUp {
+                    email: "a@example.com".into(),
+                    password: String::new(),
+                })
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn sign_in_trims_the_email_and_waits_for_the_answer() {
+        let mut model = configured();
+        assert_eq!(
+            model.intent(Intent::SignIn {
+                email: " a@example.com ".into(),
+                password: "pw".into(),
+            }),
+            vec![Cmd::Cloud(CloudCmd::SignIn {
+                email: "a@example.com".into(),
+                password: "pw".into(),
+                create: false,
+            })]
+        );
+        assert_eq!(model.cloud, CloudState::SigningIn);
+        assert!(
+            model
+                .intent(Intent::SignIn {
+                    email: "a@example.com".into(),
+                    password: "pw".into(),
+                })
+                .is_empty(),
+            "a second sign-in while one is out sends nothing"
+        );
+    }
+
+    #[test]
+    fn create_account_uses_the_sign_up_flow() {
+        let mut model = configured();
+        assert_eq!(
+            model.intent(Intent::SignUp {
+                email: "new@example.com".into(),
+                password: "pw".into(),
+            }),
+            vec![Cmd::Cloud(CloudCmd::SignIn {
+                email: "new@example.com".into(),
+                password: "pw".into(),
+                create: true,
+            })]
+        );
+    }
+
+    #[test]
+    fn a_good_sign_in_saves_the_session_and_a_refused_one_says_why() {
+        let mut model = configured();
+        model.intent(Intent::SignIn {
+            email: "a@example.com".into(),
+            password: "pw".into(),
+        });
+        model.apply(Msg::Cloud(CloudMsg::SignInFailed(
+            "Couldn't sign in. Check your email and password.".into(),
+        )));
+        assert_eq!(
+            model.cloud,
+            CloudState::Error("Couldn't sign in. Check your email and password.".into())
+        );
+
+        model.intent(Intent::SignIn {
+            email: "a@example.com".into(),
+            password: "pw".into(),
+        });
+        assert_eq!(
+            model.apply(Msg::Cloud(CloudMsg::SignedIn(session("a@example.com")))),
+            vec![Cmd::SaveSession(Some(session("a@example.com")))]
+        );
+        assert_eq!(
+            model.cloud,
+            CloudState::SignedIn {
+                email: "a@example.com".into()
+            }
+        );
+    }
+
+    #[test]
+    fn a_refused_saved_session_is_forgotten_and_an_unreachable_one_is_kept() {
+        let mut model = configured();
+        assert_eq!(
+            model.intent(Intent::RestoreSession(session("a@example.com"))),
+            vec![Cmd::Cloud(CloudCmd::Restore(session("a@example.com")))]
+        );
+        assert_eq!(
+            model.apply(Msg::Cloud(CloudMsg::RestoreFailed)),
+            vec![Cmd::SaveSession(None)]
+        );
+        assert_eq!(model.cloud, CloudState::SignedOut);
+
+        model.intent(Intent::RestoreSession(session("a@example.com")));
+        assert!(
+            model
+                .apply(Msg::Cloud(CloudMsg::SignInFailed(
+                    "Couldn't reach Atelier Cloud.".into()
+                )))
+                .is_empty(),
+            "an unreachable server does not forget the session"
+        );
+        assert!(matches!(model.cloud, CloudState::Error(_)));
+    }
+
+    #[test]
+    fn computer_lists_are_kept_only_while_signed_in() {
+        let mut model = configured();
+        model.apply(Msg::Cloud(CloudMsg::Computers(vec![computer("n1", true)])));
+        assert!(
+            model.computers.is_empty(),
+            "a late list after sign-out is dropped"
+        );
+
+        let model = signed_in();
+        assert_eq!(model.computers.len(), 2);
+    }
+
+    #[test]
+    fn switching_to_an_online_computer_connects_and_then_points_the_window_there() {
+        let mut model = signed_in();
+        assert!(
+            model
+                .intent(Intent::SwitchTarget(Target::Remote {
+                    node_id: "n2".into()
+                }))
+                .is_empty(),
+            "an offline computer cannot be opened"
+        );
+        assert_eq!(
+            model.intent(Intent::SwitchTarget(Target::Remote {
+                node_id: "n1".into()
+            })),
+            vec![Cmd::Cloud(CloudCmd::ConnectTo("n1".into()))]
+        );
+        assert_eq!(
+            model.target,
+            Target::ThisComputer,
+            "the switch waits for the link"
+        );
+
+        assert_eq!(
+            model.apply(Msg::Cloud(CloudMsg::Connected {
+                node_id: "n1".into(),
+                link: link(),
+            })),
+            vec![
+                Cmd::Reconnect(1, Some(link())),
+                Cmd::Cloud(CloudCmd::KeepFresh(Some(("n1".into(), 1)))),
+            ]
+        );
+        assert_eq!(
+            model.target,
+            Target::Remote {
+                node_id: "n1".into()
+            }
+        );
+        assert!(model.rooms.is_empty(), "this computer's rooms are dropped");
+        assert_eq!(model.connection, ConnectionState::Connecting { attempt: 1 });
+
+        assert_eq!(
+            model.intent(Intent::SwitchTarget(Target::ThisComputer)),
+            vec![
+                Cmd::Reconnect(2, None),
+                Cmd::Cloud(CloudCmd::KeepFresh(None)),
+            ]
+        );
+        assert_eq!(model.target, Target::ThisComputer);
+    }
+
+    /// A stream from the computer left behind must not touch what the window shows now.
+    #[test]
+    fn events_from_a_connection_left_behind_are_ignored_after_a_switch() {
+        let mut model = signed_in();
+        let before = model.generation;
+        model.apply(Msg::Cloud(CloudMsg::Connected {
+            node_id: "n1".into(),
+            link: link(),
+        }));
+        let after = model.generation;
+        assert_ne!(before, after, "a switch starts a new generation");
+
+        let room = serde_json::from_str::<ServerEvent>(
+            r#"{"_tag":"Connected","rooms":[{"id":"r1","name":"Travel","status":"ready","createdAt":1}]}"#,
+        )
+        .expect("a room event");
+        assert!(model.apply(Msg::Event(before, room.clone())).is_empty());
+        assert!(model.rooms.is_empty(), "the old stream's room is dropped");
+        assert!(
+            model
+                .apply(Msg::StreamDown(
+                    before,
+                    ApiError::Unreachable("down".into())
+                ))
+                .is_empty()
+        );
+        assert_eq!(
+            model.connection,
+            ConnectionState::Connecting { attempt: 1 },
+            "the old stream's drop does not mark the new computer offline"
+        );
+
+        model.apply(Msg::Reconnecting {
+            generation: before,
+            attempt: 7,
+        });
+        assert_eq!(model.connection, ConnectionState::Connecting { attempt: 1 });
+
+        model.apply(Msg::Event(after, room));
+        assert_eq!(model.rooms.len(), 1, "the new stream's room is shown");
+    }
+
+    /// A slow reply from the computer left behind must not land in the new computer's rooms.
+    #[test]
+    fn http_replies_from_a_connection_left_behind_are_ignored_after_a_switch() {
+        let mut model = signed_in();
+        let before = model.generation;
+        model.apply(Msg::Cloud(CloudMsg::Connected {
+            node_id: "n1".into(),
+            link: link(),
+        }));
+        let after = model.generation;
+        let loaded = || {
+            Box::new(Msg::ThreadLoaded(
+                serde_json::from_str("\"g\"").expect("room id"),
+                Ok(Vec::new()),
+            ))
+        };
+
+        assert!(model.apply(Msg::Reply(before, loaded())).is_empty());
+        assert!(
+            model.threads.is_empty(),
+            "the old computer's reply is dropped"
+        );
+
+        model.apply(Msg::Reply(after, loaded()));
+        assert_eq!(model.threads.len(), 1, "the new computer's reply is shown");
+    }
+
+    #[test]
+    fn a_renewed_token_is_saved_and_a_failed_renewal_signs_out_with_a_notice() {
+        let mut model = signed_in();
+        assert_eq!(
+            model.apply(Msg::Cloud(CloudMsg::Renewed("refresh-2".into()))),
+            vec![Cmd::SaveSession(Some(Session {
+                email: "a@example.com".into(),
+                refresh_token: "refresh-2".into(),
+            }))]
+        );
+        assert!(matches!(model.cloud, CloudState::SignedIn { .. }));
+
+        model.apply(Msg::Cloud(CloudMsg::Connected {
+            node_id: "n1".into(),
+            link: link(),
+        }));
+        let cmds = model.apply(Msg::Cloud(CloudMsg::SessionExpired));
+        assert_eq!(
+            cmds,
+            vec![
+                Cmd::Cloud(CloudCmd::SignOut),
+                Cmd::SaveSession(None),
+                Cmd::Reconnect(2, None),
+                Cmd::Cloud(CloudCmd::KeepFresh(None)),
+            ]
+        );
+        assert_eq!(model.cloud, CloudState::SignedOut);
+        assert_eq!(model.target, Target::ThisComputer);
+        assert!(model.computers.is_empty());
+        assert!(model.notice.is_some(), "the user is told why");
+
+        assert!(
+            model
+                .apply(Msg::Cloud(CloudMsg::Renewed("refresh-3".into())))
+                .is_empty(),
+            "a late renewal cannot bring the session back"
+        );
+        assert!(
+            model.apply(Msg::Cloud(CloudMsg::SessionExpired)).is_empty(),
+            "an expiry after sign-out does nothing"
+        );
+        assert_eq!(model.cloud, CloudState::SignedOut);
+    }
+
+    #[test]
+    fn signing_out_while_on_a_remote_computer_goes_back_to_this_one() {
+        let mut model = signed_in();
+        model.apply(Msg::Cloud(CloudMsg::Connected {
+            node_id: "n1".into(),
+            link: link(),
+        }));
+        let cmds = model.intent(Intent::SignOut);
+        assert_eq!(
+            cmds,
+            vec![
+                Cmd::Cloud(CloudCmd::SignOut),
+                Cmd::SaveSession(None),
+                Cmd::Reconnect(2, None),
+                Cmd::Cloud(CloudCmd::KeepFresh(None)),
+            ]
+        );
+        assert_eq!(model.cloud, CloudState::SignedOut);
+        assert_eq!(model.target, Target::ThisComputer);
+        assert!(model.computers.is_empty());
+        assert!(
+            model.intent(Intent::SignOut).is_empty(),
+            "signing out twice does nothing"
+        );
+    }
+
+    #[test]
+    fn a_renewed_link_for_the_computer_on_screen_relinks_and_changes_nothing_else() {
+        let mut model = signed_in();
+        model.apply(Msg::Cloud(CloudMsg::Connected {
+            node_id: "n1".into(),
+            link: link(),
+        }));
+        model.apply(Msg::Event(
+            model.generation,
+            serde_json::from_str::<ServerEvent>(
+                r#"{"_tag":"Connected","rooms":[{"id":"r1","name":"Travel","status":"ready","createdAt":1}]}"#,
+            )
+            .expect("a room event"),
+        ));
+        let (rooms, selected, generation) = (
+            model.rooms.clone(),
+            model.selected.clone(),
+            model.generation,
+        );
+
+        let renewed = Link {
+            base: "https://tunnel.example".to_owned(),
+            token: "connect-2".to_owned(),
+        };
+        assert_eq!(
+            model.apply(Msg::Cloud(CloudMsg::Refreshed {
+                generation,
+                link: renewed.clone(),
+            })),
+            vec![Cmd::Relink(renewed)]
+        );
+        assert_eq!(model.rooms, rooms);
+        assert_eq!(model.selected, selected);
+        assert_eq!(model.generation, generation);
+    }
+
+    #[test]
+    fn a_renewed_link_for_a_computer_left_behind_is_ignored() {
+        let mut model = signed_in();
+        model.apply(Msg::Cloud(CloudMsg::Connected {
+            node_id: "n1".into(),
+            link: link(),
+        }));
+        let first = model.generation;
+        model.apply(Msg::Cloud(CloudMsg::Connected {
+            node_id: "n2".into(),
+            link: link(),
+        }));
+        assert!(
+            model
+                .apply(Msg::Cloud(CloudMsg::Refreshed {
+                    generation: first,
+                    link: link(),
+                }))
+                .is_empty(),
+            "a computer switched away from cannot be relinked"
+        );
+
+        model.intent(Intent::SwitchTarget(Target::ThisComputer));
+        assert!(
+            model
+                .apply(Msg::Cloud(CloudMsg::Refreshed {
+                    generation: model.generation,
+                    link: link(),
+                }))
+                .is_empty(),
+            "a renewal while this computer is on screen does nothing"
+        );
+        assert_eq!(model.target, Target::ThisComputer);
+    }
+
+    #[test]
+    fn problems_show_as_notices_and_the_account_page_opens_and_closes() {
+        let mut model = configured();
+        model.apply(Msg::Cloud(CloudMsg::Problem(
+            "Couldn't load your computers.".into(),
+        )));
+        assert_eq!(
+            model.notice.as_deref(),
+            Some("Couldn't load your computers.")
+        );
+
+        model.intent(Intent::OpenAccount);
+        assert_eq!(model.page, Page::Account);
+        model.intent(Intent::CloseAccount);
+        assert_eq!(
+            model.page,
+            Page::Settings,
+            "back from the account goes to settings"
+        );
     }
 }

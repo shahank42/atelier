@@ -133,6 +133,7 @@ pub enum Status {
     Working,
     Connected,
     Connecting,
+    Online,
     Offline,
     Idle,
 }
@@ -141,12 +142,16 @@ pub enum Status {
 pub enum Draft {
     RoomIdea,
     Composer,
+    Email,
+    Password,
 }
 
 #[derive(Clone, Debug)]
 pub enum Action {
     Dispatch(Intent),
     Submit(Draft, fn(String) -> Intent),
+    /// Reads the email and password drafts together; the password draft clears once the intent is issued.
+    Form(fn(String, String) -> Intent),
 }
 
 pub trait Host: 'static {
@@ -162,6 +167,13 @@ pub trait Host: 'static {
                 let text = self.draft(*draft).text.clone();
                 if self.dispatch(to_intent(text)) {
                     *self.draft(*draft) = TextEdit::new("");
+                }
+            }
+            Action::Form(to_intent) => {
+                let email = self.draft(Draft::Email).text.clone();
+                let password = self.draft(Draft::Password).text.clone();
+                if self.dispatch(to_intent(email, password)) {
+                    *self.draft(Draft::Password) = TextEdit::new("");
                 }
             }
         }
@@ -345,6 +357,7 @@ pub fn status(t: &Theme, status: Status) -> El {
         Status::Working => ("Working on it", BadgeVariant::Warning),
         Status::Connected => ("Connected", BadgeVariant::Success),
         Status::Connecting => ("Connecting…", BadgeVariant::Subtle),
+        Status::Online => ("Online", BadgeVariant::Success),
         Status::Offline => ("Offline", BadgeVariant::Danger),
         Status::Idle => ("No room selected", BadgeVariant::Subtle),
     };
@@ -454,6 +467,50 @@ pub fn field<H: Host>(
         .placeholder(placeholder)
         .on_edit(move |host: &mut H| host.draft(draft))
         .on_submit(move |host: &mut H, _| host.perform(&Action::Submit(draft, submit)))
+        .build(&t.kit)
+        .key(key.to_owned())
+        .label(placeholder.to_owned())
+}
+
+/// A field whose Return performs `on_enter` (a form's submit) instead of a single-draft submit.
+pub fn form_field<H: Host>(
+    t: &Theme,
+    key: &str,
+    edit: &TextEdit,
+    placeholder: &str,
+    draft: Draft,
+    on_enter: Action,
+) -> El {
+    input_field::<H>(t, key, edit, placeholder, draft, on_enter, false)
+}
+
+/// A form field that draws each typed character as a bullet (a password). Copy and cut are off.
+pub fn password_field<H: Host>(
+    t: &Theme,
+    key: &str,
+    edit: &TextEdit,
+    placeholder: &str,
+    draft: Draft,
+    on_enter: Action,
+) -> El {
+    input_field::<H>(t, key, edit, placeholder, draft, on_enter, true)
+}
+
+fn input_field<H: Host>(
+    t: &Theme,
+    key: &str,
+    edit: &TextEdit,
+    placeholder: &str,
+    draft: Draft,
+    on_enter: Action,
+    secure: bool,
+) -> El {
+    let input = TextInput::new(edit);
+    let input = if secure { input.secure() } else { input };
+    input
+        .placeholder(placeholder)
+        .on_edit(move |host: &mut H| host.draft(draft))
+        .on_submit(move |host: &mut H, _| host.perform(&on_enter))
         .build(&t.kit)
         .key(key.to_owned())
         .label(placeholder.to_owned())

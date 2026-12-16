@@ -1,3 +1,4 @@
+import { cloudLinkMigration } from "../cloud/table.ts"
 import { messagesMigration } from "../front-desk/table.ts"
 import { roomPinnedMigration, roomPurposeMigration, roomsMigration } from "../rooms/table.ts"
 
@@ -6,5 +7,6 @@ export const migrations = {
   "0001_rooms": roomsMigration,
   "0002_messages": messagesMigration,
   "0003_room_purpose": roomPurposeMigration,
-  "0004_room_pinned": roomPinnedMigration
+  "0004_room_pinned": roomPinnedMigration,
+  "0005_cloud_link": cloudLinkMigration
 }

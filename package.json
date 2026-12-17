@@ -13,8 +13,9 @@
     "typescript": "7.0.2"
   },
   "scripts": {
+    "dev": "bash scripts/dev.sh",
     "dev:server": "bun packages/server/src/main.ts",
-    "dev:desktop": "cd client && cargo run -p atelier-desktop",
+    "dev:desktop": "cd client && ATELIER_CLOUD_URL=\"${ATELIER_CLOUD_URL:-$CONVEX_URL}\" cargo run -p atelier-desktop",
     "typecheck": "effect-tsgo tsc -p tsconfig.json",
     "lint": "oxlint --deny-warnings",
     "clippy": "cd client && cargo clippy --workspace --all-targets -- -D warnings",

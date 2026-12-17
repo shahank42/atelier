@@ -8,17 +8,24 @@ use std::time::Duration;
 
 use client_core::{
     Api, Appearance, CloudClient, CloudState, Cmd, Computer, Intent, Link, Model, Msg, NewRoom,
-    Notification, Page, Screen, Session, SizeClass, ZOOM_LEVELS, configured_url, size_class,
+    Notification, Page, Profile, Screen, Session, SizeClass, ZOOM_LEVELS, configured_url,
+    fetch_bytes, size_class,
 };
 use rune::prefs::Prefs;
-use rune::{AppSpec, Cx, El, Key, KeyEvent, TextEdit, Tx, Waker, col, row};
-use ui::{Draft, Host, Theme, resize_handle, space};
+use rune::{
+    AppSpec, Cx, El, Image, ImageCache, Key, KeyEvent, Pixels, TextEdit, Tx, Waker, col, row,
+};
+use ui::{
+    Draft, Host, Theme, animated_main_slot, collapsible_rail, panel, resize_handle, size, space,
+    toast_notice,
+};
 
 const APPEARANCE: &str = "appearance";
 const ZOOM: &str = "zoom";
 const RAIL_WIDTH: &str = "rail_width";
 const PANEL_WIDTH: &str = "panel_width";
 const CLOUD: &str = "cloud";
+const PROFILE: &str = "profile";
 
 pub struct State {
     model: Model,
@@ -29,6 +36,15 @@ pub struct State {
     composer: TextEdit,
     email: TextEdit,
     password: TextEdit,
+    ai_api_key: TextEdit,
+    ai_model: TextEdit,
+    profile_name: TextEdit,
+    profile_avatar: TextEdit,
+    images: Option<ImageCache>,
+    avatar_image: Option<Image>,
+    avatar_loaded_url: String,
+    avatar_outbox: Sender<(String, Vec<u8>)>,
+    avatar_inbox: Receiver<(String, Vec<u8>)>,
     outbox: Sender<Msg>,
     inbox: Receiver<Msg>,
     waker: Option<Waker>,
@@ -43,16 +59,19 @@ pub struct State {
 impl Default for State {
     fn default() -> Self {
         let (outbox, inbox) = channel();
+        let (avatar_outbox, avatar_inbox) = channel();
         let base =
             std::env::var("ATELIER_API").unwrap_or_else(|_| "http://127.0.0.1:4319".to_owned());
         let prefs =
             std::env::var("ATELIER_PREFS").map_or_else(|_| Prefs::open("atelier"), Prefs::at);
+        let profile: Profile = prefs.get(PROFILE).unwrap_or_default();
         let mut model = Model {
             appearance: prefs.get(APPEARANCE).unwrap_or_default(),
             zoom: prefs
                 .get::<f32>(ZOOM)
                 .unwrap_or(1.0)
                 .clamp(ZOOM_LEVELS[0], ZOOM_LEVELS[ZOOM_LEVELS.len() - 1]),
+            profile: profile.clone(),
             ..Model::default()
         };
         model.set_cloud_configured(configured_url().is_some());
@@ -71,6 +90,15 @@ impl Default for State {
             composer: TextEdit::new(""),
             email: TextEdit::new(""),
             password: TextEdit::new(""),
+            ai_api_key: TextEdit::new(""),
+            ai_model: TextEdit::new(""),
+            profile_name: TextEdit::new(&profile.name),
+            profile_avatar: TextEdit::new(&profile.avatar_url),
+            images: None,
+            avatar_image: None,
+            avatar_loaded_url: String::new(),
+            avatar_outbox,
+            avatar_inbox,
             // Replaced in setup, once the waker exists; with no address it does nothing.
             cloud: CloudClient::new(None, base, outbox.clone(), || {}),
             outbox,
@@ -102,16 +130,31 @@ impl State {
             std::thread::spawn(move || {
                 let msg = match cmd {
                     Cmd::LoadThread(room) => Msg::ThreadLoaded(room.clone(), api.messages(&room)),
+                    Cmd::LoadSubagents(room) => {
+                        Msg::SubagentsLoaded(room.clone(), api.subagents(&room))
+                    }
+                    Cmd::LoadAiSettings => Msg::AiSettingsLoaded(api.ai_settings()),
+                    Cmd::SaveAiSettings {
+                        api_key,
+                        clear_api_key,
+                        model,
+                    } => Msg::AiSettingsSaved(api.update_ai_settings(
+                        api_key.as_deref(),
+                        clear_api_key,
+                        model.as_deref(),
+                    )),
                     Cmd::DraftRoom(idea) => Msg::RoomDrafted(api.draft_room(&idea)),
                     Cmd::CreateRoom { name, purpose } => {
                         Msg::RoomCreated(api.create_room(&name, &purpose))
                     }
+                    Cmd::CreateOnboardingRoom => Msg::RoomCreated(api.create_onboarding_room()),
                     Cmd::Send(room, body) => Msg::Sent(api.send(&room, &body)),
                     Cmd::PinRoom(room, pinned) => Msg::RoomPinned(api.pin_room(&room, pinned)),
                     Cmd::DeleteRoom(room) => Msg::RoomDeleted(room.clone(), api.delete_room(&room)),
                     Cmd::SaveAppearance(_)
                     | Cmd::SaveZoom(_)
                     | Cmd::SaveLayout(..)
+                    | Cmd::SaveProfile(_)
                     | Cmd::ResetNewRoom
                     | Cmd::Cloud(_)
                     | Cmd::SaveSession(_)
@@ -141,6 +184,16 @@ impl State {
                     .set(RAIL_WIDTH, rail)
                     .and_then(|()| self.prefs.set(PANEL_WIDTH, panel)),
             ),
+            Cmd::SaveProfile(profile) => {
+                if self.profile_name.text != profile.name {
+                    self.profile_name = TextEdit::new(&profile.name);
+                }
+                if self.profile_avatar.text != profile.avatar_url {
+                    self.profile_avatar = TextEdit::new(&profile.avatar_url);
+                }
+                self.sync_avatar();
+                Some(self.prefs.set(PROFILE, profile))
+            }
             _ => None,
         };
         if let Some(result) = saved {
@@ -192,6 +245,33 @@ impl State {
         self.connect_generation(self.generation.load(Ordering::SeqCst));
     }
 
+    /// Loads or clears the user's profile picture whenever `model.profile.avatar_url` changes.
+    fn sync_avatar(&mut self) {
+        let url = self.model.profile.avatar_url.trim().to_owned();
+        if url == self.avatar_loaded_url {
+            return;
+        }
+        self.avatar_loaded_url = url.clone();
+        if url.is_empty() {
+            self.avatar_image = None;
+            return;
+        }
+        if url.starts_with("http://") || url.starts_with("https://") {
+            let outbox = self.avatar_outbox.clone();
+            let waker = self.waker.clone();
+            std::thread::spawn(move || {
+                if let Some(bytes) = fetch_bytes(&url) {
+                    let _ = outbox.send((url, bytes));
+                    if let Some(wake) = waker {
+                        wake();
+                    }
+                }
+            });
+        } else if let Some(cache) = &self.images {
+            self.avatar_image = Some(cache.url(&url, 80.0, 2.0));
+        }
+    }
+
     fn connect_generation(&self, generation: u64) {
         let current = Arc::clone(&self.generation);
         let live = move || current.load(Ordering::SeqCst) == generation;
@@ -222,6 +302,10 @@ impl State {
 }
 
 impl Host for State {
+    fn model(&self) -> &Model {
+        &self.model
+    }
+
     fn dispatch(&mut self, intent: Intent) -> bool {
         let cmds = self.model.intent(intent);
         let issued = !cmds.is_empty();
@@ -235,53 +319,55 @@ impl Host for State {
             Draft::Composer => &mut self.composer,
             Draft::Email => &mut self.email,
             Draft::Password => &mut self.password,
+            Draft::AiApiKey => &mut self.ai_api_key,
+            Draft::AiModel => &mut self.ai_model,
+            Draft::ProfileName => &mut self.profile_name,
+            Draft::ProfileAvatar => &mut self.profile_avatar,
         }
+    }
+
+    fn user_avatar(&self) -> Option<&Pixels> {
+        self.avatar_image
+            .as_ref()
+            .filter(|img| img.is_ready())
+            .map(Image::pixels)
     }
 }
 
-/// The room rail, in its own column at the saved width.
-fn rail_column(state: &State, t: &Theme, layer: &mut Vec<El>) -> El {
-    col()
-        .key("rail-slot")
-        .w(state.model.rail_width)
-        .h_full()
-        .child(feature_rooms::rail::<State>(t, &state.model, layer))
+/// The room rail, in its own animated collapsible column at the effective width (clamped to window
+/// size so the chat pane always keeps breathing room).
+fn rail_column(state: &State, t: &Theme, width: f32, layer: &mut Vec<El>) -> El {
+    collapsible_rail(
+        state.model.rail_open,
+        width,
+        feature_rooms::rail::<State>(t, &state.model, layer),
+    )
 }
 
-/// The right panel, in its own column at the saved width.
-fn panel_column(state: &State, t: &Theme) -> El {
+/// The right panel, in its own column that shrinks gracefully on narrow windows without getting
+/// squished by wide chat content.
+fn panel_column(state: &State, t: &Theme, width: f32) -> El {
     col()
         .key("panel-slot")
-        .w(state.model.panel_width)
+        .w(width)
+        .shrink_by(0.0)
         .h_full()
+        .min_h(0.0)
         .child(feature_right_panel::right_panel::<State>(t, &state.model))
 }
 
-fn rail_handle(state: &State, t: &Theme) -> El {
-    resize_handle::<State>(
-        t,
-        "rail-resize",
-        state.model.rail_width,
-        1.0,
-        Intent::ResizeRail,
-    )
+fn rail_handle(t: &Theme, width: f32) -> El {
+    resize_handle::<State>(t, "rail-resize", width, 1.0, Intent::ResizeRail)
 }
 
-fn panel_handle(state: &State, t: &Theme) -> El {
-    resize_handle::<State>(
-        t,
-        "panel-resize",
-        state.model.panel_width,
-        -1.0,
-        Intent::ResizePanel,
-    )
+fn panel_handle(t: &Theme, width: f32) -> El {
+    resize_handle::<State>(t, "panel-resize", width, -1.0, Intent::ResizePanel)
 }
 
-/// The page that replaces the rooms: settings or the Atelier Cloud account.
+/// The page that replaces the rooms: Atelier Cloud account. Settings is a modal dialog.
 fn full_page(state: &State, t: &Theme, size: SizeClass) -> Option<El> {
     match state.model.page {
-        Page::Rooms => None,
-        Page::Settings => Some(feature_settings::page::<State>(t, &state.model, size)),
+        Page::Rooms | Page::Settings => None,
         Page::Account => Some(feature_account::page::<State>(
             t,
             &state.model,
@@ -315,31 +401,45 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
             None if state.model.screen == Screen::Rooms => {
                 feature_rooms::rooms_screen::<State>(&t, &state.model, &mut layer)
             }
-            None => {
-                feature_front_desk::front_desk::<State>(&t, &state.model, &state.composer, size)
-            }
+            None => panel(
+                &t,
+                feature_front_desk::front_desk::<State>(&t, &state.model, &state.composer, size),
+            ),
         };
-        col().w_full().h_full().child(page)
+        col().w_full().h_full().min_h(0.0).child(page)
     } else {
-        let mut shell = row().w_full().h_full();
-        if state.model.rail_open {
-            shell = shell
-                .child(rail_column(state, &t, &mut layer))
-                .child(rail_handle(state, &t));
-        }
+        let eff_rail_w = state.model.rail_width.min((width - 420.0).max(180.0));
+        let rail_taken = if state.model.rail_open {
+            eff_rail_w
+        } else {
+            size::RAIL_COLLAPSED
+        };
+        let eff_panel_w = state
+            .model
+            .panel_width
+            .min((width - rail_taken - 260.0).max(200.0));
+        let mut shell = row()
+            .w_full()
+            .h_full()
+            .min_h(0.0)
+            .child(rail_column(state, &t, eff_rail_w, &mut layer))
+            .child(rail_handle(&t, rail_taken));
         match page {
             Some(page) => shell.child(page),
             None => {
-                shell = shell.child(feature_front_desk::front_desk::<State>(
+                shell = shell.child(animated_main_slot(
                     &t,
-                    &state.model,
-                    &state.composer,
-                    size,
+                    feature_front_desk::front_desk::<State>(
+                        &t,
+                        &state.model,
+                        &state.composer,
+                        size,
+                    ),
                 ));
                 if size == SizeClass::Expanded {
                     shell = shell
-                        .child(panel_handle(state, &t))
-                        .child(panel_column(state, &t));
+                        .child(panel_handle(&t, eff_panel_w))
+                        .child(panel_column(state, &t, eff_panel_w));
                 }
                 shell
             }
@@ -359,8 +459,21 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     if rooms && size != SizeClass::Expanded {
         feature_right_panel::right_panel_sheet::<State>(&t, &state.model, &mut layer);
     }
-    if rooms {
-        feature_new_room::mount::<State>(&t, &state.model, &state.idea, &mut layer);
+    feature_settings::mount::<State>(
+        &t,
+        &state.model,
+        size,
+        feature_settings::SettingsDrafts {
+            api_key: &state.ai_api_key,
+            ai_model: &state.ai_model,
+            profile_name: &state.profile_name,
+            profile_avatar: &state.profile_avatar,
+            user_avatar: state.user_avatar(),
+        },
+        &mut layer,
+    );
+    if let Some(notice) = &state.model.notice {
+        toast_notice::<State>(&t, notice, Intent::DismissNotice, &mut layer);
     }
     ui::root(&t, shell, layer)
 }
@@ -473,11 +586,14 @@ pub fn spec() -> AppSpec<State> {
     ];
     spec.setup = Some(|state: &mut State, waker| {
         let wake = waker.clone();
+        let img_wake = waker.clone();
         let local = state.local.clone();
+        state.images = Some(ImageCache::new(img_wake));
         state.cloud = CloudClient::new(configured_url(), local, state.outbox.clone(), move || {
             wake()
         });
         state.waker = Some(waker);
+        state.sync_avatar();
         state.connect();
         // A saved session signs back in; nothing touches the network without one.
         if let Some(session) = state.prefs.get::<Session>(CLOUD) {
@@ -490,6 +606,14 @@ pub fn spec() -> AppSpec<State> {
             let cmds = state.model.apply(msg);
             state.run(cmds);
             changed = true;
+        }
+        while let Ok((url, bytes)) = state.avatar_inbox.try_recv() {
+            if url == state.avatar_loaded_url
+                && let Some(cache) = &state.images
+            {
+                state.avatar_image = Some(cache.load(bytes));
+                changed = true;
+            }
         }
         changed
     });

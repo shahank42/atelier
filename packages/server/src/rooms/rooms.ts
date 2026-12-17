@@ -5,8 +5,6 @@ import { EventBus } from "../events/bus.ts"
 import { advance, decodeLifecycle, initialLifecycle, type LifecycleEvent } from "./lifecycle.ts"
 import { RoomRow } from "./table.ts"
 
-const starterRooms = ["Travel", "Finances", "Home"]
-
 const toRoom = (row: RoomRow) =>
   decodeLifecycle(row.lifecycle).pipe(
     Effect.map(({ status }) => new Room({ id: row.id, name: row.name, purpose: row.purpose, status, pinned: row.pinned === 1, createdAt: row.createdAt }))
@@ -16,6 +14,7 @@ export class Rooms extends Context.Service<Rooms, {
   readonly list: Effect.Effect<ReadonlyArray<Room>>
   find(roomId: RoomId): Effect.Effect<Room, RoomNotFound>
   create(name: string, purpose: string): Effect.Effect<Room>
+  configure(roomId: RoomId, name: string, purpose: string): Effect.Effect<Room, RoomNotFound>
   pin(roomId: RoomId, pinned: boolean): Effect.Effect<Room, RoomNotFound>
   remove(roomId: RoomId): Effect.Effect<void, RoomNotFound | RoomBusy>
   transition<A>(
@@ -71,6 +70,14 @@ export class Rooms extends Context.Service<Rooms, {
         return room
       })
 
+      const configure = Effect.fn("Rooms.configure")(function*(roomId: RoomId, name: string, purpose: string) {
+        yield* requireRow(roomId)
+        yield* sql`UPDATE rooms SET name = ${name}, purpose = ${purpose} WHERE id = ${roomId}`.pipe(Effect.orDie)
+        const room = yield* find(roomId)
+        yield* bus.publish({ _tag: "RoomUpdated", room })
+        return room
+      })
+
       const pin = Effect.fn("Rooms.pin")(function*(roomId: RoomId, pinned: boolean) {
         yield* requireRow(roomId)
         yield* sql`UPDATE rooms SET pinned = ${pinned ? 1 : 0} WHERE id = ${roomId}`.pipe(Effect.orDie)
@@ -84,6 +91,7 @@ export class Rooms extends Context.Service<Rooms, {
         const deleted = yield* sql.withTransaction(Effect.gen(function*() {
           const row = yield* requireRow(roomId)
           if ((yield* decodeLifecycle(row.lifecycle)).status === "working") return false
+          yield* sql`DELETE FROM subagents WHERE room_id = ${roomId}`
           yield* sql`DELETE FROM messages WHERE room_id = ${roomId}`
           yield* sql`DELETE FROM rooms WHERE id = ${roomId}`
           return true
@@ -108,12 +116,11 @@ export class Rooms extends Context.Service<Rooms, {
         }
       )
 
-      if ((yield* list).length === 0) yield* Effect.forEach(starterRooms, (name) => create(name, ""), { discard: true })
-
       return Rooms.of({
         list,
         find,
         create,
+        configure,
         pin,
         remove,
         transition

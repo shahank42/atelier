@@ -1,6 +1,7 @@
 import { Schema } from "effect"
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api"
-import { Message } from "./front-desk.ts"
+import { AiSettings, Subagent } from "./ai.ts"
+import { Message, MessageId } from "./front-desk.ts"
 import { Room, RoomId, RoomStatus } from "./rooms.ts"
 
 export const ServerEvent = Schema.Union([
@@ -9,7 +10,10 @@ export const ServerEvent = Schema.Union([
   Schema.TaggedStruct("RoomUpdated", { room: Room }),
   Schema.TaggedStruct("RoomDeleted", { roomId: RoomId }),
   Schema.TaggedStruct("RoomStatusChanged", { roomId: RoomId, status: RoomStatus }),
-  Schema.TaggedStruct("MessageAdded", { message: Message })
+  Schema.TaggedStruct("MessageAdded", { message: Message }),
+  Schema.TaggedStruct("MessageDelta", { roomId: RoomId, messageId: MessageId, delta: Schema.String }),
+  Schema.TaggedStruct("SubagentUpdated", { subagent: Subagent }),
+  Schema.TaggedStruct("AiSettingsUpdated", { settings: AiSettings })
 ])
 export type ServerEvent = typeof ServerEvent.Type
 

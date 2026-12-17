@@ -8,6 +8,7 @@ import { mkdtempSync } from "node:fs"
 import { join } from "node:path"
 import { databaseLayer } from "../src/core/database.ts"
 import { migrations } from "../src/core/migrations.ts"
+import { Subagents } from "../src/ai/subagents.ts"
 import { EventBus } from "../src/events/bus.ts"
 import { FrontDesk } from "../src/front-desk/front-desk.ts"
 import { ReplyWriter } from "../src/front-desk/reply-writer.ts"
@@ -24,45 +25,65 @@ type Act =
   | { op: "restart" }
 type Reply = "sent" | "busy" | "gone" | "answered" | "nothing-pending" | "pinned" | "deleted" | "restarted"
 interface Snap {
-  rooms: Record<string, { status: Room["status"]; thread: string[] }>
+  rooms: Record<string, { status: Room["status"]; thread: string[]; workingSubagents: number }>
   /** Rooms whose reply is still being written. */
   pending: string[]
   /** Messages whose room no longer exists. */
   orphans: number
+  /** Subagents whose room no longer exists. */
+  orphanSubagents: number
 }
 
 // The reply writer waits until the test answers, so "working" lasts as long as the test wants.
 class App {
   pending = new Map<string, Deferred.Deferred<void>>()
-  runtime!: ManagedRuntime.ManagedRuntime<Rooms | FrontDesk, never>
+  runtime!: ManagedRuntime.ManagedRuntime<Rooms | FrontDesk | Subagents, never>
   ids = new Map<string, RoomId>()
 
   constructor(readonly db: string) {}
 
   async boot() {
     const pending = this.pending
-    const writer = Layer.succeed(ReplyWriter, {
-      reply: (room) =>
-        Effect.gen(function*() {
-          const gate = yield* Deferred.make<void>()
-          pending.set(room.name, gate)
-          yield* Deferred.await(gate)
-          return `reply from ${room.name}`
+    const writer = Layer.effect(
+      ReplyWriter,
+      Effect.gen(function*() {
+        const subagents = yield* Subagents
+        return ReplyWriter.of({
+          reply: ({ room }) =>
+            Effect.gen(function*() {
+              const spawned = yield* subagents.spawn(room.id, "Helper", "Assistant", `Help ${room.name}`)
+              const gate = yield* Deferred.make<void>()
+              pending.set(room.name, gate)
+              yield* Deferred.await(gate)
+              yield* subagents.finish(spawned.id, "done", "Done", `reply from ${room.name}`)
+              return `reply from ${room.name}`
+            })
         })
-    })
-    const layer = FrontDesk.layer.pipe(
+      })
+    )
+    const core = Subagents.layer.pipe(
       Layer.provideMerge(Rooms.layer),
-      Layer.provide([EventBus.layer, writer]),
-      Layer.provide(databaseLayer(migrations)),
+      Layer.provideMerge(EventBus.layer),
+      Layer.provideMerge(databaseLayer(migrations))
+    )
+    const layer = FrontDesk.layer.pipe(
+      Layer.provide(writer),
+      Layer.provideMerge(core),
       Layer.provide(ConfigProvider.layer(ConfigProvider.fromEnvRecord({ ATELIER_DB: this.db }))),
       Layer.orDie
     )
     this.runtime = ManagedRuntime.make(layer)
-    const rooms = await this.run(Rooms.use((r) => r.list))
+    let rooms = await this.run(Rooms.use((r) => r.list))
+    if (rooms.length === 0 && this.ids.size === 0) {
+      for (const name of roomNames) {
+        await this.run(Rooms.use((r) => r.create(name, "")))
+      }
+      rooms = await this.run(Rooms.use((r) => r.list))
+    }
     for (const room of rooms) this.ids.set(room.name, room.id)
   }
 
-  run<A, E>(effect: Effect.Effect<A, E, Rooms | FrontDesk>) {
+  run<A, E>(effect: Effect.Effect<A, E, Rooms | FrontDesk | Subagents>) {
     return this.runtime.runPromise(effect)
   }
 
@@ -132,12 +153,18 @@ const atelier = host<App, Act, Reply, Snap>({
     // Deleted rooms are simply absent.
     for (const room of await app.run(Rooms.use((r) => r.list))) {
       const thread = await app.run(FrontDesk.use((f) => f.messages(room.id)))
-      rooms[room.name] = { status: room.status, thread: thread.map((m) => `${m.author}: ${m.body}`) }
+      const subagents = await app.run(Subagents.use((s) => s.list(room.id)))
+      rooms[room.name] = {
+        status: room.status,
+        thread: thread.map((m) => `${m.author}: ${m.body}`),
+        workingSubagents: subagents.filter((s) => s.status === "working").length
+      }
     }
     const db = new Database(app.db, { readonly: true })
     const orphans = (db.query("SELECT count(*) AS n FROM messages WHERE room_id NOT IN (SELECT id FROM rooms)").get() as { n: number }).n
+    const orphanSubagents = (db.query("SELECT count(*) AS n FROM subagents WHERE room_id NOT IN (SELECT id FROM rooms)").get() as { n: number }).n
     db.close()
-    return { rooms, pending: [...app.pending.keys()], orphans }
+    return { rooms, pending: [...app.pending.keys()], orphans, orphanSubagents }
   },
   close: (app) => app.runtime.dispose()
 })
@@ -165,6 +192,7 @@ export default test<Act, { sent: number }, { atelier: typeof atelier }>({
   check(w) {
     const snap = w.snapshots.atelier
     expect(snap.orphans, "no-orphan-messages").toEqual(0)
+    expect(snap.orphanSubagents, "no-orphan-subagents").toEqual(0)
     for (const name of snap.pending) {
       assert(name in snap.rooms, "working-room-survives", `${name} was deleted while its reply was being written`)
     }
@@ -174,6 +202,9 @@ export default test<Act, { sent: number }, { atelier: typeof atelier }>({
       })
       const waiting = room.thread.at(-1)?.startsWith("you:") ?? false
       expect(room.status, "working-iff-unanswered").toEqual(waiting ? "working" : "ready")
+      if (room.status === "ready") {
+        expect(room.workingSubagents, "ready-room-has-no-working-subagents").toEqual(0)
+      }
     }
   }
 })

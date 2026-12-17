@@ -3,8 +3,11 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 
 use crate::api::ApiError;
-use crate::cloud::{CloudCmd, CloudMsg, Computer, Link, Notification, Session};
-use crate::protocol::{Message, Room, RoomDraft, RoomId, RoomStatus, ServerEvent};
+use crate::cloud::{CloudCmd, CloudMsg, Computer, Link, Notification, Profile, Session};
+use crate::protocol::{
+    AiSettings, Author, Message, MessageId, Room, RoomDraft, RoomId, RoomStatus, ServerEvent,
+    Subagent, SubagentStatus,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ConnectionState {
@@ -17,6 +20,13 @@ pub enum ConnectionState {
 pub enum Thread {
     Loading,
     Ready(Vec<Message>),
+}
+
+/// Live in-progress Front Desk reply arriving over SSE before the final message commits.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StreamingMessage {
+    pub id: MessageId,
+    pub body: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -33,6 +43,22 @@ pub enum NewRoom {
 }
 
 /// Which full page the window shows. Rooms is the normal shell.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RightPanelTab {
+    #[default]
+    Threads,
+    Widgets,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SettingsTab {
+    #[default]
+    General,
+    Profile,
+    Assistant,
+    Cloud,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Page {
     #[default]
@@ -138,10 +164,16 @@ pub enum Intent {
     CloseSettings,
     SetAppearance(Appearance),
     Zoom(i32),
-    /// Sets the rail's width in points (clamped to 180..=360).
+    /// Sets the rail's width in points (auto-collapses below 130, otherwise clamped to 180..=360).
     ResizeRail(f32),
-    /// Sets the right panel's width in points (clamped to 240..=480).
+    /// Sets the right panel's width in points (minimum 200).
     ResizePanel(f32),
+    SetRightPanelTab(RightPanelTab),
+    SetSettingsTab(SettingsTab),
+    SaveProfile {
+        name: String,
+        avatar_url: String,
+    },
     /// Saves both widths, at the end of a drag.
     SaveLayout,
     /// Which app menu is open (`None` closes it).
@@ -175,6 +207,17 @@ pub enum Intent {
     RestoreSession(Session),
     /// Shows this computer or one of the account's computers. Offline computers are ignored.
     SwitchTarget(Target),
+    /// Saves the OpenRouter API key and/or model in Settings.
+    SaveAiSettings {
+        api_key: String,
+        model: String,
+    },
+    /// Picks one of the preset free models immediately.
+    SelectAiModel(String),
+    /// Removes the saved OpenRouter API key from the server.
+    ClearAiApiKey,
+    /// Dismisses the active notification toast.
+    DismissNotice,
 }
 
 /// Stream messages carry the generation of the connection that sent them. A switch of computer
@@ -190,6 +233,9 @@ pub enum Msg {
     /// An HTTP reply, tagged with the generation that was live when the request went out.
     Reply(u64, Box<Msg>),
     ThreadLoaded(RoomId, Result<Vec<Message>, ApiError>),
+    SubagentsLoaded(RoomId, Result<Vec<Subagent>, ApiError>),
+    AiSettingsLoaded(Result<AiSettings, ApiError>),
+    AiSettingsSaved(Result<AiSettings, ApiError>),
     RoomDrafted(Result<RoomDraft, ApiError>),
     RoomCreated(Result<Room, ApiError>),
     Sent(Result<Message, ApiError>),
@@ -201,17 +247,26 @@ pub enum Msg {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Cmd {
     LoadThread(RoomId),
+    LoadSubagents(RoomId),
+    LoadAiSettings,
+    SaveAiSettings {
+        api_key: Option<String>,
+        clear_api_key: bool,
+        model: Option<String>,
+    },
     DraftRoom(String),
     CreateRoom {
         name: String,
         purpose: String,
     },
+    CreateOnboardingRoom,
     ResetNewRoom,
     Send(RoomId, String),
     SaveAppearance(Appearance),
     SaveZoom(f32),
     /// Rail width and right panel width, in points.
     SaveLayout(f32, f32),
+    SaveProfile(Profile),
     PinRoom(RoomId, bool),
     DeleteRoom(RoomId),
     Cloud(CloudCmd),
@@ -230,6 +285,14 @@ pub struct Model {
     pub rooms: Vec<Room>,
     pub selected: Option<RoomId>,
     pub threads: HashMap<RoomId, Thread>,
+    /// Live and completed subagents per room, newest first.
+    pub subagents: HashMap<RoomId, Vec<Subagent>>,
+    /// In-flight streaming Front Desk reply per room.
+    pub streaming: HashMap<RoomId, StreamingMessage>,
+    /// Server-persisted OpenRouter settings.
+    pub ai_settings: Option<AiSettings>,
+    pub ai_settings_saving: bool,
+    pub ai_settings_notice: Option<String>,
     pub notice: Option<String>,
     pub appearance: Appearance,
     pub page: Page,
@@ -249,6 +312,12 @@ pub struct Model {
     pub confirm_delete: Option<RoomId>,
     /// Whether the rooms rail is shown beside the front desk.
     pub rail_open: bool,
+    /// Active tab in the right panel (Threads or Widgets).
+    pub right_panel_tab: RightPanelTab,
+    /// Active section in the Settings dialog.
+    pub settings_tab: SettingsTab,
+    /// User's display name and profile picture (cached locally and synced to Convex when signed in).
+    pub profile: Profile,
     /// Which screen a compact window shows.
     pub screen: Screen,
     /// Whether the agents panel (or sheet, when narrow) is open.
@@ -269,6 +338,11 @@ impl Default for Model {
             rooms: Vec::new(),
             selected: None,
             threads: HashMap::new(),
+            subagents: HashMap::new(),
+            streaming: HashMap::new(),
+            ai_settings: None,
+            ai_settings_saving: false,
+            ai_settings_notice: None,
             notice: None,
             appearance: Appearance::System,
             page: Page::Rooms,
@@ -281,6 +355,9 @@ impl Default for Model {
             room_menu: None,
             confirm_delete: None,
             rail_open: true,
+            right_panel_tab: RightPanelTab::Threads,
+            settings_tab: SettingsTab::General,
+            profile: Profile::default(),
             screen: Screen::Room,
             agents_open: false,
             cloud: CloudState::Unavailable,
@@ -311,11 +388,45 @@ impl Model {
         self.threads.get(self.selected.as_ref()?)
     }
 
+    pub fn selected_subagents(&self) -> &[Subagent] {
+        self.selected
+            .as_ref()
+            .and_then(|id| self.subagents.get(id))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    pub fn selected_streaming(&self) -> Option<&StreamingMessage> {
+        self.streaming.get(self.selected.as_ref()?)
+    }
+
+    pub fn active_subagent_count(&self) -> usize {
+        self.selected_subagents()
+            .iter()
+            .filter(|subagent| subagent.status == SubagentStatus::Working)
+            .count()
+    }
+
     pub fn can_send(&self) -> bool {
         self.connection == ConnectionState::Online
             && self
                 .selected_room()
                 .is_some_and(|room| room.status == RoomStatus::Ready)
+    }
+
+    /// The user's display name in chat: saved profile name, or email local part when signed in,
+    /// falling back to "You".
+    pub fn display_name(&self) -> &str {
+        let name = self.profile.name.trim();
+        if !name.is_empty() {
+            return name;
+        }
+        if let CloudState::SignedIn { email } = &self.cloud
+            && let Some((local, _)) = email.split_once('@')
+            && !local.is_empty()
+        {
+            return local;
+        }
+        "You"
     }
 
     pub fn intent(&mut self, intent: Intent) -> Vec<Cmd> {
@@ -329,12 +440,20 @@ impl Model {
         }
         match intent {
             Intent::SelectRoom(id) => {
+                self.new_room = NewRoom::Closed;
+                self.notice = None;
                 self.screen = Screen::Room;
                 self.select(id)
             }
             Intent::OpenNewRoom => {
-                self.new_room = NewRoom::Describing { error: None };
-                vec![Cmd::ResetNewRoom]
+                if self.connection != ConnectionState::Online
+                    || matches!(self.new_room, NewRoom::Saving)
+                {
+                    return Vec::new();
+                }
+                self.page = Page::Rooms;
+                self.new_room = NewRoom::Saving;
+                vec![Cmd::CreateOnboardingRoom]
             }
             Intent::CloseNewRoom => {
                 self.new_room = NewRoom::Closed;
@@ -479,6 +598,11 @@ impl Model {
             // Dragging only moves the edge; the widths are written once, when the drag ends.
             Intent::SaveLayout => vec![Cmd::SaveLayout(self.rail_width, self.panel_width)],
             Intent::ResizeRail(width) => {
+                if width < 130.0 {
+                    self.rail_open = false;
+                    return Vec::new();
+                }
+                self.rail_open = true;
                 let width = width.clamp(180.0, 360.0);
                 if (width - self.rail_width).abs() < f32::EPSILON {
                     return Vec::new();
@@ -487,12 +611,35 @@ impl Model {
                 Vec::new()
             }
             Intent::ResizePanel(width) => {
-                let width = width.clamp(240.0, 480.0);
+                let width = width.max(200.0);
                 if (width - self.panel_width).abs() < f32::EPSILON {
                     return Vec::new();
                 }
                 self.panel_width = width;
                 Vec::new()
+            }
+            Intent::SetRightPanelTab(tab) => {
+                self.right_panel_tab = tab;
+                Vec::new()
+            }
+            Intent::SetSettingsTab(tab) => {
+                self.settings_tab = tab;
+                Vec::new()
+            }
+            Intent::SaveProfile { name, avatar_url } => {
+                let profile = Profile {
+                    name: name.trim().to_owned(),
+                    avatar_url: avatar_url.trim().to_owned(),
+                };
+                self.profile = profile.clone();
+                let mut cmds = vec![Cmd::SaveProfile(profile.clone())];
+                if matches!(self.cloud, CloudState::SignedIn { .. }) {
+                    cmds.push(Cmd::Cloud(CloudCmd::UpdateProfile {
+                        name: profile.name,
+                        avatar_url: profile.avatar_url,
+                    }));
+                }
+                cmds
             }
             Intent::Zoom(dir) => {
                 let zoom = step_zoom(self.zoom, dir);
@@ -508,6 +655,59 @@ impl Model {
                 }
                 self.appearance = appearance;
                 vec![Cmd::SaveAppearance(appearance)]
+            }
+            Intent::SaveAiSettings { api_key, model } => {
+                if self.connection != ConnectionState::Online || self.ai_settings_saving {
+                    return Vec::new();
+                }
+                let api_key = api_key.trim().to_owned();
+                let model = model.trim().to_owned();
+                if api_key.is_empty() && model.is_empty() {
+                    return Vec::new();
+                }
+                self.ai_settings_saving = true;
+                self.ai_settings_notice = None;
+                vec![Cmd::SaveAiSettings {
+                    api_key: (!api_key.is_empty()).then_some(api_key),
+                    clear_api_key: false,
+                    model: (!model.is_empty()).then_some(model),
+                }]
+            }
+            Intent::SelectAiModel(model) => {
+                let model = model.trim().to_owned();
+                if self.connection != ConnectionState::Online
+                    || self.ai_settings_saving
+                    || model.is_empty()
+                    || self
+                        .ai_settings
+                        .as_ref()
+                        .is_some_and(|current| current.model == model)
+                {
+                    return Vec::new();
+                }
+                self.ai_settings_saving = true;
+                self.ai_settings_notice = None;
+                vec![Cmd::SaveAiSettings {
+                    api_key: None,
+                    clear_api_key: false,
+                    model: Some(model),
+                }]
+            }
+            Intent::ClearAiApiKey => {
+                if self.connection != ConnectionState::Online || self.ai_settings_saving {
+                    return Vec::new();
+                }
+                self.ai_settings_saving = true;
+                self.ai_settings_notice = None;
+                vec![Cmd::SaveAiSettings {
+                    api_key: None,
+                    clear_api_key: true,
+                    model: None,
+                }]
+            }
+            Intent::DismissNotice => {
+                self.notice = None;
+                Vec::new()
             }
         }
     }
@@ -540,6 +740,27 @@ impl Model {
             Msg::ThreadLoaded(room, Err(err)) => {
                 self.threads.remove(&room);
                 self.notice = Some(err.to_string());
+                Vec::new()
+            }
+            Msg::SubagentsLoaded(room, Ok(subagents)) => {
+                self.subagents.insert(room, subagents);
+                Vec::new()
+            }
+            Msg::SubagentsLoaded(_, Err(_)) => Vec::new(),
+            Msg::AiSettingsLoaded(Ok(settings)) => {
+                self.ai_settings = Some(settings);
+                Vec::new()
+            }
+            Msg::AiSettingsLoaded(Err(_)) => Vec::new(),
+            Msg::AiSettingsSaved(Ok(settings)) => {
+                self.ai_settings_saving = false;
+                self.ai_settings_notice = None;
+                self.ai_settings = Some(settings);
+                Vec::new()
+            }
+            Msg::AiSettingsSaved(Err(err)) => {
+                self.ai_settings_saving = false;
+                self.ai_settings_notice = Some(err.to_string());
                 Vec::new()
             }
             Msg::Sent(Ok(message)) => {
@@ -639,6 +860,18 @@ impl Model {
                 }
                 Vec::new()
             }
+            CloudMsg::Profile(profile) => {
+                if matches!(self.cloud, CloudState::SignedIn { .. }) {
+                    if !profile.name.trim().is_empty() {
+                        self.profile.name = profile.name.trim().to_owned();
+                    }
+                    if !profile.avatar_url.trim().is_empty() {
+                        self.profile.avatar_url = profile.avatar_url.trim().to_owned();
+                    }
+                    return vec![Cmd::SaveProfile(self.profile.clone())];
+                }
+                Vec::new()
+            }
             CloudMsg::Connected { node_id, link } => {
                 if !matches!(self.cloud, CloudState::SignedIn { .. }) {
                     return Vec::new();
@@ -686,6 +919,11 @@ impl Model {
         self.target = target;
         self.rooms.clear();
         self.threads.clear();
+        self.subagents.clear();
+        self.streaming.clear();
+        self.ai_settings = None;
+        self.ai_settings_saving = false;
+        self.ai_settings_notice = None;
         self.selected = None;
         self.room_menu = None;
         self.confirm_delete = None;
@@ -715,9 +953,7 @@ impl Model {
                 }]
             }
             Err(err) => {
-                self.new_room = NewRoom::Describing {
-                    error: Some(err.to_string()),
-                };
+                self.notice = Some(err.to_string());
                 Vec::new()
             }
         }
@@ -738,9 +974,7 @@ impl Model {
                 self.select(id)
             }
             Err(err) => {
-                self.new_room = NewRoom::Describing {
-                    error: Some(err.to_string()),
-                };
+                self.notice = Some(err.to_string());
                 Vec::new()
             }
         }
@@ -754,14 +988,19 @@ impl Model {
                 self.rooms = rooms;
                 self.drop_stale_room_ui();
                 self.threads.clear();
+                self.subagents.clear();
+                self.streaming.clear();
+                let mut cmds = vec![Cmd::LoadAiSettings];
                 let keep = self
                     .selected
                     .clone()
                     .filter(|id| self.rooms.iter().any(|room| &room.id == id));
-                match keep.or_else(|| self.ordered_rooms().first().map(|room| room.id.clone())) {
-                    Some(id) => self.select(id),
-                    None => Vec::new(),
+                if let Some(id) =
+                    keep.or_else(|| self.ordered_rooms().first().map(|room| room.id.clone()))
+                {
+                    cmds.extend(self.select(id));
                 }
+                cmds
             }
             ServerEvent::RoomCreated { room } => {
                 self.upsert_room(room);
@@ -778,10 +1017,43 @@ impl Model {
                 if let Some(room) = self.rooms.iter_mut().find(|room| room.id == room_id) {
                     room.status = status;
                 }
+                if status == RoomStatus::Ready {
+                    self.streaming.remove(&room_id);
+                }
                 Vec::new()
             }
             ServerEvent::MessageAdded { message } => {
+                if message.author == Author::FrontDesk {
+                    self.streaming.remove(&message.room_id);
+                }
                 self.push_message(message);
+                Vec::new()
+            }
+            ServerEvent::MessageDelta {
+                room_id,
+                message_id,
+                delta,
+            } => {
+                let entry = self
+                    .streaming
+                    .entry(room_id)
+                    .or_insert_with(|| StreamingMessage {
+                        id: message_id.clone(),
+                        body: String::new(),
+                    });
+                if entry.id != message_id {
+                    entry.id = message_id;
+                    entry.body.clear();
+                }
+                entry.body.push_str(&delta);
+                Vec::new()
+            }
+            ServerEvent::SubagentUpdated { subagent } => {
+                self.upsert_subagent(subagent);
+                Vec::new()
+            }
+            ServerEvent::AiSettingsUpdated { settings } => {
+                self.ai_settings = Some(settings);
                 Vec::new()
             }
         }
@@ -814,6 +1086,8 @@ impl Model {
     fn remove_room(&mut self, id: &RoomId) -> Vec<Cmd> {
         self.rooms.retain(|room| &room.id != id);
         self.threads.remove(id);
+        self.subagents.remove(id);
+        self.streaming.remove(id);
         if self.confirm_delete.as_ref() == Some(id) {
             self.confirm_delete = None;
         }
@@ -833,11 +1107,24 @@ impl Model {
 
     fn select(&mut self, id: RoomId) -> Vec<Cmd> {
         self.selected = Some(id.clone());
-        if self.threads.contains_key(&id) {
-            return Vec::new();
+        let mut cmds = Vec::new();
+        if !self.threads.contains_key(&id) {
+            self.threads.insert(id.clone(), Thread::Loading);
+            cmds.push(Cmd::LoadThread(id.clone()));
         }
-        self.threads.insert(id.clone(), Thread::Loading);
-        vec![Cmd::LoadThread(id)]
+        if !self.subagents.contains_key(&id) {
+            self.subagents.insert(id.clone(), Vec::new());
+            cmds.push(Cmd::LoadSubagents(id));
+        }
+        cmds
+    }
+
+    fn upsert_subagent(&mut self, subagent: Subagent) {
+        let list = self.subagents.entry(subagent.room_id.clone()).or_default();
+        match list.iter_mut().find(|existing| existing.id == subagent.id) {
+            Some(existing) => *existing = subagent,
+            None => list.insert(0, subagent),
+        }
     }
 
     fn upsert_room(&mut self, room: Room) {
@@ -895,7 +1182,14 @@ mod tests {
         )));
         assert_eq!(model.connection, ConnectionState::Online);
         let room = model.selected.clone().expect("first room selected");
-        assert_eq!(cmds, vec![Cmd::LoadThread(room.clone())]);
+        assert_eq!(
+            cmds,
+            vec![
+                Cmd::LoadAiSettings,
+                Cmd::LoadThread(room.clone()),
+                Cmd::LoadSubagents(room.clone()),
+            ]
+        );
         assert_eq!(
             model.intent(Intent::Send("hi".into())),
             vec![Cmd::Send(room.clone(), "hi".into())]
@@ -958,94 +1252,36 @@ mod tests {
     }
 
     #[test]
-    fn new_room_describe_draft_then_create_selects_it() {
+    fn new_room_creates_onboarding_room_and_selects_it() {
         let mut model = online();
-        assert_eq!(model.intent(Intent::OpenNewRoom), vec![Cmd::ResetNewRoom]);
-        assert_eq!(model.new_room, NewRoom::Describing { error: None });
-
-        assert!(
-            model.intent(Intent::DescribeRoom("   ".into())).is_empty(),
-            "an empty idea asks for nothing"
-        );
         assert_eq!(
-            model.new_room,
-            NewRoom::Describing { error: None },
-            "an empty idea stays on describe"
-        );
-
-        assert_eq!(
-            model.intent(Intent::DescribeRoom("  Keep track of the garden ".into())),
-            vec![Cmd::DraftRoom("Keep track of the garden".into())]
-        );
-        assert_eq!(model.new_room, NewRoom::Drafting);
-        assert!(
-            model
-                .intent(Intent::DescribeRoom("again".into()))
-                .is_empty(),
-            "describing twice sends nothing while a draft is out"
-        );
-
-        assert_eq!(
-            model.apply(Msg::RoomDrafted(Ok(room_draft(
-                "Garden",
-                "Keep track of the garden"
-            )))),
-            vec![Cmd::CreateRoom {
-                name: "Garden".into(),
-                purpose: "Keep track of the garden".into(),
-            }],
-            "the draft is saved straight away, with no review step"
+            model.intent(Intent::OpenNewRoom),
+            vec![Cmd::CreateOnboardingRoom]
         );
         assert_eq!(model.new_room, NewRoom::Saving);
-
-        let garden = room(
-            r#"{"id":"r2","name":"Garden","purpose":"Keep track of the garden","status":"ready","createdAt":3}"#,
+        assert!(
+            model.intent(Intent::OpenNewRoom).is_empty(),
+            "clicking new room twice while saving sends nothing more"
         );
+
+        let garden =
+            room(r#"{"id":"r2","name":"New room","purpose":"","status":"ready","createdAt":3}"#);
         assert_eq!(
             model.apply(Msg::RoomCreated(Ok(garden.clone()))),
-            vec![Cmd::LoadThread(garden.id.clone())]
+            vec![
+                Cmd::LoadThread(garden.id.clone()),
+                Cmd::LoadSubagents(garden.id.clone()),
+            ]
         );
         assert_eq!(model.new_room, NewRoom::Closed);
         assert_eq!(model.selected, Some(garden.id));
-        assert!(model.rooms.iter().any(|room| room.name == "Garden"));
+        assert!(model.rooms.iter().any(|room| room.name == "New room"));
     }
 
     #[test]
-    fn failed_draft_returns_to_describe_and_trying_again_clears_the_error() {
+    fn failed_create_shows_notice_and_adds_no_room() {
         let mut model = online();
         model.intent(Intent::OpenNewRoom);
-        model.intent(Intent::DescribeRoom("Plan a trip".into()));
-
-        assert!(
-            model
-                .apply(Msg::RoomDrafted(Err(ApiError::Unreachable("down".into()))))
-                .is_empty()
-        );
-        assert_eq!(
-            model.new_room,
-            NewRoom::Describing {
-                error: Some("can't reach Atelier: down".into())
-            }
-        );
-        assert_eq!(model.rooms.len(), 1, "a failed draft adds no room");
-
-        model.intent(Intent::DescribeRoom("Plan a trip".into()));
-        assert_eq!(
-            model.new_room,
-            NewRoom::Drafting,
-            "trying again clears the old error"
-        );
-    }
-
-    #[test]
-    fn failed_create_returns_to_describe_with_the_error() {
-        let mut model = online();
-        model.intent(Intent::OpenNewRoom);
-        model.intent(Intent::DescribeRoom("Keep track of the garden".into()));
-        model.apply(Msg::RoomDrafted(Ok(room_draft(
-            "Garden",
-            "Keep track of the garden",
-        ))));
         assert_eq!(model.new_room, NewRoom::Saving);
 
         assert!(
@@ -1053,13 +1289,8 @@ mod tests {
                 .apply(Msg::RoomCreated(Err(ApiError::Rejected(503))))
                 .is_empty()
         );
-        assert_eq!(
-            model.new_room,
-            NewRoom::Describing {
-                error: Some("request refused (503)".into()),
-            },
-            "a failed save goes back to describe so the idea can be sent again"
-        );
+        assert_eq!(model.new_room, NewRoom::Closed);
+        assert_eq!(model.notice.as_deref(), Some("request refused (503)"));
         assert_eq!(model.rooms.len(), 1, "a failed save adds no room");
     }
 
@@ -1146,17 +1377,12 @@ mod tests {
     }
 
     #[test]
-    fn offline_blocks_describing() {
+    fn offline_blocks_creating_a_new_room() {
         let mut model = online();
         model.apply(Msg::StreamDown(0, ApiError::Unreachable("down".into())));
 
-        model.intent(Intent::OpenNewRoom);
-        assert!(
-            model
-                .intent(Intent::DescribeRoom("Plan a trip".into()))
-                .is_empty()
-        );
-        assert_eq!(model.new_room, NewRoom::Describing { error: None });
+        assert!(model.intent(Intent::OpenNewRoom).is_empty());
+        assert_eq!(model.new_room, NewRoom::Closed);
     }
 }
 
@@ -1214,15 +1440,20 @@ mod menu_tests {
     fn panel_resizes_clamp_and_save_once_at_the_end() {
         let mut model = Model::default();
         assert!(
-            model.intent(Intent::ResizeRail(50.0)).is_empty(),
+            model.intent(Intent::ResizeRail(150.0)).is_empty(),
             "a drag move writes nothing to disk"
         );
         assert!(model.intent(Intent::ResizePanel(900.0)).is_empty());
-        assert_eq!((model.rail_width, model.panel_width), (180.0, 480.0));
+        assert_eq!((model.rail_width, model.panel_width), (180.0, 900.0));
+        assert!(model.rail_open);
         assert_eq!(
             model.intent(Intent::SaveLayout),
-            vec![Cmd::SaveLayout(180.0, 480.0)]
+            vec![Cmd::SaveLayout(180.0, 900.0)]
         );
+        // Dragging the rail below the auto-collapse threshold closes it while preserving width.
+        assert!(model.intent(Intent::ResizeRail(100.0)).is_empty());
+        assert!(!model.rail_open);
+        assert_eq!(model.rail_width, 180.0);
     }
 
     #[test]
@@ -1401,7 +1632,10 @@ mod room_tests {
             event(r#"{"_tag":"RoomDeleted","roomId":"b"}"#),
         ));
         assert_eq!(model.selected, Some(id("c")), "the pinned room comes first");
-        assert_eq!(cmds, vec![Cmd::LoadThread(id("c"))]);
+        assert_eq!(
+            cmds,
+            vec![Cmd::LoadThread(id("c")), Cmd::LoadSubagents(id("c"))]
+        );
     }
 
     #[test]
@@ -1570,7 +1804,7 @@ mod layout_tests {
         assert_eq!(model.screen, Screen::Rooms);
         assert_eq!(
             model.intent(Intent::SelectRoom(id("b"))),
-            vec![Cmd::LoadThread(id("b"))]
+            vec![Cmd::LoadThread(id("b")), Cmd::LoadSubagents(id("b"))]
         );
         assert_eq!(model.screen, Screen::Room);
         assert_eq!(model.selected, Some(id("b")));

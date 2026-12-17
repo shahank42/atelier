@@ -35,6 +35,14 @@ pub struct Session {
     pub refresh_token: String,
 }
 
+/// The signed-in user's profile (display name and profile picture URL), synced with Convex and
+/// cached locally in preferences so it works offline too.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Profile {
+    pub name: String,
+    pub avatar_url: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Computer {
     pub id: String,
@@ -71,6 +79,11 @@ pub enum CloudCmd {
     /// Keeps the connect token of the remote computer on screen fresh: its node id and generation.
     /// `None` when this computer is on screen, which needs no token.
     KeepFresh(Option<(String, u64)>),
+    /// Updates the signed-in user's display name and profile picture URL in Convex.
+    UpdateProfile {
+        name: String,
+        avatar_url: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -85,6 +98,7 @@ pub enum CloudMsg {
     SessionExpired,
     Computers(Vec<Computer>),
     Notifications(Vec<Notification>),
+    Profile(Profile),
     Connected {
         node_id: String,
         link: Link,
@@ -98,10 +112,12 @@ pub enum CloudMsg {
     Problem(String),
 }
 
-/// The cloud address from the build or the run environment. Without one, the app is only this computer.
+/// The cloud address from the build or the run environment (`ATELIER_CLOUD_URL` or `CONVEX_URL`).
+/// Without one, the app is only this computer.
 pub fn configured_url() -> Option<String> {
     std::env::var("ATELIER_CLOUD_URL")
         .ok()
+        .or_else(|| std::env::var("CONVEX_URL").ok())
         .or_else(|| option_env!("ATELIER_CLOUD_URL").map(str::to_owned))
         .map(|url| url.trim().to_owned())
         .filter(|url| !url.is_empty())
@@ -160,6 +176,7 @@ struct Worker {
     client: Option<ConvexClient>,
     computers: Option<QuerySubscription>,
     notifications: Option<QuerySubscription>,
+    profile: Option<QuerySubscription>,
     /// The remote computer whose connect token is kept fresh, and its generation.
     keep: Option<(String, u64)>,
     /// When the connect token on screen was minted.
@@ -195,6 +212,7 @@ impl Worker {
             client: None,
             computers: None,
             notifications: None,
+            profile: None,
             keep: None,
             minted: SystemTime::now(),
             renewals,
@@ -209,6 +227,7 @@ impl Worker {
                 },
                 Some(result) = next_result(&mut worker.computers) => worker.on_computers(result),
                 Some(result) = next_result(&mut worker.notifications) => worker.on_notifications(result),
+                Some(result) = next_result(&mut worker.profile) => worker.on_profile(result),
                 Some(renewal) = renewal_inbox.recv() => worker.on_renewal(renewal),
                 _ = ticks.tick() => worker.keep_fresh().await,
             }
@@ -311,6 +330,7 @@ impl Worker {
                 // Dropping the subscriptions stops them; the fetcher goes with the client's auth.
                 self.computers = None;
                 self.notifications = None;
+                self.profile = None;
                 self.keep = None;
                 if let Some(client) = &mut self.client {
                     client.set_auth_callback(None).await;
@@ -332,6 +352,16 @@ impl Worker {
                     None => CloudMsg::Problem(CONNECT_FAILED.to_owned()),
                 };
                 (self.deliver)(msg);
+            }
+            CloudCmd::UpdateProfile { name, avatar_url } => {
+                if let Ok(client) = self.client().await {
+                    let _ = client
+                        .mutation(
+                            "profile:update",
+                            to_args(json!({ "name": name, "image": avatar_url })),
+                        )
+                        .await;
+                }
             }
         }
     }
@@ -366,6 +396,7 @@ impl Worker {
             .subscribe("notifications:list", BTreeMap::new())
             .await
             .map_err(|_| Failure::Unreachable)?;
+        self.profile = client.subscribe("profile:get", BTreeMap::new()).await.ok();
         self.computers = Some(computers);
         self.notifications = Some(notifications);
         Ok(tokens)
@@ -425,6 +456,18 @@ impl Worker {
                     })
                     .collect(),
             ));
+        }
+    }
+
+    fn on_profile(&self, result: FunctionResult) {
+        let Some(json) = value_of(result) else {
+            return;
+        };
+        if let Ok(wire) = serde_json::from_value::<WireProfile>(json) {
+            (self.deliver)(CloudMsg::Profile(Profile {
+                name: wire.name,
+                avatar_url: wire.image,
+            }));
         }
     }
 }
@@ -549,6 +592,15 @@ struct WireNotification {
     title: String,
     body: String,
     read_at: Option<f64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WireProfile {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    image: String,
 }
 
 #[cfg(test)]

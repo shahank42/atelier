@@ -9,6 +9,7 @@ import { ReplyWriter } from "./reply-writer.ts"
 export class FrontDesk extends Context.Service<FrontDesk, {
   messages(roomId: RoomId): Effect.Effect<ReadonlyArray<Message>, RoomNotFound>
   send(roomId: RoomId, body: string): Effect.Effect<Message, RoomNotFound | RoomBusy>
+  greet(roomId: RoomId): Effect.Effect<void, RoomNotFound>
 }>()("atelier/FrontDesk") {
   static readonly layer = Layer.effect(
     FrontDesk,
@@ -27,10 +28,10 @@ export class FrontDesk extends Context.Service<FrontDesk, {
               FROM messages WHERE room_id = ${roomId} ORDER BY created_at, rowid`
       })
 
-      const insert = (roomId: RoomId, author: Author, body: string) =>
+      const insert = (roomId: RoomId, author: Author, body: string, id = MessageId.make(crypto.randomUUID())) =>
         Effect.gen(function*() {
           const message = new Message({
-            id: MessageId.make(crypto.randomUUID()),
+            id,
             roomId,
             author,
             body,
@@ -41,9 +42,20 @@ export class FrontDesk extends Context.Service<FrontDesk, {
           return message
         }).pipe(Effect.orDie)
 
-      const reply = Effect.fn("FrontDesk.reply")(function*(roomId: RoomId, prompt: Message) {
-        const body = yield* writer.reply(yield* rooms.find(roomId), prompt)
-        const written = yield* rooms.transition(roomId, LifecycleEvent.Reply(), insert(roomId, "front_desk", body))
+      const reply = Effect.fn("FrontDesk.reply")(function*(roomId: RoomId, prompt: Message | null) {
+        const room = yield* rooms.find(roomId)
+        const history = yield* thread(roomId).pipe(Effect.orDie)
+        const replyId = MessageId.make(crypto.randomUUID())
+        const body = yield* writer.reply({
+          room,
+          history,
+          prompt,
+          onDelta: (delta) =>
+            delta.length === 0
+              ? Effect.void
+              : bus.publish({ _tag: "MessageDelta", roomId, messageId: replyId, delta })
+        })
+        const written = yield* rooms.transition(roomId, LifecycleEvent.Reply(), insert(roomId, "front_desk", body, replyId))
         if (Option.isSome(written)) yield* bus.publish({ _tag: "MessageAdded", message: written.value })
       }, Effect.catchTag("RoomNotFound", () => Effect.void))
 
@@ -55,19 +67,27 @@ export class FrontDesk extends Context.Service<FrontDesk, {
         return sent.value
       })
 
+      const greet = Effect.fn("FrontDesk.greet")(function*(roomId: RoomId) {
+        const started = yield* rooms.transition(roomId, LifecycleEvent.Send(), Effect.void)
+        if (Option.isSome(started)) {
+          yield* FiberSet.run(replies, reply(roomId, null))
+        }
+      })
+
       const unanswered = (yield* rooms.list).filter((room) => room.status === "working")
       yield* Effect.forEach(unanswered, (room) =>
         thread(room.id).pipe(
           Effect.orDie,
           Effect.flatMap((messages) => {
-            const prompt = messages.at(-1)
-            return prompt === undefined ? Effect.void : FiberSet.run(replies, reply(room.id, prompt))
+            const prompt = messages.at(-1) ?? null
+            return FiberSet.run(replies, reply(room.id, prompt))
           })
         ), { discard: true })
 
       return FrontDesk.of({
         messages: (roomId) => rooms.find(roomId).pipe(Effect.andThen(thread(roomId).pipe(Effect.orDie))),
-        send
+        send,
+        greet
       })
     })
   )

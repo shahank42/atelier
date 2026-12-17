@@ -3,7 +3,7 @@
 use client_core::{CloudState, Intent, Model, SizeClass, Target};
 use rune::{El, TextEdit, col, row};
 use ui::{
-    Action, ButtonKind, Draft, Host, Status, Theme, Tone, body, button, card, error_line,
+    Action, ButtonKind, Draft, Host, NavRow, Status, Theme, Tone, body, button, card, error_line,
     form_field, icon_button, icons, label, nav_row, panel, panel_header, password_field, space,
     status, title,
 };
@@ -131,11 +131,15 @@ fn signed_out<H: Host>(t: &Theme, model: &Model, email: &TextEdit, password: &Te
 fn signed_in<H: Host>(t: &Theme, model: &Model, email: &str) -> El {
     let mut rows = vec![nav_row::<H>(
         t,
-        "account-this-computer".to_owned(),
-        "This computer",
-        model.target == Target::ThisComputer,
-        None,
-        Action::Dispatch(Intent::SwitchTarget(Target::ThisComputer)),
+        NavRow {
+            key: "account-this-computer".to_owned(),
+            icon: None,
+            name: "This computer",
+            selected: model.target == Target::ThisComputer,
+            compact: false,
+            trailing: None,
+            action: Action::Dispatch(Intent::SwitchTarget(Target::ThisComputer)),
+        },
     )];
     for computer in &model.computers {
         let target = Target::Remote {
@@ -154,11 +158,15 @@ fn signed_in<H: Host>(t: &Theme, model: &Model, email: &str) -> El {
         }
         rows.push(nav_row::<H>(
             t,
-            format!("account-computer-{}", computer.id),
-            &computer.name,
-            model.target == target,
-            Some(badges),
-            Action::Dispatch(Intent::SwitchTarget(target)),
+            NavRow {
+                key: format!("account-computer-{}", computer.id),
+                icon: None,
+                name: &computer.name,
+                selected: model.target == target,
+                compact: false,
+                trailing: Some(badges),
+                action: Action::Dispatch(Intent::SwitchTarget(target)),
+            },
         ));
     }
     let computers = card(t, "Your computers", col().w_full().gap(2.0).children(rows));

@@ -5,7 +5,7 @@ import { RoomBusy, RoomId, RoomNotFound } from "./rooms.ts"
 export const MessageId = Schema.String.pipe(Schema.brand("MessageId"))
 export type MessageId = typeof MessageId.Type
 
-export const MessageBody = Schema.Trimmed.pipe(Schema.check(Schema.isMinLength(1), Schema.isMaxLength(4000)))
+export const MessageBody = Schema.Trimmed.pipe(Schema.check(Schema.isMinLength(1), Schema.isMaxLength(32000)))
 
 export const Author = Schema.Literals(["you", "front_desk"])
 export type Author = typeof Author.Type

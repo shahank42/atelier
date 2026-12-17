@@ -1,24 +1,24 @@
 //! A room's right-click menu (Pin or Unpin, Delete) and the confirm dialog that guards Delete.
 
-use client_core::{Intent, Model, Room};
-use rune::{El, col, row};
+use client_core::{Intent, Model};
+use rune::{El, col, el, row};
 use ui::context::{Choice, context_menu};
 use ui::{Action, ButtonKind, DialogSpec, Host, Theme, button, dialog, icons, space};
 
-/// Wraps the room's row. The menu opens at the pointer while `model.room_menu` names this room.
-pub fn room_menu<H: Host>(
-    t: &Theme,
-    model: &Model,
-    room: &Room,
-    index: usize,
-    row: El,
-    layer: &mut Vec<El>,
-) -> El {
-    let at = model
-        .room_menu
-        .as_ref()
-        .filter(|menu| menu.room == room.id)
-        .map(|menu| (menu.x, menu.y));
+/// Mounts the open room context menu (if any) once into the overlay layer, compatible with a
+/// virtualized room list.
+pub fn active_room_menu<H: Host>(t: &Theme, model: &Model, layer: &mut Vec<El>) {
+    let Some(menu) = &model.room_menu else {
+        return;
+    };
+    let ordered = model.ordered_rooms();
+    let Some((index, room)) = ordered
+        .iter()
+        .enumerate()
+        .find(|(_, candidate)| candidate.id == menu.room)
+    else {
+        return;
+    };
     let (pin_name, pin) = if room.pinned {
         ("Unpin", false)
     } else {
@@ -40,15 +40,15 @@ pub fn room_menu<H: Host>(
             intent: Intent::AskDeleteRoom(room.id.clone()),
         },
     ];
-    context_menu::<H>(
+    let _ = context_menu::<H>(
         t,
         &format!("room-menu-{index}"),
-        row,
-        at,
+        el(),
+        Some((menu.x, menu.y)),
         choices,
         Intent::CloseRoomMenu,
         layer,
-    )
+    );
 }
 
 /// The Delete confirmation. It names the room it will delete and is open while `confirm_delete` is set.

@@ -20,4 +20,16 @@ until curl -fs --max-time 1 "$ATELIER_API/health" >/dev/null; do
   sleep 0.1
 done
 
-bun --env-file=packages/convex/.env.local run dev:desktop
+env_file="packages/convex/.env.local"
+if [[ ! -f "$env_file" ]]; then
+  common_dir="$(git rev-parse --git-common-dir 2>/dev/null || true)"
+  if [[ -n "$common_dir" && -f "$common_dir/../packages/convex/.env.local" ]]; then
+    env_file="$common_dir/../packages/convex/.env.local"
+  fi
+fi
+
+if [[ -f "$env_file" ]]; then
+  bun --env-file="$env_file" run dev:desktop
+else
+  bun run dev:desktop
+fi

@@ -1,10 +1,13 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::disallowed_methods)]
 
-use client_core::{Intent, SizeClass};
-use rune::{Anim, Color, El, Shadow, Spring, TextEdit, TextStyle, col, el, row, text};
+use client_core::{Intent, Model, SizeClass};
+use rune::{
+    Anim, Color, El, Pixels, Shadow, Spring, SurfaceFit, TextEdit, TextStyle, col, el, row, text,
+};
 use rune_kit::{
-    Badge, BadgeVariant, Button, ButtonVariant, Dialog, Kit, SegmentedControl, TextArea, TextInput,
+    Badge, BadgeVariant, Button, ButtonVariant, Dialog, Kit, Markdown, SegmentedControl, TextArea,
+    TextInput,
 };
 
 pub mod context;
@@ -24,7 +27,9 @@ pub mod size {
     /// Every pane header (sidebar, room, Agents, Settings) is this tall, so titles share a line.
     pub const HEADER: f32 = 44.0;
     /// Sidebar and list rows.
-    pub const ROW: f32 = 28.0;
+    pub const ROW: f32 = 38.0;
+    /// Width of the collapsed icon rail on desktop/medium windows.
+    pub const RAIL_COLLAPSED: f32 = 52.0;
     /// Width cap for the thread and composer, so long lines stay readable.
     pub const READABLE: f32 = 720.0;
     /// The smallest touch target (Compact windows): rows, icon buttons and buttons grow to this.
@@ -38,18 +43,21 @@ mod font {
     use rune::TextStyle;
 
     pub const TITLE: TextStyle = TextStyle::new(15.0, 600.0);
+    pub const AUTHOR: TextStyle = TextStyle::new(14.0, 600.0);
     pub const MESSAGE: TextStyle = TextStyle::new(14.0, 400.0);
     pub const BODY: TextStyle = TextStyle::new(13.0, 400.0);
     pub const LABEL: TextStyle = TextStyle::new(12.0, 500.0);
+    pub const TIMESTAMP: TextStyle = TextStyle::new(11.0, 400.0);
     pub const SECTION: TextStyle = TextStyle::new(11.0, 500.0);
 }
 
-const ROW_RADIUS: f32 = 6.0;
-const PANEL_RADIUS: f32 = 12.0;
-const CARD_RADIUS: f32 = 10.0;
+const ROW_RADIUS: f32 = 8.0;
+const PANEL_RADIUS: f32 = 18.0;
+const CARD_RADIUS: f32 = 12.0;
 
 pub struct Theme {
     kit: Kit,
+    dark: bool,
     size: SizeClass,
     /// System insets in points as [top, right, bottom, left]; only Compact windows pad for them.
     safe: [f32; 4],
@@ -81,9 +89,14 @@ impl Theme {
         kit.motion = motion();
         Self {
             kit,
+            dark,
             size,
             safe: [0.0; 4],
         }
+    }
+
+    pub fn dark(&self) -> bool {
+        self.dark
     }
 
     /// Sets the system insets (status bar, navigation bar, keyboard) as [top, right, bottom, left].
@@ -131,6 +144,8 @@ pub enum Tone {
 pub enum Status {
     Ready,
     Working,
+    Done,
+    Failed,
     Connected,
     Connecting,
     Online,
@@ -144,6 +159,10 @@ pub enum Draft {
     Composer,
     Email,
     Password,
+    AiApiKey,
+    AiModel,
+    ProfileName,
+    ProfileAvatar,
 }
 
 #[derive(Clone, Debug)]
@@ -152,11 +171,20 @@ pub enum Action {
     Submit(Draft, fn(String) -> Intent),
     /// Reads the email and password drafts together; the password draft clears once the intent is issued.
     Form(fn(String, String) -> Intent),
+    /// Reads the OpenRouter API key and custom model drafts together; clears the API key draft on submit.
+    AiSettings,
+    /// Reads the profile display name and avatar URL drafts together and saves them.
+    Profile,
 }
 
 pub trait Host: 'static {
+    fn model(&self) -> &Model;
     fn dispatch(&mut self, intent: Intent) -> bool;
     fn draft(&mut self, draft: Draft) -> &mut TextEdit;
+    /// Decoded profile picture pixels for the current user, if loaded.
+    fn user_avatar(&self) -> Option<&Pixels> {
+        None
+    }
 
     fn perform(&mut self, action: &Action) {
         match action {
@@ -175,6 +203,18 @@ pub trait Host: 'static {
                 if self.dispatch(to_intent(email, password)) {
                     *self.draft(Draft::Password) = TextEdit::new("");
                 }
+            }
+            Action::AiSettings => {
+                let api_key = self.draft(Draft::AiApiKey).text.clone();
+                let model = self.draft(Draft::AiModel).text.clone();
+                if self.dispatch(Intent::SaveAiSettings { api_key, model }) {
+                    *self.draft(Draft::AiApiKey) = TextEdit::new("");
+                }
+            }
+            Action::Profile => {
+                let name = self.draft(Draft::ProfileName).text.clone();
+                let avatar_url = self.draft(Draft::ProfileAvatar).text.clone();
+                self.dispatch(Intent::SaveProfile { name, avatar_url });
             }
         }
     }
@@ -285,6 +325,53 @@ pub fn rail_header(content: El) -> El {
     content.w_full().h(size::HEADER).center_y()
 }
 
+/// Shared spring curve for sidebar open/close so the rail and center pane slide in lockstep.
+pub const RAIL_SPRING: Spring = Spring::new(0.24, 0.0);
+
+/// Snappy, zero-bounce gesture spring for horizontal tab transitions (emil-animations: ~220ms,
+/// GPU transform + opacity only, interruptible).
+pub const TAB_SPRING: Spring = Spring::new(0.22, 0.0);
+
+/// Animated collapsible sidebar slot: smoothly springs between the full sidebar width and the
+/// collapsed icon rail while inner rows grow and shrink fluidly.
+pub fn collapsible_rail(open: bool, width: f32, content: El) -> El {
+    col()
+        .key("rail-slot")
+        .w(if open { width } else { size::RAIL_COLLAPSED })
+        .shrink_by(0.0)
+        .h_full()
+        .min_h(0.0)
+        .clip_rounded(0.0)
+        .animated_changes()
+        .frame_motion(RAIL_SPRING)
+        .child(col().w_full().min_w(0.0).h_full().min_h(0.0).child(content))
+}
+
+/// Subtle centered divider used in place of section labels when the sidebar is collapsed to an icon rail.
+pub fn rail_divider(t: &Theme) -> El {
+    el().w(20.0).h(1.0).fill(t.kit.c.border_muted)
+}
+
+/// Center pane slot beside the collapsible sidebar: draws the panel surface directly on the
+/// animated frame so its background, border, and clip track the exact width between the left rail
+/// and right panel with zero gap or lag at every frame.
+pub fn animated_main_slot(t: &Theme, content: El) -> El {
+    panel(
+        t,
+        col()
+            .key("main-slot")
+            .grow(1.0)
+            .shrink()
+            .min_w(0.0)
+            .h_full()
+            .min_h(0.0)
+            .clip_rounded(PANEL_RADIUS)
+            .animated_changes()
+            .frame_motion(RAIL_SPRING)
+            .child(content),
+    )
+}
+
 /// Rows grouped in one quiet card, separated by hairlines.
 pub fn group(t: &Theme, rows: Vec<El>) -> El {
     let last = rows.len().saturating_sub(1);
@@ -304,20 +391,24 @@ pub fn group(t: &Theme, rows: Vec<El>) -> El {
     card
 }
 
-/// One setting: a name with a faint line under it on the left, its control on the right.
+/// One setting: a name with a faint wrapping line under it on the left, its control on the right.
 pub fn setting_row(t: &Theme, name: &str, detail: &str, control: El) -> El {
     row()
+        .w_full()
+        .min_w(0.0)
         .gap(space::LG)
         .justify_between()
         .center_y()
         .child(
             col()
                 .gap(2.0)
+                .grow(1.0)
                 .shrink()
+                .min_w(0.0)
                 .child(body(t, name, Tone::Strong))
-                .child(label(t, detail, Tone::Faint)),
+                .child(styled(detail, font::LABEL, tone(t, Tone::Faint)).wrap()),
         )
-        .child(control)
+        .child(control.shrink_by(0.0))
 }
 
 pub fn card(t: &Theme, heading: &str, content: El) -> El {
@@ -342,19 +433,23 @@ pub fn bubble(t: &Theme, content: El) -> El {
 }
 
 pub fn composer(t: &Theme, content: El) -> El {
-    t.kit
-        .elevation
-        .raised
-        .iter()
-        .rev()
-        .copied()
-        .fold(content.radius(14.0).fill(t.kit.c.layer_01), El::box_shadow)
+    let card = content
+        .radius(16.0)
+        .fill(t.kit.c.layer_01)
+        .box_shadow(hairline(t.kit.c.border_muted));
+    if t.touch() {
+        card
+    } else {
+        card.animated_changes().frame_motion(RAIL_SPRING)
+    }
 }
 
 pub fn status(t: &Theme, status: Status) -> El {
     let (label, variant) = match status {
         Status::Ready => ("Ready", BadgeVariant::Success),
         Status::Working => ("Working on it", BadgeVariant::Warning),
+        Status::Done => ("Done", BadgeVariant::Success),
+        Status::Failed => ("Failed", BadgeVariant::Danger),
         Status::Connected => ("Connected", BadgeVariant::Success),
         Status::Connecting => ("Connecting…", BadgeVariant::Subtle),
         Status::Online => ("Online", BadgeVariant::Success),
@@ -366,6 +461,314 @@ pub fn status(t: &Theme, status: Status) -> El {
 
 pub fn working_dot(t: &Theme) -> El {
     el().size(6.0, 6.0).radius(3.0).fill(t.kit.c.warning.fg)
+}
+
+fn status_dot(t: &Theme, status: Status) -> El {
+    let fill = match status {
+        Status::Working => t.kit.c.warning.fg,
+        Status::Done | Status::Ready | Status::Connected | Status::Online => t.kit.c.success.fg,
+        Status::Failed | Status::Offline => t.kit.c.danger.fg,
+        Status::Connecting | Status::Idle => t.kit.c.text_faint,
+    };
+    el().size(7.0, 7.0).radius(3.5).fill(fill)
+}
+
+/// Circular user profile picture: draws decoded image pixels if available, or a crisp monogram
+/// initial from the user's display name.
+pub fn user_avatar(t: &Theme, name: &str, pixels: Option<&Pixels>, side: f32) -> El {
+    let radius = side * 0.5;
+    if let Some(px) = pixels {
+        return el()
+            .size(side, side)
+            .shrink_by(0.0)
+            .radius(radius)
+            .clip_rounded(radius)
+            .pixels_fit(px, SurfaceFit::Fill)
+            .box_shadow(hairline(t.kit.c.border_muted));
+    }
+    let initial = name
+        .trim()
+        .chars()
+        .next()
+        .unwrap_or('Y')
+        .to_uppercase()
+        .to_string();
+    row()
+        .size(side, side)
+        .shrink_by(0.0)
+        .center()
+        .radius(radius)
+        .fill(t.kit.c.layer_02)
+        .box_shadow(hairline(t.kit.c.border_muted))
+        .child(styled(initial, font::AUTHOR, t.kit.c.text_base).pt(1.0))
+}
+
+/// Circular room/agent avatar: renders the room's icon inside a warm circular badge.
+pub fn room_avatar(t: &Theme, icon: &'static rune::Icon, side: f32) -> El {
+    let radius = side * 0.5;
+    row()
+        .size(side, side)
+        .shrink_by(0.0)
+        .center()
+        .radius(radius)
+        .fill(t.kit.c.layer_02)
+        .box_shadow(hairline(t.kit.c.border_muted))
+        .child(glyph(t, icon, side * 0.48, Tone::Strong))
+}
+
+/// Shared fields for rendering a Discord-style chat message row.
+pub struct ChatMessage<'a> {
+    pub key: String,
+    pub author_name: &'a str,
+    pub timestamp: &'a str,
+    pub body: String,
+    pub grouped: bool,
+    pub streaming: bool,
+}
+
+const AVATAR_SIZE: f32 = 38.0;
+const AVATAR_GAP: f32 = 14.0;
+
+fn discord_row(t: &Theme, key: String, grouped: bool, leading: El, content: El) -> El {
+    let inset = if t.touch() { space::LG } else { space::XL };
+    row()
+        .key(key)
+        .w_full()
+        .min_w(0.0)
+        .items_start()
+        .gap(AVATAR_GAP)
+        .px(inset)
+        .py(if grouped { 3.0 } else { space::SM })
+        .mt(if grouped { 0.0 } else { space::XS })
+        .hover(hover(t))
+        .child(leading)
+        .child(content)
+}
+
+fn author_header(t: &Theme, name: &str, timestamp: &str) -> El {
+    let mut header =
+        row()
+            .center_y()
+            .gap(space::SM)
+            .child(styled(name, font::AUTHOR, t.kit.c.text_base));
+    if !timestamp.is_empty() {
+        header = header.child(styled(timestamp, font::TIMESTAMP, t.kit.c.text_faint).pt(1.0));
+    }
+    header
+}
+
+/// User message in the Discord-style chat feed: circular user PFP, display name + timestamp,
+/// and clean message body (grouped consecutive messages omit the avatar & header).
+pub fn user_message(t: &Theme, spec: ChatMessage<'_>, avatar: Option<&Pixels>) -> El {
+    let body_el = message(t, spec.body);
+    if spec.grouped {
+        return discord_row(
+            t,
+            spec.key,
+            true,
+            el().w(AVATAR_SIZE).shrink_by(0.0),
+            body_el.grow(1.0).shrink().min_w(0.0),
+        );
+    }
+    let content = col()
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .gap(3.0)
+        .child(author_header(t, spec.author_name, spec.timestamp))
+        .child(body_el);
+    discord_row(
+        t,
+        spec.key,
+        false,
+        user_avatar(t, spec.author_name, avatar, AVATAR_SIZE).mt(1.0),
+        content,
+    )
+}
+
+/// Agent message in the Discord-style chat feed: circular room icon PFP, room name + timestamp,
+/// and full native GPU Markdown body.
+pub fn assistant_message(t: &Theme, spec: ChatMessage<'_>, room_icon: &'static rune::Icon) -> El {
+    let md = Markdown::new(spec.body)
+        .key(format!("{}-md", spec.key))
+        .streaming(spec.streaming)
+        .streaming_motion(false)
+        .windowed(false)
+        .selectable(true)
+        .scroll_wide(true)
+        .build(&t.kit)
+        .w_full()
+        .min_w(0.0);
+    if spec.grouped {
+        return discord_row(
+            t,
+            spec.key,
+            true,
+            el().w(AVATAR_SIZE).shrink_by(0.0),
+            md.grow(1.0).shrink(),
+        );
+    }
+    let content = col()
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .gap(3.0)
+        .child(author_header(t, spec.author_name, spec.timestamp))
+        .child(md);
+    discord_row(
+        t,
+        spec.key,
+        false,
+        room_avatar(t, room_icon, AVATAR_SIZE).mt(1.0),
+        content,
+    )
+}
+
+/// Attaches a native overlay scroll bar to a vertical scroll viewport.
+pub fn scroll_area(t: &Theme, area: &str, key: &str, viewport: El) -> El {
+    rune_kit::scroll_bar(
+        &t.kit,
+        area,
+        key,
+        viewport.grow(1.0).shrink().min_w(0.0).min_h(0.0),
+    )
+    .w_full()
+    .min_w(0.0)
+    .grow(1.0)
+    .shrink()
+    .min_h(0.0)
+    .instant_changes()
+    .motion(Spring::NONE)
+}
+
+/// Floating dismissible toast notification rendered in the overlay layer for errors and notices.
+pub fn toast_notice<H: Host>(t: &Theme, message: &str, dismiss: Intent, layer: &mut Vec<El>) {
+    let card = t
+        .kit
+        .elevation
+        .raised
+        .iter()
+        .rev()
+        .copied()
+        .fold(
+            row()
+                .key("notice-toast")
+                .max_w(480.0)
+                .center_y()
+                .gap(space::SM)
+                .pl(space::MD)
+                .pr(space::XS)
+                .py(space::SM)
+                .radius(CARD_RADIUS)
+                .fill(t.kit.c.layer_01)
+                .box_shadow(hairline(t.kit.c.danger.fg)),
+            El::box_shadow,
+        )
+        .child(status_dot(t, Status::Failed))
+        .child(body(t, message, Tone::Strong).shrink().min_w(0.0))
+        .child(icon_button::<H>(
+            t,
+            "notice-dismiss",
+            &icons::CLOSE,
+            "Dismiss",
+            true,
+            Action::Dispatch(dismiss),
+        ));
+    let top = space::LG + t.safe[0];
+    layer.push(
+        row()
+            .key("notice-toast-layer")
+            .absolute(0.0, top)
+            .w_full()
+            .justify_center()
+            .px(space::LG)
+            .child(card),
+    );
+}
+
+/// Live working indicator in the chat feed before tokens arrive.
+pub fn thinking_row(t: &Theme, detail: String) -> El {
+    row()
+        .key("thread-thinking")
+        .w_full()
+        .center_y()
+        .gap(space::SM)
+        .py(space::XS)
+        .child(working_dot(t))
+        .child(body(t, detail, Tone::Faint))
+}
+
+/// Compact read-only subagent list item for the right side panel — no internal prompts or output.
+pub fn subagent_row(t: &Theme, key: String, name: &str, state: Status) -> El {
+    let detail = match state {
+        Status::Working => "Working",
+        Status::Done => "Done",
+        Status::Failed => "Failed",
+        _ => "",
+    };
+    row()
+        .key(key)
+        .w_full()
+        .h(t.row_height())
+        .px(space::SM)
+        .center_y()
+        .justify_between()
+        .gap(space::SM)
+        .radius(ROW_RADIUS)
+        .child(
+            row()
+                .center_y()
+                .gap(space::SM)
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .child(status_dot(t, state))
+                .child(styled(name, font::BODY, t.kit.c.text_base).truncate()),
+        )
+        .child(label(t, detail, Tone::Faint))
+}
+
+/// Selectable chip for choosing a preset free AI model in Settings.
+pub fn model_chip<H: Host>(
+    t: &Theme,
+    key: &str,
+    name: &str,
+    selected: bool,
+    enabled: bool,
+    action: Action,
+) -> El {
+    let ink = if selected {
+        t.kit.c.text_base
+    } else {
+        t.kit.c.text_muted
+    };
+    let chip = row()
+        .key(key.to_owned())
+        .h(if t.touch() { size::TOUCH } else { 30.0 })
+        .px(space::MD)
+        .center_y()
+        .radius(ROW_RADIUS)
+        .fill(if selected {
+            t.kit.c.layer_02
+        } else {
+            t.kit.c.bg_base
+        })
+        .box_shadow(hairline(if selected {
+            t.kit.c.text_faint
+        } else {
+            t.kit.c.border_muted
+        }))
+        .hover(if enabled {
+            hover(t)
+        } else {
+            Color::TRANSPARENT
+        })
+        .child(styled(name, font::LABEL, ink));
+    if enabled {
+        chip.on_press(move |host: &mut H| host.perform(&action))
+    } else {
+        chip
+    }
 }
 
 pub fn count_row(t: &Theme, key: &str, name: &str, count: usize) -> El {
@@ -382,28 +785,40 @@ pub fn count_row(t: &Theme, key: &str, name: &str, count: usize) -> El {
         .child(styled(count.to_string(), font::LABEL, t.kit.c.text_faint))
 }
 
-pub fn nav_row<H: Host>(
-    t: &Theme,
-    key: String,
-    name: &str,
-    selected: bool,
-    trailing: Option<El>,
-    action: Action,
-) -> El {
-    let ink = if selected {
+pub struct NavRow<'a> {
+    pub key: String,
+    pub icon: Option<&'static rune::Icon>,
+    pub name: &'a str,
+    pub selected: bool,
+    pub compact: bool,
+    pub trailing: Option<El>,
+    pub action: Action,
+}
+
+pub fn nav_row<H: Host>(t: &Theme, spec: NavRow<'_>) -> El {
+    let ink = if spec.selected {
         t.kit.c.text_base
     } else {
         t.kit.c.text_muted
     };
-    row()
-        .key(key)
+    let icon_tone = if spec.selected {
+        Tone::Strong
+    } else {
+        Tone::Muted
+    };
+    let action = spec.action;
+    let mut item = row()
+        .key(spec.key)
+        .w_full()
+        .min_w(0.0)
         .h(t.row_height())
-        .px(space::SM)
-        .gap(space::SM)
+        .pl(if spec.icon.is_some() { 10.0 } else { space::SM })
+        .pr(if spec.compact { 10.0 } else { space::SM })
         .center_y()
         .radius(ROW_RADIUS)
-        .label(name.to_owned())
-        .fill(if selected {
+        .clip_rounded(ROW_RADIUS)
+        .label(spec.name.to_owned())
+        .fill(if spec.selected {
             t.kit.c.layer_02
         } else {
             Color::TRANSPARENT
@@ -411,9 +826,31 @@ pub fn nav_row<H: Host>(
         .hover(hover(t))
         .press(t.kit.c.pressed)
         .press_motion(Anim::INSTANT, Anim::INSTANT)
-        .child(styled(name, font::BODY, ink).grow(1.0).truncate())
-        .children(trailing)
-        .on_press(move |host: &mut H| host.perform(&action))
+        .children(
+            spec.icon
+                .map(|glyph_icon| glyph(t, glyph_icon, 16.0, icon_tone).shrink_by(0.0)),
+        )
+        .on_press(move |host: &mut H| host.perform(&action));
+    if spec.compact && !t.touch() {
+        item = item
+            .help(spec.name)
+            .help_side(rune::Side::Right)
+            .help_delay(0.08);
+    }
+    if !spec.compact {
+        item = item
+            .gap(space::SM)
+            .child(
+                styled(spec.name, font::BODY, ink)
+                    .pt(1.0)
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0)
+                    .truncate(),
+            )
+            .children(spec.trailing);
+    }
+    item
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -512,6 +949,8 @@ fn input_field<H: Host>(
         .on_edit(move |host: &mut H| host.draft(draft))
         .on_submit(move |host: &mut H, _| host.perform(&on_enter))
         .build(&t.kit)
+        .w_full()
+        .min_w(0.0)
         .key(key.to_owned())
         .label(placeholder.to_owned())
 }
@@ -536,8 +975,8 @@ pub fn text_area<H: Host>(
         .key(key.to_owned())
 }
 
-/// A borderless text box that grows with its text up to a cap, then scrolls. Return submits;
-/// Shift+Return adds a line.
+/// A borderless text box that grows smoothly with its text up to a cap, then scrolls internally
+/// with the caret kept in view. Return submits; Shift+Return adds a line.
 pub fn bare_area<H: Host>(
     t: &Theme,
     key: &str,
@@ -546,14 +985,161 @@ pub fn bare_area<H: Host>(
     draft: Draft,
     submit: fn(String) -> Intent,
 ) -> El {
-    rune::text_input(edit, font::MESSAGE)
+    let field = rune::text_input(edit, font::MESSAGE)
         .key(key.to_owned())
         .label(placeholder.to_owned())
         .placeholder(placeholder, t.kit.c.text_faint)
         .color(t.kit.c.text_base)
-        .max_h(200.0)
         .on_edit(move |host: &mut H| host.draft(draft))
-        .on_submit(move |host: &mut H, _| host.perform(&Action::Submit(draft, submit)))
+        .on_submit(move |host: &mut H, _| host.perform(&Action::Submit(draft, submit)));
+    rune::auto_grow(field, 1, 8)
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .max_h(200.0)
+}
+
+/// Compact two-tab switcher bar for side panels (e.g. Threads / Widgets) with an in-place sliding
+/// pill animated on `TAB_SPRING` so the pill and `swipe_tabs` content move as one paired unit.
+pub fn panel_tabs<H: Host, T: Copy + PartialEq + 'static>(
+    t: &Theme,
+    key: &'static str,
+    tabs: &'static [(T, &'static str, &'static rune::Icon)],
+    current: T,
+    to_intent: fn(T) -> Intent,
+) -> El {
+    let tab_h = if t.touch() { size::TOUCH } else { 30.0 };
+    let mut bg_row = row()
+        .key(format!("{key}-bg"))
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .px(space::XS)
+        .py(space::XS)
+        .gap(space::XS)
+        .animated_changes()
+        .inert();
+    let mut fg_row = row()
+        .key(format!("{key}-fg"))
+        .w_full()
+        .min_w(0.0)
+        .h(tab_h)
+        .gap(space::XS);
+
+    for (index, (value, name, icon)) in tabs.iter().enumerate() {
+        let active = *value == current;
+        let mut slot = el()
+            .key(format!("{key}-slot-{index}"))
+            .grow(1.0)
+            .shrink()
+            .min_w(0.0)
+            .h_full();
+        if active {
+            slot = slot.child(
+                el().key(format!("{key}-pill-{index}"))
+                    .matched(format!("{key}-pill"))
+                    .matched_in_place()
+                    .animated_changes()
+                    .matched_motion(TAB_SPRING)
+                    .w_full()
+                    .h_full()
+                    .radius(ROW_RADIUS)
+                    .fill(t.kit.c.layer_02),
+            );
+        }
+        bg_row = bg_row.child(slot);
+
+        let ink = if active {
+            t.kit.c.text_base
+        } else {
+            t.kit.c.text_muted
+        };
+        let icon_tone = if active { Tone::Strong } else { Tone::Muted };
+        let value = *value;
+        fg_row = fg_row.child(
+            row()
+                .key(format!("{key}-{index}"))
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .h_full()
+                .px(space::SM)
+                .gap(6.0)
+                .center()
+                .radius(ROW_RADIUS)
+                .hover(if active { Color::TRANSPARENT } else { hover(t) })
+                .press(t.kit.c.pressed)
+                .press_motion(Anim::INSTANT, Anim::INSTANT)
+                .label((*name).to_owned())
+                .child(glyph(t, icon, 14.0, icon_tone).shrink_by(0.0))
+                .child(styled(*name, font::LABEL, ink).pt(1.0).truncate())
+                .on_press(move |host: &mut H| {
+                    host.dispatch(to_intent(value));
+                }),
+        );
+    }
+
+    col()
+        .key(key)
+        .w_full()
+        .min_w(0.0)
+        .px(space::XS)
+        .py(space::XS)
+        .radius(CARD_RADIUS)
+        .clip_rounded(CARD_RADIUS)
+        .fill(t.kit.c.layer_01)
+        .child(bg_row)
+        .child(fg_row)
+}
+
+/// Two side-by-side tab panes animated strictly with GPU transform (`offset`) and `opacity` on
+/// `TAB_SPRING` (emil-animations: fast 220ms zero-bounce spring, interruptible, inactive pane inert).
+pub fn swipe_tabs(key: &str, active_index: usize, first: El, second: El) -> El {
+    let first_active = active_index == 0;
+    let mut pane_a = col()
+        .key(format!("{key}-pane-0"))
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .min_w(0.0)
+        .min_h(0.0)
+        .animated_changes()
+        .offset(if first_active { 0.0 } else { -48.0 }, 0.0)
+        .offset_motion(TAB_SPRING)
+        .opacity(if first_active { 1.0 } else { 0.0 })
+        .opacity_motion(TAB_SPRING)
+        .child(first);
+    if !first_active {
+        pane_a = pane_a.inert();
+    }
+
+    let mut pane_b = col()
+        .key(format!("{key}-pane-1"))
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .min_w(0.0)
+        .min_h(0.0)
+        .animated_changes()
+        .offset(if first_active { 48.0 } else { 0.0 }, 0.0)
+        .offset_motion(TAB_SPRING)
+        .opacity(if first_active { 0.0 } else { 1.0 })
+        .opacity_motion(TAB_SPRING)
+        .child(second);
+    if first_active {
+        pane_b = pane_b.inert();
+    }
+
+    col()
+        .key(key.to_owned())
+        .w_full()
+        .min_w(0.0)
+        .grow(1.0)
+        .shrink()
+        .min_h(0.0)
+        .clip_rounded(0.0)
+        .child(pane_a)
+        .child(pane_b)
 }
 
 pub fn segmented<H: Host, T: Copy + PartialEq + 'static>(
@@ -681,8 +1267,19 @@ pub fn sheet<H: Host>(t: &Theme, spec: SheetSpec<'_>, body: El, layer: &mut Vec<
 }
 
 pub fn dialog<H: Host>(t: &Theme, spec: DialogSpec<'_>, body: El, layer: &mut Vec<El>) {
+    dialog_sized::<H>(t, spec, 520.0, None, body, layer);
+}
+
+/// Modal dialog with custom width and optional max height (bottom sheet on phones).
+pub fn dialog_sized<H: Host>(
+    t: &Theme,
+    spec: DialogSpec<'_>,
+    width: f32,
+    height: Option<f32>,
+    body: El,
+    layer: &mut Vec<El>,
+) {
     if t.touch() {
-        // Phones: the same content, as a bottom sheet.
         let sheet_spec = SheetSpec {
             key: spec.key,
             title: spec.title,
@@ -690,23 +1287,24 @@ pub fn dialog<H: Host>(t: &Theme, spec: DialogSpec<'_>, body: El, layer: &mut Ve
             open: spec.open,
             close: spec.close,
             edge: SheetEdge::Bottom,
-            height: None,
+            height,
         };
-        // the sheet already pads its foot
         sheet::<H>(t, sheet_spec, body.px(space::LG), layer);
         return;
     }
     let close = spec.close;
     let dialog = Dialog::new(spec.key, spec.title);
-    // an empty description draws nothing rather than a blank line
     let dialog = if spec.description.is_empty() {
         dialog
     } else {
         dialog.description(spec.description)
     };
+    let dialog = dialog.width(width);
+    let dialog = match height {
+        Some(h) => dialog.height(h),
+        None => dialog.fit(),
+    };
     dialog
-        .width(520.0)
-        .fit()
         .open(spec.open)
         .on_close(move |host: &mut H| {
             host.dispatch(close.clone());
@@ -828,7 +1426,7 @@ pub fn resize_handle<H: Host>(
         .justify_center()
         .hover_group()
         .cursor(rune::Cursor::ResizeEw)
-        .on_drag::<H>(move |host, drag, _tx| {
+        .on_drag::<H>(move |host, drag, tx| {
             // The width when the press lands; later moves are measured from it.
             if matches!(drag.phase, rune::Phase::Down) {
                 drag.data = width;
@@ -836,7 +1434,13 @@ pub fn resize_handle<H: Host>(
             if drag.cancelled() {
                 return;
             }
+            let was_open = host.model().rail_open;
             host.dispatch(to_intent(drag.data + sign * drag.dx));
+            // Track the pointer 1:1 while dragging so Markdown reflows in lockstep with the panel;
+            // only let RAIL_SPRING run if the drag crossed the auto-collapse/expand threshold.
+            if host.model().rail_open == was_open {
+                tx.instant();
+            }
             if matches!(drag.phase, rune::Phase::Up) {
                 host.dispatch(Intent::SaveLayout);
             }
@@ -869,29 +1473,48 @@ pub fn icon_button<H: Host>(
         .key(key.to_owned())
 }
 
-/// A sidebar row with an icon before its label: same height and inset as the room rows.
+/// A sidebar row with an icon before its label: same height and icon column as the room rows.
 pub fn action_row<H: Host>(
     t: &Theme,
     key: &str,
     icon: &'static rune::Icon,
     name: &str,
+    compact: bool,
     action: Action,
 ) -> El {
-    row()
+    let mut item = row()
         .key(key.to_owned())
         .w_full()
+        .min_w(0.0)
         .h(t.row_height())
-        .px(space::SM)
-        .gap(space::SM)
+        .pl(10.0)
+        .pr(if compact { 10.0 } else { space::SM })
         .center_y()
         .radius(ROW_RADIUS)
+        .clip_rounded(ROW_RADIUS)
         .label(name.to_owned())
         .hover(hover(t))
         .press(t.kit.c.pressed)
         .press_motion(Anim::INSTANT, Anim::INSTANT)
-        .child(glyph(t, icon, 16.0, Tone::Muted))
-        .child(styled(name, font::BODY, t.kit.c.text_muted))
-        .on_press(move |host: &mut H| host.perform(&action))
+        .child(glyph(t, icon, 16.0, Tone::Muted).shrink_by(0.0))
+        .on_press(move |host: &mut H| host.perform(&action));
+    if compact && !t.touch() {
+        item = item
+            .help(name)
+            .help_side(rune::Side::Right)
+            .help_delay(0.08);
+    }
+    if !compact {
+        item = item.gap(space::SM).child(
+            styled(name, font::BODY, t.kit.c.text_muted)
+                .pt(1.0)
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .truncate(),
+        );
+    }
+    item
 }
 
 /// A text button with an icon before its label.

@@ -1,0 +1,10 @@
+{
+  "events": [
+    {
+      "t": 0.1,
+      "type": "tap",
+      "key": "open-settings",
+      "wait_s": 10
+    }
+  ]
+}

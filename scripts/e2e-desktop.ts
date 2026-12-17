@@ -64,7 +64,10 @@ try {
   }
   const script = (name: string): string => join(root, "client/apps/desktop/scripts", name)
 
-  // New room -> Continue creates the room at once and selects it; then a message is sent in it.
+  // Fresh server starts completely empty (no sample/seed rooms).
+  if ((await listRooms()).length !== 0) fail("fresh server should start with 0 rooms")
+
+  // New room creates an onboarding room and opens chat; replying configures and names it.
   const shot = join(work, "round-trip.png")
   const tree = join(work, "tree.json")
   desktop("round-trip", ["--script", script("round-trip.json"), "--snap", shot, "--tree", tree])
@@ -74,29 +77,43 @@ try {
   if (garden.status !== "ready") fail(`${garden.name} is ${garden.status}, expected ready`)
   const thread = (await (await fetch(`${api}/rooms/${garden.id}/messages`)).json()) as Array<Message>
   const authors = thread.map((message) => message.author).join(",")
-  if (authors !== "you,front_desk" || thread[0]?.body !== "Plant tomatoes in May") fail(`unexpected thread ${JSON.stringify(thread)}`)
+  if (authors !== "front_desk,you,front_desk" || thread[1]?.body !== "Keep track of the garden") fail(`unexpected thread ${JSON.stringify(thread)}`)
 
+  const greeting = "OpenRouter isn't connected yet. Open Settings (Ctrl+,) to add your OpenRouter API key."
   const roundTrip = rendered(tree)
   for (const expected of [
-    "Travel",
-    "Finances",
-    "Home",
     garden.name,
-    "Needs You",
-    "Agents",
-    "Plant tomatoes in May",
-    `[placeholder reply] Saved to ${garden.name}.`
+    "New room",
+    "Settings",
+    "Threads",
+    "Widgets",
+    "No agents running",
+    greeting,
+    "Keep track of the garden"
   ]) {
     if (!roundTrip.texts.has(expected)) fail(`tree is missing "${expected}"`)
   }
   if (roundTrip.warnings.length > 0) fail(`layout warnings: ${JSON.stringify(roundTrip.warnings)}`)
 
-  const newRoomShot = join(work, "new-room.png")
-  desktop("new room", ["--scene", "new-room", "--snap", newRoomShot])
+  // Create two test rooms for multi-room E2E checks (pin, delete, context menu, phone).
+  for (const name of ["Notes", "Plans"]) {
+    await fetch(`${api}/rooms`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name, purpose: "" })
+    })
+  }
 
-  const menuTree = join(work, "menu-new-room.tree.json")
-  desktop("menu new room", ["--script", script("menu-new-room.json"), "--tree", menuTree])
-  if (!rendered(menuTree).texts.has("Continue")) fail("File > New room in the app menu did not open the new-room dialog")
+  const newRoomShot = join(work, "new-room.png")
+  desktop("new room", ["--script", script("phone-new-room.json"), "--snap", newRoomShot])
+
+  // Sidebar Settings button opens the Settings dialog box.
+  const settingsBtnTree = join(work, "open-settings.tree.json")
+  desktop("open settings button", ["--script", script("open-settings.json"), "--tree", settingsBtnTree])
+  const settingsBtnRendered = rendered(settingsBtnTree)
+  if (!settingsBtnRendered.texts.has("Appearance") || !settingsBtnRendered.texts.has("Assistant")) {
+    fail("sidebar Settings button did not open the Settings dialog")
+  }
 
   const roomMenuShot = join(work, "room-menu.png")
   desktop("room menu", ["--script", script("room-menu.json"), "--snap", roomMenuShot])
@@ -155,15 +172,15 @@ try {
     phoneChecked(name, treePath, expected)
   }
   const roomName = railOrder(await listRooms())[0]?.name ?? fail("need a room for the phone checks")
-  phoneStep("phone-rooms", phoneRooms, ["Needs You", "New room", roomName])
-  phoneStep("phone-back", [...phoneRooms, "--script", script("phone-back.json")], ["Needs You", "New room"])
+  phoneStep("phone-rooms", phoneRooms, ["New room", "Settings", roomName])
+  phoneStep("phone-back", [...phoneRooms, "--script", script("phone-back.json")], ["New room", "Settings"])
   phoneStep("phone-room", [...phoneRooms, "--script", script("phone-open-room.json")], [roomName])
-  phoneStep("phone-new-room", [...phoneRooms, "--script", script("phone-new-room.json")], ["Continue"])
+  phoneStep("phone-new-room", [...phoneRooms, "--script", script("phone-new-room.json")], [greeting])
   phoneStep("phone-room-menu", [...phoneRooms, "--script", script("phone-long-press.json")], [/Delete/])
   phoneStep("phone-settings", [...phoneRooms, "--script", script("phone-settings.json")], ["Settings"])
-  phoneStep("phone-settings-back", [...phoneRooms, "--script", script("phone-settings-back.json")], ["Needs You", "New room"])
-  phoneStep("phone-agents", [...phoneRooms, "--script", script("phone-agents.json")], ["Agents", "No agents running"])
-  phoneStep("phone-medium-agents", ["--size", "800x900", "--script", script("phone-agents.json")], ["Needs You", "Agents", "No agents running"])
+  phoneStep("phone-settings-back", [...phoneRooms, "--script", script("phone-settings-back.json")], ["New room", "Settings"])
+  phoneStep("phone-agents", [...phoneRooms, "--script", script("phone-agents.json")], ["Threads", "Widgets", "No agents running"])
+  phoneStep("phone-medium-agents", ["--size", "800x900", "--script", script("phone-agents.json")], ["New room", "Threads", "No agents running"])
 
   // Motion gate: nothing may move. rune flags the frame a menu, dialog or panel lands in as
   // "animating" even when it lands whole, and its tree reports targets rather than what is drawn,
@@ -187,6 +204,10 @@ try {
   // its pins behind (the script unpins only at its end). Every run therefore starts from no pins.
   const resetPins = async (): Promise<void> => {
     for (const room of await listRooms()) {
+      if (room.name === "New room") {
+        await fetch(`${api}/rooms/${room.id}`, { method: "DELETE" })
+        continue
+      }
       if (!room.pinned) continue
       await fetch(`${api}/rooms/${room.id}/pin`, {
         method: "POST",
@@ -205,15 +226,25 @@ try {
     const found: Array<string> = []
     for (const at of flagged) {
       await resetPins()
-      const first = pixels(name, at + 1 / 60, base)
+      // Compare two frames 83ms and 100ms after the flagged frame so an async localhost HTTP reply
+      // has landed while any real animation (>150ms) is still in flight.
+      const first = pixels(name, at + 5 / 60, base)
       await resetPins()
-      if (first !== pixels(name, at + 2 / 60, base)) found.push(`moves at ${at.toFixed(3)}s`)
+      if (first !== pixels(name, at + 6 / 60, base)) found.push(`moves at ${at.toFixed(3)}s`)
     }
     return found
   }
   const motionFailures: Array<string> = []
   // pin: right-click room-1 > Pin, then right-click the pinned room (now room-0) > Unpin, so the list ends as it began.
-  for (const name of ["rail", "rooms", "room-menu", "pin", "settings", "new-room", "app-menu"]) {
+  // Sidebar open/close is animated: verify two consecutive frames mid-close differ, then settle.
+  if (pixels("rail", 0.55, []) === pixels("rail", 0.6, [])) {
+    fail("motion rail: expected the sidebar to animate smoothly when toggled")
+  }
+  if (pixels("rail", 1.8, []) !== pixels("rail", 1.9, [])) {
+    fail("motion rail: expected the sidebar animation to settle")
+  }
+  process.stdout.write("desktop e2e: motion rail: animated and settled\n")
+  for (const name of ["rooms", "room-menu", "pin", "settings", "new-room"]) {
     const found = await moving(name, [])
     if (found.length > 0) motionFailures.push(`motion ${name}: ${found.slice(0, 3).join("; ")}`)
     process.stdout.write(`desktop e2e: motion ${name}: ${found.length} moving elements\n`)

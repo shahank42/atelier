@@ -8,7 +8,25 @@ use ureq::typestate::{WithBody, WithoutBody};
 use ureq::{Agent, RequestBuilder};
 
 use crate::cloud::Link;
-use crate::protocol::{Message, Room, RoomDraft, RoomId, ServerEvent};
+use crate::protocol::{AiSettings, Message, Room, RoomDraft, RoomId, ServerEvent, Subagent};
+
+/// Fetches raw bytes from an HTTP(S) URL (capped at 4 MiB), used for profile pictures.
+pub fn fetch_bytes(url: &str) -> Option<Vec<u8>> {
+    if !url.starts_with("https://") && !url.starts_with("http://") {
+        return None;
+    }
+    let agent: Agent = Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(10)))
+        .build()
+        .into();
+    let response = agent.get(url).call().ok()?;
+    response
+        .into_body()
+        .with_config()
+        .limit(4 * 1024 * 1024)
+        .read_to_vec()
+        .ok()
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ApiError {
@@ -111,10 +129,50 @@ impl Api {
         )
     }
 
+    pub fn subagents(&self, room: &RoomId) -> Result<Vec<Subagent>, ApiError> {
+        decode(
+            self.get(format!("{}/rooms/{}/subagents", self.base(), room.as_str()))
+                .call(),
+        )
+    }
+
+    pub fn ai_settings(&self) -> Result<AiSettings, ApiError> {
+        decode(self.get(format!("{}/settings/ai", self.base())).call())
+    }
+
+    pub fn update_ai_settings(
+        &self,
+        api_key: Option<&str>,
+        clear_api_key: bool,
+        model: Option<&str>,
+    ) -> Result<AiSettings, ApiError> {
+        let mut payload = serde_json::Map::new();
+        if let Some(key) = api_key {
+            payload.insert("apiKey".to_owned(), json!(key));
+        }
+        if clear_api_key {
+            payload.insert("clearApiKey".to_owned(), json!(true));
+        }
+        if let Some(model) = model {
+            payload.insert("model".to_owned(), json!(model));
+        }
+        decode(
+            self.post(format!("{}/settings/ai", self.base()))
+                .send_json(serde_json::Value::Object(payload)),
+        )
+    }
+
     pub fn create_room(&self, name: &str, purpose: &str) -> Result<Room, ApiError> {
         decode(
             self.post(format!("{}/rooms", self.base()))
                 .send_json(json!({ "name": name, "purpose": purpose })),
+        )
+    }
+
+    pub fn create_onboarding_room(&self) -> Result<Room, ApiError> {
+        decode(
+            self.post(format!("{}/rooms", self.base()))
+                .send_json(json!({ "name": "New room", "purpose": "", "onboarding": true })),
         )
     }
 

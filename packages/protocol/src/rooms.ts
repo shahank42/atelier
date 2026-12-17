@@ -43,7 +43,11 @@ export class RoomsGroup extends HttpApiGroup.make("rooms")
   .add(HttpApiEndpoint.get("list", "/rooms", { success: Schema.Array(Room) }))
   .add(
     HttpApiEndpoint.post("create", "/rooms", {
-      payload: Schema.Struct({ name: RoomName, purpose: RoomPurpose }),
+      payload: Schema.Struct({
+        name: RoomName,
+        purpose: RoomPurpose,
+        onboarding: Schema.optional(Schema.Boolean)
+      }),
       success: Room
     })
   )

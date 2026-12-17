@@ -59,7 +59,7 @@ pub static SETTINGS: Icon = lucide(
 );
 pub static ROOM: Icon = lucide(
     "atelier-room",
-    stroke!(r#"<path d="M3 10l9-7 9 7v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>"#),
+    stroke!(r#"<path d="M3 10l9-7 9 7v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>"#),
 );
 pub static AGENT: Icon = lucide(
     "atelier-agent",
@@ -67,9 +67,47 @@ pub static AGENT: Icon = lucide(
         r#"<rect x="4" y="8" width="16" height="12" rx="2"/><path d="M12 8V4M8 14h.01M16 14h.01"/>"#
     ),
 );
+pub static CLOSE: Icon = lucide(
+    "atelier-close",
+    stroke!(r#"<path d="M18 6L6 18M6 6l12 12"/>"#),
+);
 pub static INBOX: Icon = lucide(
     "atelier-inbox",
     stroke!(
         r#"<path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>"#
+    ),
+);
+pub static LOGO: Icon = lucide(
+    "atelier-logo",
+    stroke!(r#"<path d="M12 3L4 20h16L12 3z"/><path d="M8.5 14h7"/>"#),
+);
+pub static THREADS: Icon = lucide(
+    "atelier-threads",
+    stroke!(r#"<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>"#),
+);
+pub static WIDGETS: Icon = lucide(
+    "atelier-widgets",
+    stroke!(
+        r#"<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>"#
+    ),
+);
+pub static SLIDERS: Icon = lucide(
+    "atelier-sliders",
+    stroke!(r#"<path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/>"#),
+);
+pub static SPARKLES: Icon = lucide(
+    "atelier-sparkles",
+    stroke!(
+        r#"<path d="M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3L12 3z"/>"#
+    ),
+);
+pub static CLOUD: Icon = lucide(
+    "atelier-cloud",
+    stroke!(r#"<path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9z"/>"#),
+);
+pub static USER: Icon = lucide(
+    "atelier-user",
+    stroke!(
+        r#"<path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>"#
     ),
 );

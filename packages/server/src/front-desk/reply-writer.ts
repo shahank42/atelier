@@ -1,10 +1,17 @@
 import type { Message, Room } from "@atelier/protocol"
 import { Context, Effect, Layer } from "effect"
 
+export interface ReplyContext {
+  readonly room: Room
+  readonly history: ReadonlyArray<Message>
+  readonly prompt: Message | null
+  readonly onDelta: (delta: string) => Effect.Effect<void>
+}
+
 export class ReplyWriter extends Context.Service<ReplyWriter, {
-  reply(room: Room, prompt: Message): Effect.Effect<string>
+  reply(context: ReplyContext): Effect.Effect<string>
 }>()("atelier/ReplyWriter") {
   static readonly placeholder = Layer.succeed(ReplyWriter, {
-    reply: (room) => Effect.succeed(`[placeholder reply] Saved to ${room.name}.`)
+    reply: ({ room }) => Effect.succeed(`[placeholder reply] Saved to ${room.name}.`)
   })
 }

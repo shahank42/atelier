@@ -3,60 +3,37 @@
     {
       "t": 0.1,
       "type": "tap",
-      "key": "room-0",
+      "key": "new-room",
       "wait_s": 15
     },
     {
-      "t": 0.2,
+      "t": 0.5,
       "type": "tap",
-      "key": "new-room",
+      "key": "msg-0",
       "wait_s": 10
     },
     {
-      "t": 0.3,
-      "focus_key": "room-idea",
+      "t": 0.6,
+      "focus_key": "composer",
       "wait_s": 10
     },
     {
-      "t": 0.4,
+      "t": 0.7,
       "type": "type",
       "text": "Keep track of the garden",
       "every": 0.01
     },
     {
-      "t": 0.9,
-      "type": "tap",
-      "key": "room-continue",
-      "wait_s": 10
-    },
-    {
-      "t": 2,
-      "type": "tap",
-      "key": "room-3",
-      "wait_s": 20
-    },
-    {
-      "t": 2.05,
-      "focus_key": "composer",
-      "wait_s": 20
-    },
-    {
-      "t": 2.15,
-      "type": "type",
-      "text": "Plant tomatoes in May",
-      "every": 0.01
-    },
-    {
-      "t": 2.65,
+      "t": 1.2,
       "type": "tap",
       "key": "send",
       "wait_s": 5
     },
     {
-      "t": 2.75,
+      "t": 1.5,
       "type": "tap",
-      "key": "msg-1",
-      "wait_s": 10
+      "key": "msg-2",
+      "wait_s": 15
     }
   ]
 }

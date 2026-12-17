@@ -14,7 +14,7 @@ import { RoomDrafter } from "../src/rooms/drafter.ts"
 const bootServer = (gate: Latch.Latch) =>
   HttpRouter.serve(ApiLive).pipe(
     Layer.provide(Layer.succeed(ReplyWriter, {
-      reply: (room) => gate.whenOpen(Effect.succeed(`reply from ${room.name}`))
+      reply: ({ room }) => gate.whenOpen(Effect.succeed(`reply from ${room.name}`))
     })),
     Layer.provide(RoomDrafter.placeholder),
     Layer.provideMerge(BunHttpServer.layerTest)
@@ -44,12 +44,10 @@ test("rooms persist messages, isolate rooms, and walk the ready/working lifecycl
 
     expect(yield* api.health()).toEqual({ status: "ok" })
 
+    expect(yield* api.rooms.list()).toEqual([])
+    const travel = yield* api.rooms.create({ payload: { name: "Travel", purpose: "" } })
     const starters = yield* api.rooms.list()
-    expect(starters.map((room) => [room.name, room.status])).toEqual([
-      ["Travel", "ready"],
-      ["Finances", "ready"],
-      ["Home", "ready"]
-    ])
+    expect(starters.map((room) => [room.name, room.status])).toEqual([["Travel", "ready"]])
 
     const connected = yield* Deferred.make<void>()
     const events = yield* Stream.unwrap(api.events()).pipe(
@@ -93,7 +91,7 @@ test("rooms persist messages, isolate rooms, and walk the ready/working lifecycl
       ["front_desk", "reply from Garden"]
     ])
     expect(byName(yield* api.rooms.list(), "Garden").status).toBe("ready")
-    expect(yield* api.frontDesk.messages({ params: { roomId: byName(starters, "Travel").id } })).toEqual([])
+    expect(yield* api.frontDesk.messages({ params: { roomId: travel.id } })).toEqual([])
 
     yield* gate.close
     yield* api.frontDesk.send({ params: { roomId: garden.id }, payload: { body: "Water on Sundays" } })
@@ -107,9 +105,9 @@ test("rooms persist messages, isolate rooms, and walk the ready/working lifecycl
     const api = yield* client.pipe(Effect.provide(context))
 
     const rooms = yield* api.rooms.list()
-    expect(rooms.map((room) => room.name)).toEqual(["Travel", "Finances", "Home", "Garden"])
+    expect(rooms.map((room) => room.name)).toEqual(["Travel", "Garden"])
     expect(byName(rooms, "Garden").purpose).toBe("Keep track of the garden")
-    expect(rooms.filter((room) => room.name !== "Garden").map((room) => room.purpose)).toEqual(["", "", ""])
+    expect(rooms.filter((room) => room.name !== "Garden").map((room) => room.purpose)).toEqual([""])
 
     const settled = yield* api.rooms.list().pipe(
       Effect.repeat({ until: (all) => byName(all, "Garden").status === "ready", times: 50 })
@@ -138,9 +136,8 @@ test("rooms can be pinned and deleted, but a working room cannot be deleted", as
     const context = yield* Layer.build(bootServer(gate))
     const api = yield* client.pipe(Effect.provide(context))
 
-    const starters = yield* api.rooms.list()
-    expect(starters.every((room) => room.pinned === false)).toBe(true)
-    const travel = byName(starters, "Travel")
+    const travel = yield* api.rooms.create({ payload: { name: "Travel", purpose: "" } })
+    expect(travel.pinned).toBe(false)
 
     const connected = yield* Deferred.make<void>()
     const events = yield* Stream.unwrap(api.events()).pipe(
@@ -153,7 +150,7 @@ test("rooms can be pinned and deleted, but a working room cannot be deleted", as
 
     const pinned = yield* api.rooms.pin({ params: { roomId: travel.id }, payload: { pinned: true } })
     expect(pinned.pinned).toBe(true)
-    expect(byName(yield* api.rooms.list(), "Travel").pinned).toBe(true)
+    expect(byId(yield* api.rooms.list(), travel.id).pinned).toBe(true)
 
     const unpinned = yield* api.rooms.pin({ params: { roomId: travel.id }, payload: { pinned: false } })
     expect(unpinned.pinned).toBe(false)

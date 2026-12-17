@@ -19,7 +19,7 @@ license = "MIT"
 
 [workspace.dependencies]
 rune = { git = "https://github.com/anomalyco/rune", rev = "dcb89e80517ae531839e994be74476a917287b30" }
-rune-kit = { package = "rune-kit-core", git = "https://github.com/anomalyco/rune", rev = "dcb89e80517ae531839e994be74476a917287b30", default-features = false }
+rune-kit = { package = "rune-kit-core", git = "https://github.com/anomalyco/rune", rev = "dcb89e80517ae531839e994be74476a917287b30", default-features = false, features = ["markdown"] }
 client-core = { path = "crates/client-core" }
 ui = { path = "crates/ui" }
 feature-rooms = { path = "features/rooms" }
@@ -57,4 +57,5 @@ expect_used = "warn"
 debug = "line-tables-only"
 
 [profile.dev.package."*"]
+opt-level = 2
 debug = false

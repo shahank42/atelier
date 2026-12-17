@@ -5,6 +5,12 @@
       "type": "tap",
       "key": "new-room",
       "wait_s": 10
+    },
+    {
+      "t": 0.6,
+      "type": "tap",
+      "key": "msg-0",
+      "wait_s": 10
     }
   ]
 }

@@ -84,6 +84,7 @@ fn signed_out<H: Host>(t: &Theme, model: &Model, email: &TextEdit, password: &Te
             "Sign in to reach your other computers from this one.",
             Tone::Muted,
         ))
+        .child(label(t, "Email", Tone::Muted))
         .child(form_field::<H>(
             t,
             "account-email",
@@ -92,6 +93,7 @@ fn signed_out<H: Host>(t: &Theme, model: &Model, email: &TextEdit, password: &Te
             Draft::Email,
             Action::Form(|email, password| Intent::SignIn { email, password }),
         ))
+        .child(label(t, "Password", Tone::Muted))
         .child(password_field::<H>(
             t,
             "account-password",

@@ -10,8 +10,8 @@ pub use cloud::{
     CloudClient, CloudCmd, CloudMsg, Computer, Link, Notification, Profile, Session, configured_url,
 };
 pub use protocol::{
-    AiSettings, Author, Message, MessageId, Room, RoomDraft, RoomId, RoomStatus, ServerEvent,
-    Subagent, SubagentId, SubagentStatus,
+    AiSettings, Author, Decision, DecisionAction, Message, MessageId, References, Room, RoomDraft,
+    RoomId, RoomStatus, ServerEvent, Subagent, SubagentId, SubagentStatus, Submission,
 };
 pub use state::{
     Appearance, CloudState, Cmd, ConnectionState, Intent, Model, Msg, NewRoom, Page, RightPanelTab,

@@ -197,10 +197,10 @@ impl Api {
         )
     }
 
-    pub fn send(&self, room: &RoomId, body: &str) -> Result<Message, ApiError> {
+    pub fn send(&self, room: &RoomId, body: &crate::Submission) -> Result<Message, ApiError> {
         decode(
             self.post(format!("{}/rooms/{}/messages", self.base(), room.as_str()))
-                .send_json(json!({ "body": body })),
+                .send_json(body),
         )
     }
 

@@ -456,7 +456,14 @@ pub fn mount<H: Host>(
             .child(segmented::<H, SettingsTab>(
                 t,
                 "settings-tabs",
-                TABS,
+                &TABS[..2],
+                tab,
+                Intent::SetSettingsTab,
+            ))
+            .child(segmented::<H, SettingsTab>(
+                t,
+                "settings-service-tabs",
+                &TABS[2..],
                 tab,
                 Intent::SetSettingsTab,
             ))

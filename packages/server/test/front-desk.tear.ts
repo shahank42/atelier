@@ -25,7 +25,7 @@ type Act =
   | { op: "restart" }
 type Reply = "sent" | "busy" | "gone" | "answered" | "nothing-pending" | "pinned" | "deleted" | "restarted"
 interface Snap {
-  rooms: Record<string, { status: Room["status"]; thread: string[]; workingSubagents: number }>
+  rooms: Record<string, { status: Room["status"]; thread: { id: string; parent: string | null }[]; workingSubagents: number }>
   /** Rooms whose reply is still being written. */
   pending: string[]
   /** Messages whose room no longer exists. */
@@ -36,7 +36,7 @@ interface Snap {
 
 // The reply writer waits until the test answers, so "working" lasts as long as the test wants.
 class App {
-  pending = new Map<string, Deferred.Deferred<void>>()
+  pending = new Map<string, Deferred.Deferred<void>[]>()
   runtime!: ManagedRuntime.ManagedRuntime<Rooms | FrontDesk | Subagents, never>
   ids = new Map<string, RoomId>()
 
@@ -53,7 +53,7 @@ class App {
             Effect.gen(function*() {
               const spawned = yield* subagents.spawn(room.id, "Helper", "Assistant", `Help ${room.name}`)
               const gate = yield* Deferred.make<void>()
-              pending.set(room.name, gate)
+              pending.set(room.name, [...pending.get(room.name) ?? [], gate])
               yield* Deferred.await(gate)
               yield* subagents.finish(spawned.id, "done", "Done", `reply from ${room.name}`)
               return `reply from ${room.name}`
@@ -95,10 +95,10 @@ class App {
 async function actOn(app: App, a: Act): Promise<Reply> {
   switch (a.op) {
       case "send":
-        return app.run(FrontDesk.use((f) => f.send(app.id(a.room), a.body)).pipe(
+        return app.run(FrontDesk.use((f) => f.send(app.id(a.room), { body: a.body })).pipe(
           Effect.as("sent" as const),
           Effect.catchTags({
-            RoomBusy: () => Effect.succeed("busy" as const),
+            InvalidSubmission: Effect.die,
             RoomNotFound: () => Effect.succeed("gone" as const)
           })
         ))
@@ -116,9 +116,9 @@ async function actOn(app: App, a: Act): Promise<Reply> {
           })
         ))
       case "answer": {
-        const gate = app.pending.get(a.room)
+        const gate = app.pending.get(a.room)?.pop()
         if (!gate) return "nothing-pending"
-        app.pending.delete(a.room)
+        if (!app.pending.get(a.room)?.length) app.pending.delete(a.room)
         await Effect.runPromise(Deferred.succeed(gate, undefined))
         return "answered"
       }
@@ -156,7 +156,7 @@ const atelier = host<App, Act, Reply, Snap>({
       const subagents = await app.run(Subagents.use((s) => s.list(room.id)))
       rooms[room.name] = {
         status: room.status,
-        thread: thread.map((m) => `${m.author}: ${m.body}`),
+        thread: thread.map((m) => ({ id: m.id, parent: m.author === "you" ? null : m.replyTo ?? "" })),
         workingSubagents: subagents.filter((s) => s.status === "working").length
       }
     }
@@ -197,10 +197,13 @@ export default test<Act, { sent: number }, { atelier: typeof atelier }>({
       assert(name in snap.rooms, "working-room-survives", `${name} was deleted while its reply was being written`)
     }
     for (const [name, room] of Object.entries(w.snapshots.atelier.rooms)) {
-      room.thread.forEach((line, i) => {
-        assert(line.startsWith(i % 2 === 0 ? "you:" : "front_desk:"), "thread-alternates", `${name}: ${room.thread.join(" / ")}`)
-      })
-      const waiting = room.thread.at(-1)?.startsWith("you:") ?? false
+      const open = new Set<string>()
+      for (const { id, parent } of room.thread) {
+        if (parent === null) open.add(id)
+        else assert(open.delete(parent), "reply-has-unanswered-parent", name)
+      }
+      const waiting = open.size > 0
+      expect(snap.pending.includes(name), "pending-recovered").toEqual(waiting)
       expect(room.status, "working-iff-unanswered").toEqual(waiting ? "working" : "ready")
       if (room.status === "ready") {
         expect(room.workingSubagents, "ready-room-has-no-working-subagents").toEqual(0)

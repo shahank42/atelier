@@ -1,8 +1,8 @@
-import { Room, RoomBusy, RoomId, RoomNotFound } from "@atelier/protocol"
+import { type InvalidSubmission, Room, RoomBusy, RoomId, RoomNotFound } from "@atelier/protocol"
 import { Clock, Context, Effect, Layer, Option, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
 import { EventBus } from "../events/bus.ts"
-import { advance, decodeLifecycle, initialLifecycle, type LifecycleEvent } from "./lifecycle.ts"
+import { advance, decodeLifecycle, initialLifecycle, LifecycleEvent } from "./lifecycle.ts"
 import { RoomRow } from "./table.ts"
 
 const toRoom = (row: RoomRow) =>
@@ -17,11 +17,11 @@ export class Rooms extends Context.Service<Rooms, {
   configure(roomId: RoomId, name: string, purpose: string): Effect.Effect<Room, RoomNotFound>
   pin(roomId: RoomId, pinned: boolean): Effect.Effect<Room, RoomNotFound>
   remove(roomId: RoomId): Effect.Effect<void, RoomNotFound | RoomBusy>
-  transition<A>(
+  refresh(roomId: RoomId): Effect.Effect<void, RoomNotFound>
+  transition<A, E extends InvalidSubmission = never>(
     roomId: RoomId,
-    event: LifecycleEvent,
-    alongside: Effect.Effect<A>
-  ): Effect.Effect<Option.Option<A>, RoomNotFound>
+    alongside: Effect.Effect<A, E>
+  ): Effect.Effect<A, RoomNotFound | E>
 }>()("atelier/Rooms") {
   static readonly layer = Layer.effect(
     Rooms,
@@ -86,11 +86,21 @@ export class Rooms extends Context.Service<Rooms, {
         return room
       })
 
-      // A working room has a reply in flight, so it cannot be deleted until the reply lands.
+      const busy = (roomId: RoomId) => sql`SELECT 1 FROM pending_replies WHERE room_id = ${roomId}
+        UNION ALL SELECT 1 FROM subagents WHERE room_id = ${roomId}
+          AND status IN ('pending','working','blocked','needs_input','unknown')
+        UNION ALL SELECT 1 FROM operations JOIN subagents ON subagents.id = operations.task_id
+          WHERE room_id = ${roomId} AND state IN ('dispatched','unknown') LIMIT 1`.pipe(
+        Effect.map((rows) => rows.length > 0), Effect.orDie
+      )
       const remove = Effect.fn("Rooms.remove")(function*(roomId: RoomId) {
         const deleted = yield* sql.withTransaction(Effect.gen(function*() {
-          const row = yield* requireRow(roomId)
-          if ((yield* decodeLifecycle(row.lifecycle)).status === "working") return false
+          yield* requireRow(roomId)
+          if (yield* busy(roomId)) return false
+          yield* sql`DELETE FROM task_revisions WHERE task_id IN (SELECT id FROM subagents WHERE room_id = ${roomId})`
+          yield* sql`DELETE FROM decisions WHERE task_id IN (SELECT id FROM subagents WHERE room_id = ${roomId})`
+          yield* sql`DELETE FROM task_waits WHERE task_id IN (SELECT id FROM subagents WHERE room_id = ${roomId})
+            OR dependency IN (SELECT id FROM subagents WHERE room_id = ${roomId})`
           yield* sql`DELETE FROM subagents WHERE room_id = ${roomId}`
           yield* sql`DELETE FROM messages WHERE room_id = ${roomId}`
           yield* sql`DELETE FROM rooms WHERE id = ${roomId}`
@@ -101,18 +111,17 @@ export class Rooms extends Context.Service<Rooms, {
       })
 
       const transition = Effect.fn("Rooms.transition")(
-        function*<A>(roomId: RoomId, event: LifecycleEvent, alongside: Effect.Effect<A>) {
-          const committed = yield* sql.withTransaction(Effect.gen(function*() {
+        function*<A, E extends InvalidSubmission = never>(roomId: RoomId, alongside: Effect.Effect<A, E>) {
+          const [result, status] = yield* sql.withTransaction(Effect.gen(function*() {
             const row = yield* requireRow(roomId)
-            const next = yield* advance(row.lifecycle, event)
-            if (Option.isNone(next)) return Option.none<readonly [A, Room["status"]]>()
-            yield* sql`UPDATE rooms SET lifecycle = ${next.value.encoded} WHERE id = ${roomId}`
-            return Option.some([yield* alongside, next.value.status] as const)
+            const value = yield* alongside
+            const next = yield* advance(row.lifecycle, (yield* busy(roomId)) ? LifecycleEvent.Send() : LifecycleEvent.Reply())
+            if (Option.isNone(next)) return [value, null] as const
+            yield* sql`UPDATE rooms SET lifecycle = ${next.value.encoded} WHERE id = ${roomId}`.pipe(Effect.orDie)
+            return [value, next.value.status] as const
           })).pipe(Effect.catchTag("SqlError", Effect.die))
-          if (Option.isNone(committed)) return Option.none<A>()
-          const [result, status] = committed.value
-          yield* bus.publish({ _tag: "RoomStatusChanged", roomId, status })
-          return Option.some(result)
+          if (status) yield* bus.publish({ _tag: "RoomStatusChanged", roomId, status })
+          return result
         }
       )
 
@@ -123,6 +132,7 @@ export class Rooms extends Context.Service<Rooms, {
         configure,
         pin,
         remove,
+        refresh: (roomId) => transition(roomId, Effect.void),
         transition
       })
     })

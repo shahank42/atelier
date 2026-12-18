@@ -42,13 +42,13 @@ pub mod size {
 mod font {
     use rune::TextStyle;
 
-    pub const TITLE: TextStyle = TextStyle::new(15.0, 600.0);
-    pub const AUTHOR: TextStyle = TextStyle::new(14.0, 600.0);
-    pub const MESSAGE: TextStyle = TextStyle::new(14.0, 400.0);
+    pub const TITLE: TextStyle = TextStyle::new(17.0, 600.0);
+    pub const TIMESTAMP: TextStyle = TextStyle::new(11.0, 400.0);
+    pub const AUTHOR: TextStyle = TextStyle::new(15.0, 600.0);
+    pub const MESSAGE: TextStyle = TextStyle::new(15.0, 400.0);
     pub const BODY: TextStyle = TextStyle::new(13.0, 400.0);
     pub const LABEL: TextStyle = TextStyle::new(12.0, 500.0);
-    pub const TIMESTAMP: TextStyle = TextStyle::new(11.0, 400.0);
-    pub const SECTION: TextStyle = TextStyle::new(11.0, 500.0);
+    pub const SECTION: TextStyle = TextStyle::new(12.0, 600.0);
 }
 
 const ROW_RADIUS: f32 = 8.0;
@@ -68,10 +68,10 @@ impl Theme {
         let mut kit = Kit::neutral(dark);
         let (deep, base, layer, selected) = if dark {
             (
-                Color::srgb(0x080808),
-                Color::srgb(0x161616),
-                Color::srgb(0x202020),
-                kit.c.layer_02,
+                Color::srgb(0x171513),
+                Color::srgb(0x211F1D),
+                Color::srgb(0x2D2A27),
+                Color::srgb(0x403830),
             )
         } else {
             (
@@ -277,7 +277,7 @@ pub fn section(t: &Theme, label: impl Into<String>) -> El {
     styled(
         label.into().to_uppercase(),
         font::SECTION,
-        t.kit.c.text_faint,
+        t.kit.c.text_muted,
     )
 }
 
@@ -432,16 +432,61 @@ pub fn bubble(t: &Theme, content: El) -> El {
         .fill(t.kit.c.layer_02)
 }
 
+pub fn disclosure(t: &Theme, content: El) -> El {
+    if t.touch() {
+        content
+    } else {
+        content
+            .animated_changes()
+            .frame_motion(Spring::new(0.19, 0.0))
+    }
+}
+
 pub fn composer(t: &Theme, content: El) -> El {
-    let card = content
+    content
+        .key("composer-surface")
+        .clip_rounded(16.0)
         .radius(16.0)
         .fill(t.kit.c.layer_01)
-        .box_shadow(hairline(t.kit.c.border_muted));
-    if t.touch() {
-        card
-    } else {
-        card.animated_changes().frame_motion(RAIL_SPRING)
-    }
+        .box_shadow(hairline(t.kit.c.border_muted))
+}
+
+pub fn reply_card<H: Host>(t: &Theme, excerpt: String, clear: Intent) -> El {
+    row()
+        .w_full()
+        .min_w(0.0)
+        .center_y()
+        .gap(space::SM)
+        .pl(space::SM)
+        .pr(space::XS)
+        .py(space::XS)
+        .radius(10.0)
+        .fill(t.kit.c.layer_02)
+        .box_shadow(hairline(t.kit.c.border_muted))
+        .child(
+            el().w(2.5)
+                .h(26.0)
+                .radius(2.0)
+                .fill(t.kit.c.text_muted)
+                .shrink_by(0.0),
+        )
+        .child(
+            col()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .gap(1.0)
+                .child(label(t, "Replying to", Tone::Muted))
+                .child(body(t, excerpt, Tone::Strong).truncate()),
+        )
+        .child(icon_button::<H>(
+            t,
+            "clear-reply",
+            &icons::CLOSE,
+            "Remove quote",
+            true,
+            Action::Dispatch(clear),
+        ))
 }
 
 pub fn status(t: &Theme, status: Status) -> El {
@@ -511,7 +556,11 @@ pub fn room_avatar(t: &Theme, icon: &'static rune::Icon, side: f32) -> El {
         .shrink_by(0.0)
         .center()
         .radius(radius)
-        .fill(t.kit.c.layer_02)
+        .fill(if t.dark() {
+            Color::srgb(0x60422E)
+        } else {
+            Color::srgb(0xF1DCC5)
+        })
         .box_shadow(hairline(t.kit.c.border_muted))
         .child(glyph(t, icon, side * 0.48, Tone::Strong))
 }
@@ -540,7 +589,6 @@ fn discord_row(t: &Theme, key: String, grouped: bool, leading: El, content: El) 
         .px(inset)
         .py(if grouped { 3.0 } else { space::SM })
         .mt(if grouped { 0.0 } else { space::XS })
-        .hover(hover(t))
         .child(leading)
         .child(content)
 }
@@ -557,10 +605,7 @@ fn author_header(t: &Theme, name: &str, timestamp: &str) -> El {
     header
 }
 
-/// User message in the Discord-style chat feed: circular user PFP, display name + timestamp,
-/// and clean message body (grouped consecutive messages omit the avatar & header).
-pub fn user_message(t: &Theme, spec: ChatMessage<'_>, avatar: Option<&Pixels>) -> El {
-    let body_el = message(t, spec.body);
+fn feed_message(t: &Theme, spec: ChatMessage<'_>, leading: El, body_el: El) -> El {
     if spec.grouped {
         return discord_row(
             t,
@@ -574,54 +619,35 @@ pub fn user_message(t: &Theme, spec: ChatMessage<'_>, avatar: Option<&Pixels>) -
         .grow(1.0)
         .shrink()
         .min_w(0.0)
-        .gap(3.0)
+        .gap(5.0)
         .child(author_header(t, spec.author_name, spec.timestamp))
         .child(body_el);
-    discord_row(
-        t,
-        spec.key,
-        false,
-        user_avatar(t, spec.author_name, avatar, AVATAR_SIZE).mt(1.0),
-        content,
-    )
+    discord_row(t, spec.key, false, leading.mt(1.0), content)
+}
+
+/// User message in the Discord-style chat feed: circular user PFP, display name + timestamp,
+/// and clean message body (grouped consecutive messages omit the avatar & header).
+pub fn user_message(t: &Theme, spec: ChatMessage<'_>, avatar: Option<&Pixels>) -> El {
+    let body_el = message(t, spec.body.clone());
+    let leading = user_avatar(t, spec.author_name, avatar, AVATAR_SIZE);
+    feed_message(t, spec, leading, body_el)
 }
 
 /// Agent message in the Discord-style chat feed: circular room icon PFP, room name + timestamp,
 /// and full native GPU Markdown body.
 pub fn assistant_message(t: &Theme, spec: ChatMessage<'_>, room_icon: &'static rune::Icon) -> El {
-    let md = Markdown::new(spec.body)
+    let md = Markdown::new(spec.body.clone())
         .key(format!("{}-md", spec.key))
         .streaming(spec.streaming)
         .streaming_motion(false)
         .windowed(false)
-        .selectable(true)
+        .selectable(t.touch())
         .scroll_wide(true)
         .build(&t.kit)
         .w_full()
         .min_w(0.0);
-    if spec.grouped {
-        return discord_row(
-            t,
-            spec.key,
-            true,
-            el().w(AVATAR_SIZE).shrink_by(0.0),
-            md.grow(1.0).shrink(),
-        );
-    }
-    let content = col()
-        .grow(1.0)
-        .shrink()
-        .min_w(0.0)
-        .gap(3.0)
-        .child(author_header(t, spec.author_name, spec.timestamp))
-        .child(md);
-    discord_row(
-        t,
-        spec.key,
-        false,
-        room_avatar(t, room_icon, AVATAR_SIZE).mt(1.0),
-        content,
-    )
+    let leading = room_avatar(t, room_icon, AVATAR_SIZE);
+    feed_message(t, spec, leading, md)
 }
 
 /// Attaches a native overlay scroll bar to a vertical scroll viewport.
@@ -690,6 +716,8 @@ pub fn toast_notice<H: Host>(t: &Theme, message: &str, dismiss: Intent, layer: &
 pub fn thinking_row(t: &Theme, detail: String) -> El {
     row()
         .key("thread-thinking")
+        .pl(if t.touch() { space::LG } else { space::XL } + AVATAR_SIZE + AVATAR_GAP)
+        .pr(space::LG)
         .w_full()
         .center_y()
         .gap(space::SM)
@@ -698,36 +726,314 @@ pub fn thinking_row(t: &Theme, detail: String) -> El {
         .child(body(t, detail, Tone::Faint))
 }
 
-/// Compact read-only subagent list item for the right side panel — no internal prompts or output.
-pub fn subagent_row(t: &Theme, key: String, name: &str, state: Status) -> El {
-    let detail = match state {
-        Status::Working => "Working",
-        Status::Done => "Done",
-        Status::Failed => "Failed",
-        _ => "",
+pub enum TaskPlace {
+    Panel { show_status: bool },
+    Conversation(String),
+    Draft(String),
+}
+
+pub fn task_row<H: Host>(
+    t: &Theme,
+    task: &client_core::Subagent,
+    selected: bool,
+    place: TaskPlace,
+) -> El {
+    let panel = matches!(place, TaskPlace::Panel { .. });
+    use client_core::SubagentStatus::*;
+    let state = match task.status {
+        Failed | Unknown | NeedsInput => Status::Failed,
+        Working | Pending | Blocked => Status::Working,
+        Done => Status::Done,
+        Cancelled => Status::Idle,
     };
+    let status = task.status.label();
+    let action = if selected { "Remove" } else { "Attach" };
+    let name = &task.name;
+    let draft = matches!(place, TaskPlace::Draft(_));
+    let compact = matches!(place, TaskPlace::Panel { show_status: false });
+    let mut line = row()
+        .w_full()
+        .min_w(0.0)
+        .center_y()
+        .gap(space::SM)
+        .min_h(if t.touch() { size::TOUCH } else { 34.0 })
+        .px(if panel || draft { space::MD } else { space::SM });
+    if !panel {
+        line = line.child(status_dot(t, state));
+    }
+    line = line.child(
+        styled(
+            name,
+            if draft || (panel && !selected) {
+                font::BODY
+            } else {
+                font::AUTHOR
+            },
+            t.kit.c.text_base,
+        )
+        .truncate()
+        .grow(1.0)
+        .min_w(0.0)
+        .shrink(),
+    );
+    if !compact {
+        line = line.child(label(t, status, Tone::Muted).shrink_by(0.0));
+    }
+    let key = match place {
+        TaskPlace::Panel { .. } => return line.child(status_dot(t, state)),
+        TaskPlace::Draft(key) | TaskPlace::Conversation(key) => key,
+    };
+    if draft {
+        line = line.child(glyph(t, &icons::CLOSE, 14.0, Tone::Muted));
+    }
+    let id = task.id.clone();
+    let row = line
+        .key(key)
+        .radius(if draft { 10.0 } else { ROW_RADIUS })
+        .fill(if draft || selected {
+            t.kit.c.layer_02
+        } else {
+            t.kit.c.layer_01
+        })
+        .hover(hover(t))
+        .press(t.kit.c.pressed)
+        .press_motion(Anim::INSTANT, Anim::INSTANT)
+        .label(format!("{action} {name}, {status}"))
+        .on_press(move |h: &mut H, tx: &mut rune::Tx| {
+            h.dispatch(Intent::ToggleTask(id.clone()));
+            if !h.model().agents_open {
+                tx.focus("composer", false)
+            }
+        });
+    if draft {
+        row.box_shadow(hairline(t.kit.c.border_muted))
+    } else {
+        row
+    }
+}
+
+pub fn message_details(t: &Theme) -> El {
+    let inset = if t.touch() { space::LG } else { space::XL };
+    col()
+        .w_full()
+        .min_w(0.0)
+        .items_start()
+        .gap(space::XS)
+        .pt(space::LG)
+        .pl(inset + AVATAR_SIZE * 0.5)
+        .pr(inset)
+}
+pub fn replyable<H: Host>(t: &Theme, content: El, key: &str, intent: Intent) -> El {
+    swipe_reply::<H>(
+        key,
+        row()
+            .w_full()
+            .min_w(0.0)
+            .items_start()
+            .hover(hover(t))
+            .child(content.shrink().min_w(0.0)),
+        intent,
+    )
+}
+
+#[derive(Clone)]
+struct SwipeState {
+    offset: rune::Live<[f32; 2]>,
+    accum: std::rc::Rc<std::cell::Cell<f32>>,
+    fired: std::rc::Rc<std::cell::Cell<bool>>,
+}
+
+fn swipe_state(key: &str) -> SwipeState {
+    use std::cell::{Cell, RefCell};
+    use std::collections::HashMap;
+    use std::rc::Rc;
+    thread_local! {
+        static STATES: RefCell<HashMap<String, SwipeState>> = RefCell::new(HashMap::new());
+    }
+    STATES.with(|map| {
+        let mut map = map.borrow_mut();
+        if map.len() > 256 {
+            map.clear();
+        }
+        map.entry(key.to_owned())
+            .or_insert_with(|| SwipeState {
+                offset: rune::Live::new([0.0_f32, 0.0]),
+                accum: Rc::new(Cell::new(0.0)),
+                fired: Rc::new(Cell::new(false)),
+            })
+            .clone()
+    })
+}
+
+pub fn swipe_reply<H: Host>(key: &str, content: El, intent: Intent) -> El {
+    let st = swipe_state(key);
+    let offset = st.offset.clone();
+    let wheel_offset = st.offset;
+    let wheel_intent = intent.clone();
+    let wheel_accum = st.accum;
+    let wheel_fired = st.fired;
+    let inner = content
+        .live_offset(offset.smooth_with(Spring::new(0.18, 0.0)))
+        .touch_drag_axis(true)
+        .claims_drag_axis(true)
+        .drag_threshold(8.0)
+        .on_drag::<H>(move |host, d, tx| {
+            let right = d.dx > d.dy.abs();
+            if d.phase == rune::Phase::Up {
+                offset.set([0.0, 0.0]);
+                if !d.cancelled() && right && d.dx >= 56.0 {
+                    host.dispatch(intent.clone());
+                    tx.focus("composer", false);
+                } else {
+                    tx.live_only();
+                }
+            } else {
+                let x = if right {
+                    96.0 * (1.0 - (-d.dx.max(0.0) / 96.0).exp())
+                } else {
+                    0.0
+                };
+                offset.snap([x, 0.0]);
+                tx.live_only();
+            }
+        })
+        .on_wheel::<H>(move |host, ev, tx| {
+            if ev.momentum {
+                if wheel_accum.get() > 0.0 || wheel_fired.get() {
+                    wheel_accum.set(0.0);
+                    wheel_fired.set(false);
+                    wheel_offset.set([0.0, 0.0]);
+                    tx.live_only();
+                }
+                return false;
+            }
+            if ev.phase == rune::GesturePhase::Began {
+                wheel_accum.set(0.0);
+                wheel_fired.set(false);
+            }
+            if ev.phase == rune::GesturePhase::Ended || ev.cancelled {
+                let acc = wheel_accum.replace(0.0);
+                let fired = wheel_fired.replace(false);
+                if acc > 0.0 || fired {
+                    wheel_offset.set([0.0, 0.0]);
+                    if !ev.cancelled && !fired && acc >= 44.0 {
+                        host.dispatch(wheel_intent.clone());
+                        tx.focus("composer", false);
+                    } else {
+                        tx.live_only();
+                    }
+                    return true;
+                }
+                return false;
+            }
+            // Once this gesture has already triggered a reply, ignore remaining movement
+            // so the row springs smoothly back to 0 without snapping back out.
+            if wheel_fired.get() {
+                tx.live_only();
+                return true;
+            }
+            // Horizontal trackpad swipe (ignore vertical scrolls so the thread scrolls normally).
+            if ev.dx.abs() <= ev.dy.abs() && wheel_accum.get() == 0.0 {
+                return false;
+            }
+            let next = (wheel_accum.get() + ev.dx).max(0.0);
+            wheel_accum.set(next);
+            if next >= 56.0 {
+                wheel_fired.set(true);
+                wheel_accum.set(0.0);
+                wheel_offset.set([0.0, 0.0]);
+                host.dispatch(wheel_intent.clone());
+                tx.focus("composer", false);
+            } else if next == 0.0 {
+                wheel_offset.set([0.0, 0.0]);
+                tx.live_only();
+            } else {
+                let x = 96.0 * (1.0 - (-next / 96.0).exp());
+                wheel_offset.snap([x, 0.0]);
+                tx.live_only();
+            }
+            true
+        });
+    el().w_full().min_w(0.0).clip_rounded(0.0).child(inner)
+}
+
+pub fn panel_task<H: Host>(
+    t: &Theme,
+    a: &client_core::Subagent,
+    header: El,
+    body: Option<El>,
+    selected: bool,
+) -> El {
+    let id = a.id.clone();
+    let body_key = format!("subagent-body-{}", id.as_str());
+    let slot = col().key(body_key).w_full().min_w(0.0).clip_rounded(0.0);
+    let slot = if let Some(body) = body {
+        slot.child(body)
+    } else {
+        slot.h(0.0)
+    };
+    col()
+        .key(format!("subagent-{}", id.as_str()))
+        .w_full()
+        .min_w(0.0)
+        .label(format!(
+            "{} {}, {}",
+            if selected { "Remove" } else { "Attach" },
+            a.name,
+            a.status.label()
+        ))
+        .hover(hover(t))
+        .press(t.kit.c.pressed)
+        .on_press(move |h: &mut H| {
+            h.dispatch(Intent::ToggleTask(id.clone()));
+        })
+        .radius(CARD_RADIUS)
+        .clip_rounded(CARD_RADIUS)
+        .fill(t.kit.c.layer_01)
+        .box_shadow(hairline(if selected {
+            t.kit.c.border_strong
+        } else {
+            t.kit.c.border_muted
+        }))
+        .child(header)
+        .child(disclosure(t, slot))
+}
+
+pub fn quote_link<H: Host>(
+    t: &Theme,
+    key: String,
+    author: &str,
+    text: String,
+    target: String,
+) -> El {
     row()
         .key(key)
         .w_full()
-        .h(t.row_height())
-        .px(space::SM)
-        .center_y()
-        .justify_between()
+        .min_w(0.0)
         .gap(space::SM)
+        .center_y()
         .radius(ROW_RADIUS)
         .child(
-            row()
-                .center_y()
-                .gap(space::SM)
-                .grow(1.0)
-                .shrink()
-                .min_w(0.0)
-                .child(status_dot(t, state))
-                .child(styled(name, font::BODY, t.kit.c.text_base).truncate()),
+            el().w(AVATAR_SIZE * 0.5 + AVATAR_GAP - space::SM)
+                .h(11.0)
+                .mt(7.0)
+                .border_sides([1.5, 0.0, 0.0, 1.5], t.kit.c.text_faint),
         )
-        .child(label(t, detail, Tone::Faint))
+        .hover(hover(t))
+        .press(t.kit.c.pressed)
+        .press_motion(Anim::INSTANT, Anim::INSTANT)
+        .label(format!("Show original: {author} · {text}"))
+        .child(
+            styled(author, font::LABEL, t.kit.c.text_base)
+                .truncate()
+                .shrink(),
+        )
+        .child(label(t, text, Tone::Muted).truncate().shrink())
+        .on_press(move |_: &mut H, tx: &mut rune::Tx| {
+            tx.scroll_center_in("thread", target.clone());
+            tx.live_only();
+        })
 }
-
 /// Selectable chip for choosing a preset free AI model in Settings.
 pub fn model_chip<H: Host>(
     t: &Theme,
@@ -871,7 +1177,7 @@ pub fn button<H: Host>(
 ) -> El {
     let variant = match kind {
         ButtonKind::Primary => ButtonVariant::Submit,
-        ButtonKind::Quiet => ButtonVariant::Ghost,
+        ButtonKind::Quiet => ButtonVariant::Outline,
         ButtonKind::Danger => ButtonVariant::Danger,
     };
     let button = Button::new(name)
@@ -1151,15 +1457,24 @@ pub fn segmented<H: Host, T: Copy + PartialEq + 'static>(
 ) -> El {
     let labels: Vec<&str> = options.iter().map(|(_, name)| *name).collect();
     let selected = options.iter().position(|(value, _)| *value == current);
-    let control = SegmentedControl::new(&labels, selected)
-        .fit()
+    let control = SegmentedControl::new(&labels, selected);
+    let control = if t.touch() {
+        control.width(None)
+    } else {
+        control.fit()
+    };
+    let control = control
         .on_pick(move |host: &mut H, index, _| {
             if let Some((value, _)) = options.get(index) {
                 host.dispatch(to_intent(*value));
             }
         })
         .build(&t.kit);
-    row().key(key).child(control)
+    if t.touch() {
+        row().w_full().min_w(0.0).key(key).child(control)
+    } else {
+        row().key(key).child(control)
+    }
 }
 
 pub struct DialogSpec<'a> {
@@ -1457,8 +1772,13 @@ pub fn icon_button<H: Host>(
     enabled: bool,
     action: Action,
 ) -> El {
+    let variant = if matches!(action, Action::Submit(Draft::Composer, _)) {
+        rune_kit::IconButtonVariant::Submit
+    } else {
+        rune_kit::IconButtonVariant::Ghost
+    };
     let button = rune_kit::IconButton::new(icon)
-        .variant(rune_kit::IconButtonVariant::Ghost)
+        .variant(variant)
         .label(name)
         .disabled(!enabled);
     // Touch screens get no hover help: a tap would leave the tooltip up.
@@ -1529,7 +1849,7 @@ pub fn icon_text_button<H: Host>(
 ) -> El {
     let variant = match kind {
         ButtonKind::Primary => ButtonVariant::Submit,
-        ButtonKind::Quiet => ButtonVariant::Ghost,
+        ButtonKind::Quiet => ButtonVariant::Outline,
         ButtonKind::Danger => ButtonVariant::Danger,
     };
     let button = Button::new(name)

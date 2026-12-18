@@ -1,3 +1,5 @@
+import { captureStreams } from "./front-desk-streams.ts"
+import { captureFrontDesk } from "./front-desk-gallery.ts"
 import { mkdirSync, mkdtempSync, readFileSync, copyFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -57,7 +59,7 @@ try {
   const prefs = join(work, "prefs.json")
   const desktop = (label: string, args: string[]): void => {
     const run = Bun.spawnSync([join(root, "client/target/debug/atelier-desktop"), ...args], {
-      env: { ...process.env, ATELIER_API: api, ATELIER_PREFS: prefs },
+      env: { ...process.env, ATELIER_API: api, ATELIER_PREFS: args.includes("--snap") && args.some(path => path.includes("/front-desk/")) ? join(work,"gallery-prefs.json") : prefs },
       stdio: ["ignore", "inherit", "inherit"]
     })
     if (run.exitCode !== 0) fail(`${label} run exited with ${run.exitCode}`)
@@ -85,7 +87,7 @@ try {
     garden.name,
     "New room",
     "Settings",
-    "Threads",
+    "Agents",
     "Widgets",
     "No agents running",
     greeting,
@@ -179,8 +181,8 @@ try {
   phoneStep("phone-room-menu", [...phoneRooms, "--script", script("phone-long-press.json")], [/Delete/])
   phoneStep("phone-settings", [...phoneRooms, "--script", script("phone-settings.json")], ["Settings"])
   phoneStep("phone-settings-back", [...phoneRooms, "--script", script("phone-settings-back.json")], ["New room", "Settings"])
-  phoneStep("phone-agents", [...phoneRooms, "--script", script("phone-agents.json")], ["Threads", "Widgets", "No agents running"])
-  phoneStep("phone-medium-agents", ["--size", "800x900", "--script", script("phone-agents.json")], ["New room", "Threads", "No agents running"])
+  phoneStep("phone-agents", [...phoneRooms, "--script", script("phone-agents.json")], ["Agents", "Widgets", "No agents running"])
+  phoneStep("phone-medium-agents", ["--size", "800x900", "--script", script("phone-agents.json")], ["New room", "Agents", "No agents running"])
 
   // Motion gate: nothing may move. rune flags the frame a menu, dialog or panel lands in as
   // "animating" even when it lands whole, and its tree reports targets rather than what is drawn,
@@ -290,6 +292,13 @@ try {
   for (const name of ["phone-rooms", "phone-back", "phone-room", "phone-new-room", "phone-room-menu", "phone-settings", "phone-settings-back", "phone-agents", "phone-medium-agents"]) {
     copyFileSync(join(work, `${name}.png`), join(artifacts, `${name}.png`))
   }
+  await captureStreams(api, artifacts, work)
+  const fixture = await fetch(api + "/rooms", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ name: "Personal", purpose: "Plan my week" })
+  })
+  if (!fixture.ok) fail("Could not create gallery room")
+  captureFrontDesk(work, artifacts, (await fixture.json() as Room).id, desktop)
   process.stdout.write("desktop e2e: ok (screenshots at .artifacts/desktop-*.png)\n")
 } finally {
   server.kill()

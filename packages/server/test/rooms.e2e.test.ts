@@ -71,8 +71,6 @@ test("rooms persist messages, isolate rooms, and walk the ready/working lifecycl
     expect(sent.author).toBe("you")
     expect(byName(yield* api.rooms.list(), "Garden").status).toBe("working")
 
-    const busy = yield* api.frontDesk.send({ params: { roomId: garden.id }, payload: { body: "Also basil" } }).pipe(Effect.flip)
-    expect(busy._tag).toBe("RoomBusy")
 
     yield* gate.open
     const seen = yield* Fiber.join(events)
@@ -95,6 +93,9 @@ test("rooms persist messages, isolate rooms, and walk the ready/working lifecycl
 
     yield* gate.close
     yield* api.frontDesk.send({ params: { roomId: garden.id }, payload: { body: "Water on Sundays" } })
+    const payload = { body: "Also basil", requestId: "basil" }
+    const second = yield* api.frontDesk.send({ params: { roomId: garden.id }, payload })
+    expect(yield* api.frontDesk.send({ params: { roomId: garden.id }, payload })).toEqual(second)
     expect(byName(yield* api.rooms.list(), "Garden").status).toBe("working")
     return garden
   })))
@@ -119,6 +120,8 @@ test("rooms persist messages, isolate rooms, and walk the ready/working lifecycl
       "Plant tomatoes in May",
       "reply from Garden",
       "Water on Sundays",
+      "Also basil",
+      "reply from Garden",
       "reply from Garden"
     ])
 

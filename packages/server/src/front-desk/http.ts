@@ -7,6 +7,6 @@ export const FrontDeskHttp = HttpApiBuilder.group(AtelierApi, "frontDesk", Effec
   const frontDesk = yield* FrontDesk
   return handlers.handleAll({
     messages: ({ params }) => frontDesk.messages(params.roomId),
-    send: ({ params, payload }) => frontDesk.send(params.roomId, payload.body)
+    send: ({ params, payload }) => frontDesk.send(params.roomId, payload)
   })
 }))

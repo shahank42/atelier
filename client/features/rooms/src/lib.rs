@@ -69,7 +69,11 @@ fn room_rows<H: Host>(
 
     let row_theme = Rc::new(Theme::new(dark, size_class));
     let list = col()
-        .key("rooms")
+        .key(if ordered.first().is_some_and(|r| r.pinned) {
+            "rooms-pinned"
+        } else {
+            "rooms"
+        })
         .w_full()
         .min_w(0.0)
         .gap(2.0)

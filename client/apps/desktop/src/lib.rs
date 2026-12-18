@@ -21,6 +21,7 @@ use ui::{
 };
 
 const APPEARANCE: &str = "appearance";
+const DISMISSALS: &str = "dismissed_tasks";
 const ZOOM: &str = "zoom";
 const RAIL_WIDTH: &str = "rail_width";
 const PANEL_WIDTH: &str = "panel_width";
@@ -34,6 +35,8 @@ pub struct State {
     local: String,
     idea: TextEdit,
     composer: TextEdit,
+    composer_room: Option<client_core::RoomId>,
+    saved_composers: std::collections::HashMap<client_core::RoomId, TextEdit>,
     email: TextEdit,
     password: TextEdit,
     ai_api_key: TextEdit,
@@ -66,6 +69,7 @@ impl Default for State {
             std::env::var("ATELIER_PREFS").map_or_else(|_| Prefs::open("atelier"), Prefs::at);
         let profile: Profile = prefs.get(PROFILE).unwrap_or_default();
         let mut model = Model {
+            dismissed: prefs.get(DISMISSALS).unwrap_or_default(),
             appearance: prefs.get(APPEARANCE).unwrap_or_default(),
             zoom: prefs
                 .get::<f32>(ZOOM)
@@ -88,6 +92,8 @@ impl Default for State {
             local: base.clone(),
             idea: TextEdit::new(""),
             composer: TextEdit::new(""),
+            composer_room: None,
+            saved_composers: Default::default(),
             email: TextEdit::new(""),
             password: TextEdit::new(""),
             ai_api_key: TextEdit::new(""),
@@ -121,6 +127,31 @@ impl State {
     }
 
     fn run(&mut self, cmds: Vec<Cmd>) {
+        if cmds.iter().any(|c| matches!(c, Cmd::Reconnect(..))) {
+            self.saved_composers.clear();
+            self.composer_room = None;
+            self.composer = TextEdit::new("");
+        }
+        if self.composer_room != self.model.selected {
+            let next = self
+                .model
+                .selected
+                .as_ref()
+                .and_then(|id| self.saved_composers.remove(id))
+                .unwrap_or_else(|| TextEdit::new(""));
+            let previous = std::mem::replace(&mut self.composer, next);
+            if let Some(room) = self.composer_room.take() {
+                self.saved_composers.insert(room, previous);
+            }
+            self.composer_room = self.model.selected.clone();
+            self.saved_composers
+                .retain(|id, _| self.model.rooms.iter().any(|r| &r.id == id));
+        }
+        if self.model.page == Page::Rooms
+            && (self.size.get() == SizeClass::Expanded || self.model.agents_open)
+        {
+            self.model.mark_seen();
+        }
         for cmd in cmds {
             let Some(cmd) = self.local(cmd) else {
                 continue;
@@ -148,10 +179,13 @@ impl State {
                         Msg::RoomCreated(api.create_room(&name, &purpose))
                     }
                     Cmd::CreateOnboardingRoom => Msg::RoomCreated(api.create_onboarding_room()),
-                    Cmd::Send(room, body) => Msg::Sent(api.send(&room, &body)),
+                    Cmd::Send(room, body) => {
+                        Msg::Sent(body.request_id.clone(), api.send(&room, &body))
+                    }
                     Cmd::PinRoom(room, pinned) => Msg::RoomPinned(api.pin_room(&room, pinned)),
                     Cmd::DeleteRoom(room) => Msg::RoomDeleted(room.clone(), api.delete_room(&room)),
                     Cmd::SaveAppearance(_)
+                    | Cmd::SaveDismissals
                     | Cmd::SaveZoom(_)
                     | Cmd::SaveLayout(..)
                     | Cmd::SaveProfile(_)
@@ -178,6 +212,7 @@ impl State {
         }
         let saved = match &cmd {
             Cmd::SaveAppearance(appearance) => Some(self.prefs.set(APPEARANCE, appearance)),
+            Cmd::SaveDismissals => Some(self.prefs.set(DISMISSALS, &self.model.dismissed)),
             Cmd::SaveZoom(zoom) => Some(self.prefs.set(ZOOM, zoom)),
             Cmd::SaveLayout(rail, panel) => Some(
                 self.prefs
@@ -501,6 +536,12 @@ fn back_intent(model: &Model, size: SizeClass) -> Option<Intent> {
     }
     if model.page == Page::Settings {
         return Some(Intent::CloseSettings);
+    }
+    if model
+        .references()
+        .is_some_and(|draft| draft.reply_to.is_some())
+    {
+        return Some(Intent::ClearReply);
     }
     if size == SizeClass::Compact && model.screen == Screen::Room {
         return Some(Intent::ShowRooms);

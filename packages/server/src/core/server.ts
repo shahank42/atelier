@@ -1,3 +1,4 @@
+import { deadlineMonitor } from "../decisions/decisions.ts"
 import { BunHttpPlatform, BunHttpServer, BunServices } from "@effect/platform-bun"
 import { AtelierApi } from "@atelier/protocol"
 import { Config, Context, Duration, Effect, Layer } from "effect"
@@ -24,7 +25,7 @@ import { migrations } from "./migrations.ts"
 
 const Database = databaseLayer(migrations)
 
-const CoreStore = Layer.mergeAll(AiSettingsStore.layer, Subagents.layer).pipe(
+const CoreStore = Layer.mergeAll(AiSettingsStore.layer, Subagents.layer, deadlineMonitor).pipe(
   Layer.provideMerge(Rooms.layer),
   Layer.provideMerge(EventBus.layer),
   Layer.provideMerge(Database)

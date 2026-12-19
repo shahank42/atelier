@@ -44,9 +44,9 @@ export function captureFrontDesk(work: string, artifacts: string, room: string, 
     seed(tasks, answer, quoted)
     const base = join(dir,id)
     const events: object[] = ["room-0", ...taps].map((key,i) => ({ t: 0.1+i*0.4, type:"tap", key, wait_s:8 }))
-    if (["swipe-reply","escape-reply","reply-section","short-drag","left-drag","draft-quote","reply-all","remove-quote"].includes(id)) {
+    if (["swipe-reply","escape-reply","short-drag","left-drag","draft-quote","reply-all","remove-quote"].includes(id)) {
       const dx = id === "short-drag" ? 24 : id === "left-drag" ? -80 : 80
-      events.push({t:0.3,type:"drag",dx,dy:1,dur:0.2,key:id==="reply-section"?"reference-answer-t1":"msg-1",wait_s:8})
+      events.push({t:0.3,type:"drag",dx,dy:1,dur:0.2,key:"msg-1",wait_s:8})
       if (id === "remove-quote") events.push({t:1.0,type:"tap",key:"clear-reply",wait_s:8})
       if (id === "escape-reply") events.push({t:0.9,type:"key",name:"Escape"})
     }
@@ -62,7 +62,6 @@ export function captureFrontDesk(work: string, artifacts: string, room: string, 
     for (const text of expected) if (!raw.includes(text)) throw Error(id+" missing "+text)
     if (!quoted && raw.includes("quote-answer")) throw Error(id+" echoed the adjacent prompt")
     if (id.endsWith("-drag") && raw.includes("clear-reply")) throw Error(id+" selected a reply")
-    if (id === "reply-section" && raw.includes("attachment-t0")) throw Error("Section swipe attached both tasks")
     if (id === "escape-reply" && raw.includes("clear-reply")) throw Error("Escape left the quote open")
     if (id === "needs_input-selected" && (raw.includes("Confirm-t0") || raw.includes("Decline-t0"))) throw Error("A freeform question offered approval")
     cases.push({id,expected})
@@ -72,42 +71,34 @@ export function captureFrontDesk(work: string, artifacts: string, room: string, 
 <main>${cases.map(({id: name,expected: checks})=>`<article><h3>${name.replaceAll("-"," ")}</h3><a href="${name}.png"><img src="${name}.png"></a><p>${checks.join(" · ")} · <a href="${name}.json">UI tree</a></p></article>`).join("")}</main>`)
   }
   try {
-    shot("empty",[],["No agents running"],[],"")
+    shot("empty",[],["Nothing yet"],[],"")
     for (const status of Object.keys(states) as SubagentStatus[]) {
       const [label,reason] = states[status]
       const tasks: Task[] = [[meal[0],status,reason]]
-      shot(status,tasks,[meal[0],label])
-      shot(status+"-selected",tasks,[label,"Remove Weekly meal plan"],["subagent-t0"])
+      shot(status,tasks,[meal[0]])
+      // Opening an agent shows its thread: "<room> · <status>" under its name.
+      shot(status+"-selected",tasks,[meal[0],"Personal · "+label,"Back to the room"],["reference-answer-t0"])
     }
-    shot("stacked",[meal,shopping],["Remove Weekly meal plan","Remove Grocery list"],["subagent-t0","subagent-t1"])
-    shot("remove",[meal,shopping],["Attach Weekly meal plan","Remove Grocery list"],["subagent-t0","subagent-t1","subagent-t0"])
     shot("draft-text",[meal],["Make it vegetarian"])
-    shot("draft-attached",[meal],["Make it vegetarian","attachment-t0"],["subagent-t0"])
-    shot("draft-quote",[meal],["Replying to","Make it vegetarian"])
-    shot("reference",[meal],["attachment-t0"],["reference-answer-t0"])
-    shot("reply-section",[meal,shopping],["Replying to"])
-    shot("reply-all",[meal,shopping],["Replying to"])
-    shot("remove-attachment",[meal],["Attach Weekly meal plan"],["subagent-t0","attachment-t0"])
+    shot("draft-attached",[meal],["Make it vegetarian","Message this agent"],["subagent-t0"])
+    shot("draft-target",[meal],["To Weekly meal plan","Message this agent"],["subagent-t0","agent-thread-back"])
+    shot("draft-quote",[meal],["composer-context","Make it vegetarian"])
+    shot("reference",[meal],["Started from your message"],["reference-answer-t0"])
+    shot("reply-all",[meal,shopping],["composer-context"])
     shot("short-drag",[meal],["msg-1"])
     shot("left-drag",[meal],["msg-1"])
     shot("swipe-reply",[meal],["clear-reply"])
-    shot("escape-reply",[meal],["attachment-t0"])
-    shot("remove-quote",[meal],["attachment-t0"])
+    shot("escape-reply",[meal],["msg-1"])
+    shot("remove-quote",[meal],["msg-1"])
     shot("jump-to-original",[meal],["Show original"],["quote-answer"],"The plan is ready.",true)
-    shot("shared-status",[meal,shopping],["The grocery list is ready."],["subagent-t0","subagent-t1","send","msg-3"])
     shot("decision",[travel],["Confirm","Decline"],["subagent-t0"])
-    shot("declined",[travel],["Declined."],["subagent-t0","Decline-t0","msg-3"])
-    shot("cancel",[meal],["Cancelled"],["subagent-t0","Cancel-t0","msg-3"])
-    shot("status-read",[shopping],["The grocery list is ready."],["subagent-t0","send","msg-3"])
+    shot("declined",[travel],["Declined."],["subagent-t0","Decline-t0","agent-thread-back","msg-3"])
+    shot("cancel",[meal],["Cancelled"],["subagent-t0","Cancel-t0","agent-thread-back","msg-3"])
+    shot("status-read",[shopping],["The grocery list is ready."],["reference-answer-t0","send","agent-thread-back","msg-3"])
     shot("quoted-follow-up",[meal,shopping],["Show original","The total is ₹6,000."],[],"The total is ₹6,000.",true)
     shot("urgent",[travel],["Show original","The fare expires in ten minutes."],[],"The fare expires in ten minutes.",true)
-    shot("attention",[travel,meal,shopping],["Needs attention","Working","Completed"])
+    shot("attention",[travel,meal,shopping],[travel[0],"Working","Settled"])
     shot("widgets",[travel],["No widgets yet"],["right-panel-tabs-1"])
-    const past = Array.from({length:7},(_,i):Task=>["Weekly plan "+(i+1),"done","Ready"])
-    shot("history",past,["History"])
-    shot("history-open",past,["Hide history","Weekly plan 7"],["history"])
-    shot("history-reference",past,["attachment-t5"],["history","subagent-t5"])
-    shot("overflow",past,["attachment-t0","attachment-t4"],past.slice(0,5).map((_,i)=>"subagent-t"+i))
     const samples: [string, Task, string][] = [
       ["clarification",meal,"Which meal plan should I change?"],
       ["partial",meal,"The groceries cost ₹2,800. I’m still checking the plan."],
@@ -127,11 +118,7 @@ export function captureFrontDesk(work: string, artifacts: string, room: string, 
     ]
     for (const [id,task,body] of samples) shot(id,[task],[body],[ ],body,true)
     const ten = Array.from({length:10},(_,i):Task=>["Plan "+(i+1),i<5?"failed":i<8?"needs_input":"done","Check details"])
-    shot("ten-outcomes",ten,["Needs attention","Plan 1"])
-    const failed: Task[] = [["Failed plan","failed","Try again"]]
-    shot("dismiss",failed,["History","attachment-t0"],["subagent-t0","dismiss-t0"])
-    shot("dismiss-restart",failed,["Hide history","Restore"],["history","subagent-t0"])
-    shot("restore",failed,["Needs attention","Dismiss"],["history","subagent-t0","dismiss-t0"])
+    shot("ten-outcomes",ten,["Plan 1","Settled"])
     if (db.query("SELECT id FROM messages WHERE room_id=?").all(room).length!==2) throw Error("unexpected background messages")
     writeFileSync(join(dir,"manifest.json"),JSON.stringify(cases,null,2))
   } finally { db.close() }

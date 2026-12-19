@@ -1,5 +1,6 @@
 import { captureStreams } from "./front-desk-streams.ts"
 import { captureFrontDesk } from "./front-desk-gallery.ts"
+import { captureRedesign } from "./ui-gallery.ts"
 import { mkdirSync, mkdtempSync, readFileSync, copyFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -89,7 +90,7 @@ try {
     "Settings",
     "Agents",
     "Widgets",
-    "No agents running",
+    "Nothing yet",
     greeting,
     "Keep track of the garden"
   ]) {
@@ -181,8 +182,8 @@ try {
   phoneStep("phone-room-menu", [...phoneRooms, "--script", script("phone-long-press.json")], [/Delete/])
   phoneStep("phone-settings", [...phoneRooms, "--script", script("phone-settings.json")], ["Settings"])
   phoneStep("phone-settings-back", [...phoneRooms, "--script", script("phone-settings-back.json")], ["New room", "Settings"])
-  phoneStep("phone-agents", [...phoneRooms, "--script", script("phone-agents.json")], ["Agents", "Widgets", "No agents running"])
-  phoneStep("phone-medium-agents", ["--size", "800x900", "--script", script("phone-agents.json")], ["New room", "Agents", "No agents running"])
+  phoneStep("phone-agents", [...phoneRooms, "--script", script("phone-agents.json")], ["Agents", "Widgets", "Nothing yet"])
+  phoneStep("phone-medium-agents", ["--size", "800x900", "--script", script("phone-agents.json")], ["New room", "Agents", "Nothing yet"])
 
   // Motion gate: nothing may move. rune flags the frame a menu, dialog or panel lands in as
   // "animating" even when it lands whole, and its tree reports targets rather than what is drawn,
@@ -299,6 +300,8 @@ try {
   })
   if (!fixture.ok) fail("Could not create gallery room")
   captureFrontDesk(work, artifacts, (await fixture.json() as Room).id, desktop)
+  const screens = await captureRedesign(api, work, artifacts, join(root, "client/target/debug/atelier-desktop"))
+  process.stdout.write(`desktop e2e: ${screens.length} redesign screens at .artifacts/ui/\n`)
   process.stdout.write("desktop e2e: ok (screenshots at .artifacts/desktop-*.png)\n")
 } finally {
   server.kill()

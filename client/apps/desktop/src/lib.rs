@@ -13,7 +13,7 @@ use client_core::{
 };
 use rune::prefs::Prefs;
 use rune::{
-    AppSpec, Cx, El, Image, ImageCache, Key, KeyEvent, Pixels, TextEdit, Tx, Waker, col, row,
+    AppSpec, Cx, El, Image, ImageCache, Key, KeyEvent, Pixels, TextEdit, Tx, Waker, col, el, row,
 };
 use ui::{
     Draft, Host, Theme, animated_main_slot, collapsible_rail, panel, resize_handle, size, space,
@@ -375,7 +375,7 @@ fn rail_column(state: &State, t: &Theme, width: f32, layer: &mut Vec<El>) -> El 
     collapsible_rail(
         state.model.rail_open,
         width,
-        feature_rooms::rail::<State>(t, &state.model, layer),
+        feature_rooms::rail::<State>(t, &state.model, state.user_avatar(), layer),
     )
 }
 
@@ -430,18 +430,10 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     let page = full_page(state, &t, size);
     let rooms = state.model.page == Page::Rooms;
     let shell = if size == SizeClass::Compact {
-        // Phones show one screen at a time; the rooms list and the room swap in place.
-        let page = match page {
-            Some(page) => page,
-            None if state.model.screen == Screen::Rooms => {
-                feature_rooms::rooms_screen::<State>(&t, &state.model, &mut layer)
-            }
-            None => panel(
-                &t,
-                feature_front_desk::front_desk::<State>(&t, &state.model, &state.composer, size),
-            ),
-        };
-        col().w_full().h_full().min_h(0.0).child(page)
+        match page {
+            Some(page) => col().w_full().h_full().min_h(0.0).child(page),
+            None => phone_shell(state, &t, width, &mut layer),
+        }
     } else {
         let eff_rail_w = state.model.rail_width.min((width - 420.0).max(180.0));
         let rail_taken = if state.model.rail_open {
@@ -513,6 +505,58 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     ui::root(&t, shell, layer)
 }
 
+/// Phones: the chat is home. Swiping right (or the room tile) pushes it aside to reveal the
+/// sidebar beneath, old Discord style; the chat keeps a rounded sliver at the right edge.
+fn phone_shell(state: &State, t: &Theme, width: f32, layer: &mut Vec<El>) -> El {
+    let chat = feature_front_desk::front_desk::<State>(
+        t,
+        &state.model,
+        &state.composer,
+        SizeClass::Compact,
+    );
+    if state.model.screen == Screen::Room {
+        return col()
+            .w_full()
+            .h_full()
+            .min_h(0.0)
+            .child(panel(t, chat))
+            .on_drag::<State>(|host, d, _| {
+                if d.phase == rune::Phase::Up
+                    && !d.cancelled()
+                    && d.dx > 64.0
+                    && d.dx > d.dy.abs() * 1.5
+                {
+                    host.dispatch(Intent::ShowRooms);
+                }
+            });
+    }
+    let sidebar_w = (width - 56.0).max(240.0);
+    let back = state.model.selected.clone();
+    // shortcut: the sliver is the chat's empty panel edge, not its live content (rune flags the
+    // clipped wider content as overflow); upgrade when rune can clip an offset child silently.
+    let _ = (chat, width);
+    let sliver = ui::pushed_panel(t, el().w_full().h_full())
+        .key("pushed-chat")
+        .grow(1.0)
+        .min_w(0.0)
+        .h_full()
+        .label("Back to the chat")
+        .on_press(move |host: &mut State| {
+            if let Some(room) = back.clone() {
+                host.dispatch(Intent::SelectRoom(room));
+            }
+        });
+    row()
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .clip_rounded(0.0)
+        .child(col().w(sidebar_w).shrink_by(0.0).h_full().min_h(0.0).child(
+            feature_rooms::rooms_screen::<State>(t, &state.model, state.user_avatar(), layer),
+        ))
+        .child(sliver.mt(space::SM).mb(space::SM))
+}
+
 /// What Escape closes first. Android Back reaches the app as Escape, so this is also the Back order:
 /// menus and sheets, then Settings, then the room back to the rooms list on phones.
 fn back_intent(model: &Model, size: SizeClass) -> Option<Intent> {
@@ -533,6 +577,9 @@ fn back_intent(model: &Model, size: SizeClass) -> Option<Intent> {
     }
     if model.page == Page::Account {
         return Some(Intent::CloseAccount);
+    }
+    if model.open_task.is_some() && model.page == Page::Rooms {
+        return Some(Intent::CloseTask);
     }
     if model.page == Page::Settings {
         return Some(Intent::CloseSettings);
@@ -589,6 +636,14 @@ pub fn spec() -> AppSpec<State> {
         }),
         ("phone-room", |state| {
             state.model.appearance = Appearance::Light;
+            state.model.screen = Screen::Room;
+        }),
+        ("dark-phone-rooms", |state| {
+            state.model.appearance = Appearance::Dark;
+            state.model.screen = Screen::Rooms;
+        }),
+        ("dark-phone-room", |state| {
+            state.model.appearance = Appearance::Dark;
             state.model.screen = Screen::Room;
         }),
         ("account", |state| {

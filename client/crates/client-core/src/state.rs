@@ -176,10 +176,11 @@ pub enum Intent {
     Decide(Decision),
     ToggleHistory,
     SetDismissed(SubagentId, bool),
-    /// Opens one agent's thread in the middle panel; it also becomes the composer's target.
-    OpenTask(SubagentId),
-    /// Back from an agent's thread to the room.
-    CloseTask,
+    /// Makes one agent the composer's target (replacing any reply). Its results reach the user
+    /// through the room's own messages; there is no separate thread screen.
+    TargetTask(SubagentId),
+    /// Clears the composer's agent target.
+    ClearTarget,
     /// Folds or unfolds the Working or Settled group in the agents panel.
     ToggleGroup(TaskGroup),
     /// Pulls the phone's agents drawer to a detent.
@@ -369,8 +370,6 @@ pub struct Model {
     pub agents_open: bool,
     /// How far the phone's agents drawer is pulled up while open.
     pub detent: Detent,
-    /// The agent thread shown in place of the room, if any.
-    pub open_task: Option<SubagentId>,
     /// Folded state of the agents panel groups: [Working, Settled]; `true` is open.
     pub groups_open: [bool; 2],
     /// Rooms with a reply the user has not opened yet.
@@ -422,7 +421,6 @@ impl Default for Model {
             screen: Screen::Room,
             agents_open: false,
             detent: Detent::Half,
-            open_task: None,
             groups_open: [true, false],
             unread: HashSet::new(),
             cloud: CloudState::Unavailable,
@@ -506,10 +504,19 @@ impl Model {
         [needs, working, settled]
     }
 
-    /// The agent whose thread is open, while it still exists.
-    pub fn open_subagent(&self) -> Option<&Subagent> {
-        let id = self.open_task.as_ref()?;
+    /// The agent the composer is talking to, when there is no reply.
+    pub fn target(&self) -> Option<&Subagent> {
+        let d = self.references().filter(|d| d.reply_to.is_none())?;
+        let id = d.task_ids.first()?;
         self.selected_subagents().iter().find(|a| &a.id == id)
+    }
+
+    /// The room message that reported this agent's work.
+    pub fn report(&self, task: &SubagentId) -> Option<&Message> {
+        match self.selected_thread()? {
+            Thread::Ready(messages) => messages.iter().rev().find(|m| m.task_ids.contains(task)),
+            Thread::Loading => None,
+        }
     }
 
     /// The room's newest message, for the sidebar preview.
@@ -616,7 +623,6 @@ impl Model {
                 self.new_room = NewRoom::Closed;
                 self.notice = None;
                 self.screen = Screen::Room;
-                self.open_task = None;
                 self.select(id)
             }
             Intent::OpenNewRoom => {
@@ -696,7 +702,7 @@ impl Model {
                 }
                 Vec::new()
             }
-            Intent::OpenTask(id) => {
+            Intent::TargetTask(id) => {
                 let Some(room) = self.selected.clone() else {
                     return Vec::new();
                 };
@@ -705,14 +711,16 @@ impl Model {
                 }
                 let d = self.drafts.entry(room).or_default();
                 d.reply_to = None;
-                d.task_ids = vec![id.clone()];
-                self.open_task = Some(id);
+                d.task_ids = vec![id];
                 self.agents_open = false;
                 Vec::new()
             }
-            // The agent stays the composer's target back in the room, until its × clears it.
-            Intent::CloseTask => {
-                self.open_task = None;
+            Intent::ClearTarget => {
+                if let Some(d) = self.selected.as_ref().and_then(|r| self.drafts.get_mut(r))
+                    && d.reply_to.is_none()
+                {
+                    d.task_ids.clear();
+                }
                 Vec::new()
             }
             Intent::ToggleGroup(group) => {
@@ -1651,20 +1659,15 @@ mod tests {
             d.reply_to.is_some() && d.task_ids.is_empty(),
             "reply replaces target"
         );
-        m.intent(Intent::OpenTask(task.id.clone()));
+        m.intent(Intent::TargetTask(task.id.clone()));
         let d = m.references().unwrap();
         assert!(
             d.reply_to.is_none() && d.task_ids == [task.id.clone()],
             "target replaces reply"
         );
-        assert_eq!(m.open_subagent().map(|a| &a.id), Some(&task.id));
-        m.intent(Intent::CloseTask);
-        assert!(m.open_task.is_none() && m.references().unwrap().task_ids == [task.id.clone()]);
-        m.intent(Intent::ToggleTask(task.id.clone()));
-        assert!(
-            m.references().unwrap().task_ids.is_empty(),
-            "× clears the target"
-        );
+        assert_eq!(m.target().map(|a| &a.id), Some(&task.id));
+        m.intent(Intent::ClearTarget);
+        assert!(m.target().is_none(), "× clears the target");
     }
 
     #[test]

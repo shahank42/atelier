@@ -113,52 +113,68 @@ pub fn message_block(t: &Theme, spec: ChatMessage<'_>) -> El {
         .child(content.child(body))
 }
 
-/// The hover area of a message: only the block (not its handoff links) lights up, and a small
-/// Reply button floats at its top right. Touch screens reply by swiping instead.
+/// The hover area of a message: only the block (not its handoff links) lights up, and a Reply
+/// button floats on its own raised surface just above the block's top-right corner. Touch
+/// screens reply by swiping instead.
 pub fn hover_reply<H: Host>(t: &Theme, block: El, key: &str, reply: Intent) -> El {
     let inset = inset(t);
     let lit = row()
         .w_full()
         .min_w(0.0)
         .radius(8.0)
-        .hover_group()
         .hover(if t.touch() {
             Color::TRANSPARENT
         } else {
             t.p.card
         })
         .child(block.shrink().min_w(0.0));
-    let lit = if t.touch() {
-        lit
-    } else {
-        let intent = reply.clone();
-        let button = row()
-            .key(format!("{key}-button"))
-            .h(26.0)
-            .px(space::SM)
-            .gap(4.0)
-            .center_y()
-            .radius(8.0)
-            .fill(t.p.selected_strong)
-            .hover(t.p.selected)
-            .label("Reply")
-            .group_opacity(0.0, 1.0)
-            .child(glyph(t, &icons::REPLY, 13.0, Tone::Secondary))
-            .child(styled("Reply", font::LABEL, t.p.secondary))
-            .on_press(move |h: &mut H, tx: &mut rune::Tx| {
-                h.dispatch(intent.clone());
-                tx.focus("composer", false);
-            });
-        lit.child(
+    let swipe = crate::swipe_reply::<H>(
+        key,
+        el().w_full().min_w(0.0).px(inset).child(lit),
+        reply.clone(),
+    );
+    if t.touch() {
+        return swipe;
+    }
+    let button = t
+        .kit
+        .elevation
+        .raised
+        .iter()
+        .rev()
+        .copied()
+        .fold(
             row()
-                .absolute(0.0, -10.0)
-                .w_full()
-                .justify_end()
-                .pr(space::SM)
-                .child(button),
+                .key(format!("{key}-button"))
+                .h(28.0)
+                .px(10.0)
+                .gap(5.0)
+                .center_y()
+                .radius(9.0)
+                .fill(t.p.selected)
+                .box_shadow(crate::hairline(t.p.field_edge)),
+            El::box_shadow,
         )
-    };
-    crate::swipe_reply::<H>(key, el().w_full().min_w(0.0).px(inset).child(lit), reply)
+        .hover(t.p.selected_strong)
+        .press(t.p.raised)
+        .press_motion(Anim::INSTANT, Anim::INSTANT)
+        .label("Reply")
+        .group_opacity(0.0, 1.0)
+        .child(glyph(t, &icons::REPLY, 13.0, Tone::Secondary))
+        .child(styled("Reply", font::LABEL, t.p.secondary))
+        .on_press(move |h: &mut H, tx: &mut rune::Tx| {
+            h.dispatch(reply.clone());
+            tx.focus("composer", false);
+        });
+    // The hover group spans the block and the floating button, outside the swipe's clip.
+    el().w_full().min_w(0.0).hover_group().child(swipe).child(
+        row()
+            .absolute(0.0, -14.0)
+            .w_full()
+            .justify_end()
+            .pr(inset + space::SM)
+            .child(button),
+    )
 }
 
 /// One handoff under a room message: ↳, the task name as a link, its status icon, a live line.
@@ -196,8 +212,9 @@ pub fn handoff_link<H: Host>(
                 .min_w(0.0),
         );
     }
-    line.on_press(move |h: &mut H| {
+    line.on_press(move |h: &mut H, tx: &mut rune::Tx| {
         h.dispatch(open.clone());
+        tx.focus("composer", false);
     })
 }
 
@@ -348,76 +365,6 @@ pub fn thread_note(t: &Theme, text: &str) -> El {
         .child(styled(text, font::BODY, t.p.faint).wrap())
 }
 
-/// "Started from your message": the user's message that started an agent, quoted at the top
-/// of its thread.
-pub fn started_from(t: &Theme, author: &str, text: &str) -> El {
-    col()
-        .key("started-from")
-        .w_full()
-        .min_w(0.0)
-        .gap(4.0)
-        .px(space::LG)
-        .py(space::MD)
-        .radius(14.0)
-        .fill(t.p.accent_tint)
-        .child(
-            row()
-                .gap(6.0)
-                .center_y()
-                .child(glyph(t, &icons::REPLY, 13.0, Tone::AccentStrong))
-                .child(styled(
-                    format!("Started from {author}"),
-                    font::LABEL,
-                    t.p.accent_strong,
-                )),
-        )
-        .child(styled(text, font::MESSAGE, t.p.body).wrap())
-}
-
-/// An agent's working line in its thread: a spinner and what it is doing now.
-pub fn working_line(t: &Theme, text: &str) -> El {
-    row()
-        .key("agent-working")
-        .w_full()
-        .min_w(0.0)
-        .px(inset(t) + BLOCK_PAD)
-        .py(space::SM)
-        .gap(space::SM)
-        .center_y()
-        .child(status_icon(t, Signal::Working, 14.0))
-        .child(styled(text, font::BODY, t.p.faint).truncate().shrink())
-}
-
-/// The header of an agent's thread: back arrow, status tile, name, and "<room> · <status>".
-pub fn thread_header<H: Host>(t: &Theme, name: &str, detail: &str, signal: Signal) -> El {
-    row()
-        .key("agent-thread-header")
-        .w_full()
-        .min_w(0.0)
-        .h(crate::size::HEADER)
-        .px(space::MD)
-        .gap(space::SM)
-        .center_y()
-        .child(crate::icon_button::<H>(
-            t,
-            "agent-thread-back",
-            &icons::BACK,
-            "Back to the room",
-            true,
-            Action::Dispatch(Intent::CloseTask),
-        ))
-        .child(status_tile(t, signal, 28.0))
-        .child(
-            col()
-                .grow(1.0)
-                .shrink()
-                .min_w(0.0)
-                .gap(1.0)
-                .child(styled(name, font::TITLE, t.p.text).truncate())
-                .child(styled(detail, font::LABEL, t.p.faint).truncate()),
-        )
-}
-
 /// The context above the composer pill.
 pub enum Context<'a> {
     /// Replying to a message: who wrote it and its first line.
@@ -565,7 +512,8 @@ pub fn send_button<H: Host>(
     }
 }
 
-/// The composer pill around the text box and send button.
+/// The composer pill around the text box and send button. The send button sits 5 points in
+/// from the pill's top, right and bottom; one line of text sits on the pill's centre line.
 pub fn composer_pill(t: &Theme, input: El, send: El) -> El {
     row()
         .key("composer-card")
@@ -579,29 +527,46 @@ pub fn composer_pill(t: &Theme, input: El, send: El) -> El {
         .radius(22.0)
         .fill(t.p.field)
         .box_shadow(crate::hairline(t.p.field_edge))
-        .child(input.py(6.0))
+        .child(
+            col()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .min_h(34.0)
+                .justify_center()
+                .child(input.w_full().grow(0.0)),
+        )
         .child(send)
 }
 
-/// The composer: the pill alone, or wrapped in a darker shelf with strips above it.
+/// The composer. Strips (reply, agent, offline) sit on a shelf that grows upward over the end
+/// of the conversation, so the text box and the message list never move when one appears.
 pub fn composer_shelf(t: &Theme, strips: Vec<El>, pill: El) -> El {
-    if strips.is_empty() {
-        return col()
-            .key("composer-surface")
-            .w_full()
-            .min_w(0.0)
-            .child(pill);
-    }
-    col()
+    const STRIP: f32 = 34.0;
+    let lift = strips.len() as f32 * STRIP;
+    let has = !strips.is_empty();
+    let base = col()
         .key("composer-surface")
         .w_full()
         .min_w(0.0)
         .padding(4.0)
-        .gap(4.0)
-        .radius(26.0)
+        .clip_corners([0.0, 0.0, 26.0, 26.0])
+        .fill(if has { t.p.shelf } else { Color::TRANSPARENT })
+        .child(pill);
+    let shelf = col()
+        .key("composer-strips")
+        .absolute(0.0, -lift)
+        .w_full()
+        .h(lift)
+        .px(4.0)
+        .pt(4.0)
+        .clip_corners([26.0, 26.0, 0.0, 0.0])
         .fill(t.p.shelf)
-        .children(strips)
-        .child(pill)
+        .children(strips.into_iter().map(|s| s.h(STRIP - 4.0)));
+    el().w_full()
+        .min_w(0.0)
+        .child(base)
+        .children(has.then_some(shelf))
 }
 
 /// A muted inline note in a tone.

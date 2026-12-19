@@ -2,13 +2,15 @@
 
 use std::cell::Cell;
 
-use client_core::{Detent, Intent, Model, RightPanelTab, Subagent, TaskGroup};
+use client_core::{
+    Decision, DecisionAction, Detent, Intent, Model, RightPanelTab, Subagent, TaskGroup,
+};
 use rune::{El, GesturePhase, ScrollSpec, Tx, WheelEvent, col};
 use ui::inbox::{InboxRow, empty_state, group_header, inbox_row, recessed_group};
 use ui::rail::Signal;
 use ui::{
-    Action, Host, SheetEdge, SheetSpec, Theme, icons, panel, panel_tabs, scroll_area, sheet, space,
-    swipe_tabs,
+    Action, ButtonKind, Host, SheetEdge, SheetSpec, Theme, button, icons, panel, panel_tabs,
+    scroll_area, sheet, space, swipe_tabs,
 };
 
 const TABS: &[(RightPanelTab, &str, &rune::Icon)] = &[
@@ -33,6 +35,39 @@ fn time_ago(now: i64, then: i64) -> String {
     }
 }
 
+/// Confirm / Decline for a question the agent is waiting on; Cancel for work in progress.
+fn decisions<H: Host>(t: &Theme, model: &Model, a: &Subagent) -> Vec<El> {
+    use client_core::SubagentStatus::*;
+    let Some(revision) = a.revision else {
+        return Vec::new();
+    };
+    let actions: &[DecisionAction] = match a.status {
+        NeedsInput if a.needs_approval() => &[DecisionAction::Confirm, DecisionAction::Decline],
+        _ => &[],
+    };
+    actions
+        .iter()
+        .map(|&action| {
+            button::<H>(
+                t,
+                &format!("{}-{}", action.label(), a.id.as_str()),
+                action.label(),
+                if action == DecisionAction::Confirm {
+                    ButtonKind::Primary
+                } else {
+                    ButtonKind::Quiet
+                },
+                model.can_send(),
+                Action::Dispatch(Intent::Decide(Decision {
+                    task_id: a.id.clone(),
+                    revision,
+                    action,
+                })),
+            )
+        })
+        .collect()
+}
+
 fn agent_row<H: Host>(t: &Theme, model: &Model, a: &Subagent, now: i64) -> El {
     let signal = Signal::of(a.status);
     let detail = match signal {
@@ -48,8 +83,12 @@ fn agent_row<H: Host>(t: &Theme, model: &Model, a: &Subagent, now: i64) -> El {
             detail,
             time: &time_ago(now, a.updated_at),
             signal,
-            selected: model.open_task.as_ref() == Some(&a.id),
-            action: Action::Dispatch(Intent::OpenTask(a.id.clone())),
+            selected: model.target().is_some_and(|x| x.id == a.id),
+            action: Action::Dispatch(Intent::TargetTask(a.id.clone())),
+            report: model
+                .report(&a.id)
+                .map(|m| format!("msg-{}", m.id.as_str())),
+            actions: decisions::<H>(t, model, a),
         },
     )
 }
@@ -131,7 +170,7 @@ fn threads_tab<H: Host>(t: &Theme, model: &Model, folded: bool) -> El {
                     .min_w(0.0)
                     .max_h(460.0)
                     .scroll(ScrollSpec::default())
-                    .child(recessed_group(t, groups)),
+                    .child(ui::disclosure(t, recessed_group(t, groups))),
             ),
     )
 }

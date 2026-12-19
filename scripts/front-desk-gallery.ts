@@ -76,14 +76,14 @@ export function captureFrontDesk(work: string, artifacts: string, room: string, 
       const [label,reason] = states[status]
       const tasks: Task[] = [[meal[0],status,reason]]
       shot(status,tasks,[meal[0]])
-      // Opening an agent shows its thread: "<room> · <status>" under its name.
-      shot(status+"-selected",tasks,[meal[0],"Personal · "+label,"Back to the room"],["reference-answer-t0"])
+      // A handoff link makes the agent the composer's target.
+      shot(status+"-selected",tasks,["To "+meal[0],"Message this agent"],["reference-answer-t0"])
+      void label
     }
     shot("draft-text",[meal],["Make it vegetarian"])
-    shot("draft-attached",[meal],["Make it vegetarian","Message this agent"],["subagent-t0"])
-    shot("draft-target",[meal],["To Weekly meal plan","Message this agent"],["subagent-t0","agent-thread-back"])
+    shot("draft-attached",[meal],["Make it vegetarian","To Weekly meal plan"],["subagent-t0"])
     shot("draft-quote",[meal],["composer-context","Make it vegetarian"])
-    shot("reference",[meal],["Started from your message"],["reference-answer-t0"])
+    shot("reference",[meal],["To Weekly meal plan"],["reference-answer-t0"])
     shot("reply-all",[meal,shopping],["composer-context"])
     shot("short-drag",[meal],["msg-1"])
     shot("left-drag",[meal],["msg-1"])
@@ -91,10 +91,9 @@ export function captureFrontDesk(work: string, artifacts: string, room: string, 
     shot("escape-reply",[meal],["msg-1"])
     shot("remove-quote",[meal],["msg-1"])
     shot("jump-to-original",[meal],["Show original"],["quote-answer"],"The plan is ready.",true)
-    shot("decision",[travel],["Confirm","Decline"],["subagent-t0"])
-    shot("declined",[travel],["Declined."],["subagent-t0","Decline-t0","agent-thread-back","msg-3"])
-    shot("cancel",[meal],["Cancelled"],["subagent-t0","Cancel-t0","agent-thread-back","msg-3"])
-    shot("status-read",[shopping],["The grocery list is ready."],["reference-answer-t0","send","agent-thread-back","msg-3"])
+    shot("decision",[travel],["Confirm","Decline"])
+    shot("declined",[travel],["Declined."],["Decline-t0","msg-3"])
+    shot("status-read",[shopping],["The grocery list is ready."],["reference-answer-t0","send","msg-3"])
     shot("quoted-follow-up",[meal,shopping],["Show original","The total is ₹6,000."],[],"The total is ₹6,000.",true)
     shot("urgent",[travel],["Show original","The fare expires in ten minutes."],[],"The fare expires in ten minutes.",true)
     shot("attention",[travel,meal,shopping],[travel[0],"Working","Settled"])

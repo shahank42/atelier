@@ -6,6 +6,8 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 const root = join(import.meta.dir, "..")
+// Hover fades and drawer eases are off here: the motion gate judges layout, and pictures stay exact.
+process.env.ATELIER_NO_MOTION = "1"
 const work = mkdtempSync(join(tmpdir(), "atelier-desktop-e2e-"))
 const artifacts = join(root, ".artifacts")
 const port = 4300 + Math.floor(Math.random() * 600)
@@ -296,7 +298,7 @@ try {
   await captureStreams(api, artifacts, work)
   const fixture = await fetch(api + "/rooms", {
     method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ name: "Personal", purpose: "Plan my week" })
+    body: JSON.stringify({ name: "Home", purpose: "Plan my week" })
   })
   if (!fixture.ok) fail("Could not create gallery room")
   captureFrontDesk(work, artifacts, (await fixture.json() as Room).id, desktop)

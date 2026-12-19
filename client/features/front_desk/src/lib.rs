@@ -1,7 +1,5 @@
 #![forbid(unsafe_code)]
 
-mod thread;
-
 use std::borrow::Cow;
 use std::rc::Rc;
 
@@ -270,7 +268,7 @@ fn message_row<H: Host>(
                     } else {
                         &a.summary
                     },
-                    Intent::OpenTask(a.id.clone()),
+                    Intent::TargetTask(a.id.clone()),
                 ),
                 None => body(t, "Task unavailable", Tone::Faint).key(key),
             }
@@ -522,7 +520,7 @@ pub(crate) fn excerpt(m: &Model, msg: &Message) -> String {
 }
 
 /// The composer: context strip (reply or agent) and offline strip in a shelf around the pill.
-fn composer<H: Host>(t: &Theme, model: &Model, draft: &TextEdit, in_thread: bool) -> El {
+fn composer<H: Host>(t: &Theme, model: &Model, draft: &TextEdit) -> El {
     let (room_name, _) = room_speaker(model);
     let references = model.references();
     let reply = references.and_then(|d| d.reply_to.as_ref());
@@ -557,9 +555,7 @@ fn composer<H: Host>(t: &Theme, model: &Model, draft: &TextEdit, in_thread: bool
             },
             Intent::ClearReply,
         ));
-    } else if let Some(agent) = target
-        && !in_thread
-    {
+    } else if let Some(agent) = target {
         strips.push(context_strip::<H>(
             t,
             Context::Agent {
@@ -587,23 +583,20 @@ pub fn front_desk<H: Host>(t: &Theme, model: &Model, draft: &TextEdit, class: Si
     if model.selected_room().is_none() {
         return empty_workspace::<H>(t);
     }
-    let in_thread = model.open_subagent().is_some();
     let pane = col()
         .key("front-desk")
         .on_key_preview(|host: &mut H, ev: &rune::KeyEvent, _: &mut rune::Tx| {
             if ev.key != rune::Key::Escape {
                 return false;
             }
-            if host.model().open_task.is_some() {
-                host.dispatch(Intent::CloseTask);
+            // Esc clears the reply, else the agent target; focus stays in the composer.
+            let m = host.model();
+            if m.references().is_some_and(|d| d.reply_to.is_some()) {
+                host.dispatch(Intent::ClearReply);
                 return true;
             }
-            if host
-                .model()
-                .references()
-                .is_some_and(|d| d.reply_to.is_some())
-            {
-                host.dispatch(Intent::ClearReply);
+            if m.target().is_some() {
+                host.dispatch(Intent::ClearTarget);
                 return true;
             }
             false
@@ -612,16 +605,11 @@ pub fn front_desk<H: Host>(t: &Theme, model: &Model, draft: &TextEdit, class: Si
         .min_w(0.0)
         .h_full()
         .min_h(0.0);
-    let pane = match model.open_subagent() {
-        Some(agent) => pane
-            .child(thread::header::<H>(t, model, agent))
-            .child(thread::body::<H>(t, model, agent)),
-        None => pane
-            .child(header::<H>(t, model, class))
-            .child(thread_area::<H>(t, model, class)),
-    };
+    let pane = pane
+        .child(header::<H>(t, model, class))
+        .child(thread_area::<H>(t, model, class));
     pane.child(
-        readable(composer::<H>(t, model, draft, in_thread))
+        readable(composer::<H>(t, model, draft))
             .key("composer-slot")
             .px(if t.touch() { space::SM } else { space::LG })
             .pb(if t.touch() { space::SM } else { space::LG })

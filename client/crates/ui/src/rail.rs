@@ -36,7 +36,8 @@ impl Signal {
 fn signal_ink(t: &Theme, signal: Signal) -> (Color, Color, &'static rune::Icon) {
     match signal {
         Signal::Working => (t.p.working, t.p.working_tile, &icons::SPINNER),
-        Signal::NeedsYou => (t.p.accent, t.p.accent_tint, &icons::QUESTION),
+        // The tile sits on the accent-tinted row, so it takes a stronger tint of its own.
+        Signal::NeedsYou => (t.p.accent_strong, t.p.accent.alpha(0.28), &icons::QUESTION),
         Signal::Failed => (t.p.failed, t.p.failed_tile, &icons::ALERT),
         Signal::Done => (t.p.done, t.p.done_tile, &icons::CHECK),
         Signal::Idle => (t.p.faint, t.p.selected, &icons::MINUS),

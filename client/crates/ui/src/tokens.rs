@@ -87,8 +87,8 @@ impl Tokens {
             done: Color::srgb(0x6FC48D),
             done_tile: Color::srgb(0x1F3326),
             offline_strip: Color::srgb(0x2A1D17),
-            scrim_light: Color::BLACK.alpha(0.25),
-            scrim_dark: Color::BLACK.alpha(0.55),
+            scrim_light: Color::BLACK.alpha(0.45),
+            scrim_dark: Color::BLACK.alpha(0.65),
         }
     }
 

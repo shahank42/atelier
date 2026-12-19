@@ -578,9 +578,6 @@ fn back_intent(model: &Model, size: SizeClass) -> Option<Intent> {
     if model.page == Page::Account {
         return Some(Intent::CloseAccount);
     }
-    if model.open_task.is_some() && model.page == Page::Rooms {
-        return Some(Intent::CloseTask);
-    }
     if model.page == Page::Settings {
         return Some(Intent::CloseSettings);
     }

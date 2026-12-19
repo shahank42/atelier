@@ -147,15 +147,39 @@ impl Theme {
     }
 }
 
-/// Nothing animates: windows, menus, pages, tabs, rooms and hover or press colours all change
-/// in the frame they are asked for.
+/// Whether interface motion runs. The e2e motion gate sets `ATELIER_NO_MOTION` to judge layout
+/// alone; everyone else gets short hover fades and eased drawer and group changes.
+pub fn motion_on() -> bool {
+    std::env::var_os("ATELIER_NO_MOTION").is_none()
+}
+
+/// A short ease for hover and press colours.
+fn fade() -> Anim {
+    if motion_on() {
+        Anim::from(Spring::new(0.14, 0.0))
+    } else {
+        Anim::INSTANT
+    }
+}
+
+/// Snappy, no-bounce spring for drawers and folding groups; none when motion is off.
+pub fn ease() -> Spring {
+    if motion_on() {
+        Spring::new(0.26, 0.0)
+    } else {
+        Spring::NONE
+    }
+}
+
+/// Windows, menus, pages and tabs change in the frame they are asked for; hover and press
+/// colours fade briefly.
 fn motion() -> rune_kit::Motion {
     rune_kit::Motion {
         control: Spring::NONE,
         overlay: Spring::NONE,
         disclosure: Spring::NONE,
-        hover: Some((Anim::INSTANT, Anim::INSTANT)),
-        press: Some((Anim::INSTANT, Anim::INSTANT)),
+        hover: Some((fade(), fade())),
+        press: Some((Anim::INSTANT, fade())),
     }
 }
 
@@ -343,7 +367,7 @@ pub fn root(t: &Theme, shell: El, layer: Vec<El>) -> El {
         .motion(Spring::NONE)
         .instant_changes()
         .instant_entrances()
-        .hover_motion_within(Anim::INSTANT, Anim::INSTANT)
+        .hover_motion_within(fade(), fade())
 }
 
 pub fn panel(t: &Theme, content: El) -> El {
@@ -352,9 +376,8 @@ pub fn panel(t: &Theme, content: El) -> El {
     if t.touch() {
         content
     } else {
-        content
-            .radius(PANEL_RADIUS)
-            .box_shadow(hairline(t.p.panel_edge))
+        // The spec's 1 pt panel edge, rgba(255,255,255,0.05), as a real border.
+        content.radius(PANEL_RADIUS).border(1.0, t.p.panel_edge)
     }
 }
 
@@ -362,7 +385,8 @@ pub fn panel(t: &Theme, content: El) -> El {
 pub fn pushed_panel(t: &Theme, content: El) -> El {
     content
         .fill(t.p.panel)
-        .clip_corners([PANEL_RADIUS, 0.0, 0.0, PANEL_RADIUS])
+        .radius(PANEL_RADIUS)
+        .border(1.0, t.p.panel_edge)
 }
 
 /// A pane header: fixed height, centred content, no line. Callers set the inset.
@@ -471,14 +495,13 @@ pub fn card(t: &Theme, heading: &str, content: El) -> El {
         .child(content)
 }
 
+/// Height changes (folding groups) ease instead of jumping.
 pub fn disclosure(t: &Theme, content: El) -> El {
-    if t.touch() {
-        content
-    } else {
-        content
-            .animated_changes()
-            .frame_motion(Spring::new(0.19, 0.0))
-    }
+    let _ = t;
+    content
+        .clip_rounded(0.0)
+        .animated_changes()
+        .frame_motion(ease())
 }
 
 pub fn status(t: &Theme, status: Status) -> El {
@@ -1245,6 +1268,10 @@ pub fn sheet<H: Host>(t: &Theme, spec: SheetSpec<'_>, body: El, layer: &mut Vec<
                 .child(grabber)
                 .child(head.pb(space::SM))
                 .child(body.pb(space::SM + bottom));
+            card = card
+                .key(format!("{}-card", spec.key))
+                .animated_changes()
+                .frame_motion(ease());
             if spec.expanded {
                 card = card.grow(1.0).min_h(0.0);
             } else if let Some(height) = spec.height {

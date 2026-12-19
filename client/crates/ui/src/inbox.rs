@@ -17,6 +17,10 @@ pub struct InboxRow<'a> {
     pub signal: Signal,
     pub selected: bool,
     pub action: Action,
+    /// The room message that reported this agent's work, to scroll into view.
+    pub report: Option<String>,
+    /// Confirm / Decline for a question, under the detail.
+    pub actions: Vec<El>,
 }
 
 /// One agent. Rows that need the user sit on the accent tint and spell out the question.
@@ -56,7 +60,11 @@ pub fn inbox_row<H: Host>(t: &Theme, spec: InboxRow<'_>) -> El {
             detail.truncate()
         });
     }
+    if !spec.actions.is_empty() {
+        text = text.child(row().gap(space::SM).pt(space::SM).children(spec.actions));
+    }
     let action = spec.action;
+    let report = spec.report;
     row()
         .key(spec.key)
         .w_full()
@@ -71,10 +79,16 @@ pub fn inbox_row<H: Host>(t: &Theme, spec: InboxRow<'_>) -> El {
         .hover(hover_fill)
         .press(t.p.selected_strong)
         .press_motion(Anim::INSTANT, Anim::INSTANT)
-        .label(format!("Open {}", spec.title))
+        .label(format!("Talk to {}", spec.title))
         .child(status_tile(t, spec.signal, 32.0))
         .child(text)
-        .on_press(move |h: &mut H| h.perform(&action))
+        .on_press(move |h: &mut H, tx: &mut rune::Tx| {
+            h.perform(&action);
+            if let Some(key) = &report {
+                tx.scroll_center_in("thread", key.clone());
+            }
+            tx.focus("composer", false);
+        })
 }
 
 /// The inset group at the foot of the panel (Working, Settled).

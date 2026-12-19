@@ -57,6 +57,10 @@ pub struct State {
     generation: Arc<AtomicU64>,
     /// The size class the last frame laid out at, read by Escape handling (which gets no `Cx`).
     size: Cell<SizeClass>,
+    /// Phone: how far the chat is pushed right to show the sidebar, live under the finger.
+    push: rune::Live<[f32; 2]>,
+    /// The resting push the last frame asked for, so a frame only springs when it changes.
+    push_rest: Cell<f32>,
 }
 
 impl Default for State {
@@ -113,6 +117,8 @@ impl Default for State {
             prefs,
             generation: Arc::new(AtomicU64::new(0)),
             size: Cell::new(SizeClass::Expanded),
+            push: rune::Live::new([0.0, 0.0]),
+            push_rest: Cell::new(f32::NAN),
         }
     }
 }
@@ -420,6 +426,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         Appearance::System => cx.system_dark(),
     };
     cx.zoom(state.model.zoom);
+    ui::set_reduced_motion(cx.system_reduced_motion());
     let (width, _) = cx.window_size();
     let size = size_class(width);
     state.size.set(size);
@@ -514,47 +521,88 @@ fn phone_shell(state: &State, t: &Theme, width: f32, layer: &mut Vec<El>) -> El 
         &state.composer,
         SizeClass::Compact,
     );
-    if state.model.screen == Screen::Room {
-        return col()
-            .w_full()
-            .h_full()
-            .min_h(0.0)
-            .child(panel(t, chat))
-            .on_drag::<State>(|host, d, _| {
-                if d.phase == rune::Phase::Up
-                    && !d.cancelled()
-                    && d.dx > 64.0
-                    && d.dx > d.dy.abs() * 1.5
-                {
-                    host.dispatch(Intent::ShowRooms);
-                }
-            });
-    }
     let sidebar_w = (width - 56.0).max(240.0);
+    let pushed = state.model.screen == Screen::Rooms;
+    let rest = if pushed { sidebar_w } else { 0.0 };
+    // Spring to the new resting place only when it changes; drags move it directly.
+    if state.push_rest.get() != rest {
+        if state.push_rest.get().is_nan() {
+            state.push.snap([rest, 0.0]);
+        } else {
+            state.push.set([rest, 0.0]);
+        }
+        state.push_rest.set(rest);
+    }
+    let live = state.push.clone();
     let back = state.model.selected.clone();
-    // shortcut: the sliver is the chat's empty panel edge, not its live content (rune flags the
-    // clipped wider content as overflow); upgrade when rune can clip an offset child silently.
-    let _ = (chat, width);
-    let sliver = ui::pushed_panel(t, el().w_full().h_full())
+    let surface = if pushed {
+        ui::pushed_panel(t, col().w_full().h_full().min_h(0.0).inert().child(chat))
+    } else {
+        panel(t, chat)
+    };
+    let mut front = col()
         .key("pushed-chat")
-        .grow(1.0)
-        .min_w(0.0)
-        .h_full()
-        .label("Back to the chat")
-        .on_press(move |host: &mut State| {
-            if let Some(room) = back.clone() {
-                host.dispatch(Intent::SelectRoom(room));
-            }
-        });
-    row()
         .w_full()
         .h_full()
         .min_h(0.0)
+        .live_offset(state.push.smooth_with(ui::ease()))
+        .touch_drag_axis(true)
+        .claims_drag_axis(true)
+        .drag_threshold(10.0)
+        .on_drag::<State>(move |host, d, tx| {
+            let from = if host.model.screen == Screen::Rooms {
+                sidebar_w
+            } else {
+                0.0
+            };
+            let x = (from + d.dx).clamp(0.0, sidebar_w);
+            if d.phase != rune::Phase::Up {
+                live.snap([x, 0.0]);
+                tx.live_only();
+                return;
+            }
+            // Past a third of the way, or a firm flick, it settles open; otherwise it goes back.
+            let open = !d.cancelled() && x > sidebar_w / 3.0;
+            live.set([if open { sidebar_w } else { 0.0 }, 0.0]);
+            match (open, host.model.selected.clone()) {
+                (true, _) => {
+                    host.dispatch(Intent::ShowRooms);
+                }
+                (false, Some(room)) if host.model.screen == Screen::Rooms => {
+                    host.dispatch(Intent::SelectRoom(room));
+                }
+                _ => tx.live_only(),
+            }
+        })
+        .child(surface);
+    if pushed {
+        front = front
+            .label("Back to the chat")
+            .py(space::SM)
+            .on_press(move |host: &mut State| {
+                if let Some(room) = back.clone() {
+                    host.dispatch(Intent::SelectRoom(room));
+                }
+            });
+    }
+    el().w_full()
+        .h_full()
+        .min_h(0.0)
         .clip_rounded(0.0)
-        .child(col().w(sidebar_w).shrink_by(0.0).h_full().min_h(0.0).child(
-            feature_rooms::rooms_screen::<State>(t, &state.model, state.user_avatar(), layer),
-        ))
-        .child(sliver.mt(space::SM).mb(space::SM))
+        .child(
+            col()
+                .absolute(0.0, 0.0)
+                .w(sidebar_w)
+                .h_full()
+                .min_h(0.0)
+                .child(feature_rooms::rooms_screen::<State>(
+                    t,
+                    &state.model,
+                    state.user_avatar(),
+                    layer,
+                )),
+        )
+        .child(front)
 }
 
 /// What Escape closes first. Android Back reaches the app as Escape, so this is also the Back order:

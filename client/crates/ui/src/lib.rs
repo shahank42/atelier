@@ -150,7 +150,17 @@ impl Theme {
 /// Whether interface motion runs. The e2e motion gate sets `ATELIER_NO_MOTION` to judge layout
 /// alone; everyone else gets short hover fades and eased drawer and group changes.
 pub fn motion_on() -> bool {
-    std::env::var_os("ATELIER_NO_MOTION").is_none()
+    std::env::var_os("ATELIER_NO_MOTION").is_none() && !REDUCED.with(std::cell::Cell::get)
+}
+
+thread_local! {
+    static REDUCED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The system's reduce-motion preference, set by the app each frame: on, every animation the
+/// app asks for lands at once.
+pub fn set_reduced_motion(on: bool) {
+    REDUCED.with(|cell| cell.set(on));
 }
 
 /// A short ease for hover and press colours.
@@ -159,6 +169,15 @@ fn fade() -> Anim {
         Anim::from(Spring::new(0.14, 0.0))
     } else {
         Anim::INSTANT
+    }
+}
+
+/// A short ease-out (≈180 ms) for strips appearing and leaving; none when motion is off.
+pub fn ease_out() -> Spring {
+    if motion_on() {
+        Spring::new(0.18, 0.0)
+    } else {
+        Spring::NONE
     }
 }
 

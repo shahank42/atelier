@@ -159,6 +159,7 @@ pub fn hover_reply<H: Host>(t: &Theme, block: El, key: &str, reply: Intent) -> E
         .press(t.p.raised)
         .press_motion(Anim::INSTANT, Anim::INSTANT)
         .label("Reply")
+        .focus_ring(2.0, 1.0, t.p.accent)
         .group_opacity(0.0, 1.0)
         .child(glyph(t, &icons::REPLY, 13.0, Tone::Secondary))
         .child(styled("Reply", font::LABEL, t.p.secondary))
@@ -194,7 +195,8 @@ pub fn handoff_link<H: Host>(
         .gap(6.0)
         .center_y()
         .hover_group()
-        .label(format!("Open {name}"))
+        .focus_ring(2.0, 2.0, t.p.accent)
+        .label(format!("Talk to {name}"))
         .child(glyph(t, &icons::HANDOFF, 13.0, Tone::Fainter))
         .child(
             styled(name, font::LINK, t.p.accent)
@@ -330,7 +332,13 @@ pub fn typing_row(t: &Theme, name: &str, speaker: Speaker<'_>, detail: String) -
 
 /// Placeholder rows while a room's messages load.
 pub fn loading_rows(t: &Theme) -> El {
-    let bar = |w: f32| el().w(w).h(10.0).radius(5.0).fill(t.p.selected);
+    let bar = |w: f32| {
+        el().w_full()
+            .max_w(w)
+            .h(10.0)
+            .radius(5.0)
+            .fill(t.p.selected)
+    };
     let mut rows = col()
         .key("thread-loading")
         .w_full()
@@ -346,6 +354,9 @@ pub fn loading_rows(t: &Theme) -> El {
                 .child(el().size(AVATAR, AVATAR).radius(11.0).fill(t.p.selected))
                 .child(
                     col()
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
                         .gap(space::SM)
                         .pt(4.0)
                         .child(bar(widths[0]))
@@ -422,6 +433,7 @@ fn close_button<H: Host>(t: &Theme, key: &str, name: &str, intent: Intent) -> El
         .center()
         .radius(12.0)
         .hover(hover(t))
+        .focus_ring(2.0, 1.0, t.p.accent)
         .label(name.to_owned())
         .child(glyph(t, &icons::CLOSE, 13.0, Tone::Muted))
         .on_press(move |h: &mut H| {
@@ -496,6 +508,7 @@ pub fn send_button<H: Host>(
         .center()
         .radius(17.0)
         .fill(fill)
+        .focus_ring(2.0, 2.0, t.p.accent)
         .label(if queued {
             "Send when back online"
         } else {
@@ -541,10 +554,13 @@ pub fn composer_pill(t: &Theme, input: El, send: El) -> El {
 
 /// The composer. Strips (reply, agent, offline) sit on a shelf that grows upward over the end
 /// of the conversation, so the text box and the message list never move when one appears.
+/// The shelf stays mounted and eases its height, place and opacity (≈180 ms) as strips come
+/// and go; under reduced motion or in e2e the change lands at once.
 pub fn composer_shelf(t: &Theme, strips: Vec<El>, pill: El) -> El {
     const STRIP: f32 = 34.0;
     let lift = strips.len() as f32 * STRIP;
     let has = !strips.is_empty();
+    let motion = crate::ease_out();
     let base = col()
         .key("composer-surface")
         .w_full()
@@ -553,7 +569,7 @@ pub fn composer_shelf(t: &Theme, strips: Vec<El>, pill: El) -> El {
         .clip_corners([0.0, 0.0, 26.0, 26.0])
         .fill(if has { t.p.shelf } else { Color::TRANSPARENT })
         .child(pill);
-    let shelf = col()
+    let mut shelf = col()
         .key("composer-strips")
         .absolute(0.0, -lift)
         .w_full()
@@ -562,11 +578,17 @@ pub fn composer_shelf(t: &Theme, strips: Vec<El>, pill: El) -> El {
         .pt(4.0)
         .clip_corners([26.0, 26.0, 0.0, 0.0])
         .fill(t.p.shelf)
+        .animated_changes()
+        .frame_motion(motion)
+        .opacity(if has { 1.0 } else { 0.0 })
+        .opacity_motion(motion)
+        .offset(0.0, if has { 0.0 } else { 6.0 })
+        .offset_motion(motion)
         .children(strips.into_iter().map(|s| s.h(STRIP - 4.0)));
-    el().w_full()
-        .min_w(0.0)
-        .child(base)
-        .children(has.then_some(shelf))
+    if !has {
+        shelf = shelf.inert();
+    }
+    el().w_full().min_w(0.0).child(base).child(shelf)
 }
 
 /// A muted inline note in a tone.

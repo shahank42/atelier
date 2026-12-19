@@ -68,6 +68,27 @@ fn decisions<H: Host>(t: &Theme, model: &Model, a: &Subagent) -> Vec<El> {
         .collect()
 }
 
+/// Stops running work, through the same decision the old thread screen's Cancel sent.
+fn cancel<H: Host>(t: &Theme, model: &Model, a: &Subagent) -> Option<El> {
+    use client_core::SubagentStatus::*;
+    let revision = a.revision?;
+    if !matches!(a.status, Working | Pending | Blocked) {
+        return None;
+    }
+    Some(ui::icon_button::<H>(
+        t,
+        &format!("Cancel-{}", a.id.as_str()),
+        &icons::CLOSE,
+        "Cancel",
+        model.can_send(),
+        Action::Dispatch(Intent::Decide(Decision {
+            task_id: a.id.clone(),
+            revision,
+            action: DecisionAction::Cancel,
+        })),
+    ))
+}
+
 fn agent_row<H: Host>(t: &Theme, model: &Model, a: &Subagent, now: i64) -> El {
     let signal = Signal::of(a.status);
     let detail = match signal {
@@ -89,6 +110,7 @@ fn agent_row<H: Host>(t: &Theme, model: &Model, a: &Subagent, now: i64) -> El {
                 .report(&a.id)
                 .map(|m| format!("msg-{}", m.id.as_str())),
             actions: decisions::<H>(t, model, a),
+            trailing: cancel::<H>(t, model, a),
         },
     )
 }

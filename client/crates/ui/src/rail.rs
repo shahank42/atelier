@@ -47,7 +47,21 @@ fn signal_ink(t: &Theme, signal: Signal) -> (Color, Color, &'static rune::Icon) 
 /// A small inline status icon: amber spinner, green check, orange "!".
 pub fn status_icon(t: &Theme, signal: Signal, side: f32) -> El {
     let (ink, _, icon) = signal_ink(t, signal);
+    if signal == Signal::Working {
+        return spinner(t, side, ink);
+    }
     rune::icon(icon, side).color(ink).shrink_by(0.0)
+}
+
+/// A turning arc for work in progress. Reduced motion stops it; e2e pauses it.
+fn spinner(t: &Theme, side: f32, ink: Color) -> El {
+    el().size(side, side).shrink_by(0.0).child(
+        rune_kit::Loader::new()
+            .size(side)
+            .color(ink)
+            .paused(!crate::motion_on())
+            .build(&t.kit),
+    )
 }
 
 /// A rounded status tile with its icon (agents panel rows, thread headers).
@@ -59,7 +73,11 @@ pub fn status_tile(t: &Theme, signal: Signal, side: f32) -> El {
         .center()
         .radius(side * 0.3)
         .fill(fill)
-        .child(rune::icon(icon, side * 0.5).color(ink))
+        .child(if signal == Signal::Working {
+            spinner(t, side * 0.5, ink)
+        } else {
+            rune::icon(icon, side * 0.5).color(ink)
+        })
 }
 
 /// A room's solid colour tile with its first letter in white.
@@ -147,6 +165,7 @@ pub fn room_row<H: Host>(t: &Theme, spec: RoomRow<'_>) -> El {
         })
         .press(t.p.selected_strong)
         .press_motion(Anim::INSTANT, Anim::INSTANT)
+        .focus_ring(2.0, 1.0, t.p.accent)
         .child(tile)
         .on_press(move |host: &mut H| host.perform(&action));
     if spec.compact {

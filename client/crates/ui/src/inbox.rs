@@ -21,6 +21,8 @@ pub struct InboxRow<'a> {
     pub report: Option<String>,
     /// Confirm / Decline for a question, under the detail.
     pub actions: Vec<El>,
+    /// A trailing control (Cancel) shown on hover, or while selected on touch.
+    pub trailing: Option<El>,
 }
 
 /// One agent. Rows that need the user sit on the accent tint and spell out the question.
@@ -80,8 +82,17 @@ pub fn inbox_row<H: Host>(t: &Theme, spec: InboxRow<'_>) -> El {
         .press(t.p.selected_strong)
         .press_motion(Anim::INSTANT, Anim::INSTANT)
         .label(format!("Talk to {}", spec.title))
+        .focus_ring(2.0, 1.0, t.p.accent)
+        .hover_group()
         .child(status_tile(t, spec.signal, 32.0))
         .child(text)
+        .children(spec.trailing.and_then(|el| {
+            if !t.touch() {
+                Some(el.group_opacity(0.0, 1.0))
+            } else {
+                spec.selected.then_some(el)
+            }
+        }))
         .on_press(move |h: &mut H, tx: &mut rune::Tx| {
             h.perform(&action);
             if let Some(key) = &report {
@@ -123,6 +134,7 @@ pub fn group_header<H: Host>(
         .center_y()
         .radius(10.0)
         .hover(hover(t))
+        .focus_ring(2.0, 1.0, t.p.accent)
         .label(format!("{} {name}", if open { "Hide" } else { "Show" }))
         .child(glyph(
             t,

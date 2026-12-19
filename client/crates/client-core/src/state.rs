@@ -712,7 +712,6 @@ impl Model {
                 let d = self.drafts.entry(room).or_default();
                 d.reply_to = None;
                 d.task_ids = vec![id];
-                self.agents_open = false;
                 Vec::new()
             }
             Intent::ClearTarget => {

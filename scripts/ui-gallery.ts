@@ -12,6 +12,9 @@ type Shot = {
   expected: Array<string>
   absent?: Array<string>
   api?: string
+  // Motion on (no ATELIER_NO_MOTION); `reduced` also turns on the system's reduce-motion
+  // preference. `moving` samples the tree just after the last event and expects animation or not.
+  motion?: { reduced: boolean; moving: boolean; at: number }
 }
 
 const meta = (replyTo?: string, taskIds: Array<string> = []): string => JSON.stringify(replyTo ? { replyTo, taskIds } : { taskIds })
@@ -80,7 +83,7 @@ export async function captureRedesign(
   const shots: Array<Shot> = [
     { id: "desktop-room", expected: ["Confirm", "Decline", "Personal", "Vegetarian dinners", "Rice protein", "School pickup note", "Couldn't finish", "Working", "Settled", "Message Personal"], absent: ["Front Desk"] },
     { id: "desktop-message-hover", events: [{ t: 0.4, type: "move", key: "msg-2", wait_s: 10 }], expected: ["Reply"] },
-    { id: "desktop-handoff-hover", events: [{ t: 0.4, type: "move", key: "reference-p3-g1", wait_s: 10 }], expected: ["Open Vegetarian dinners"] },
+    { id: "desktop-handoff-hover", events: [{ t: 0.4, type: "move", key: "reference-p3-g1", wait_s: 10 }], expected: ["Talk to Vegetarian dinners"] },
     { id: "desktop-reply", events: [tap("reply-p3-button", 0.4)], expected: ["composer-context", "Personal"] },
     { id: "desktop-agent-target", events: [tap("reference-p3-g1", 0.4)], expected: ["To Vegetarian dinners", "Message this agent"], absent: ["Started from your message"] },
     { id: "desktop-agent-row", events: [tap("subagent-g5", 0.4)], expected: ["To Grocery list"] },
@@ -93,11 +96,18 @@ export async function captureRedesign(
     { id: "desktop-new-room", events: [tap("new-room", 0.4)], expected: ["New room"] },
     { id: "desktop-light", scene: "light", expected: ["Personal", "Message Personal"] },
     { id: "desktop-light-reply", scene: "light", events: [tap("reply-p3-button", 0.4)], expected: ["composer-context"] },
+    { id: "desktop-cancel-hover", events: [{ t: 0.4, type: "move", key: "subagent-g5", wait_s: 10 }], expected: ["Cancel-g5"] },
+    { id: "desktop-keyboard", events: [{ t: 0.4, focus_key: "composer", wait_s: 10 }, { t: 0.5, type: "key", name: "Tab" }, { t: 0.6, type: "key", name: "Tab" }], expected: ["composer"] },
+    { id: "desktop-strip-motion", events: [tap("reply-p3-button", 0.4)], expected: ["composer-context"], motion: { reduced: false, moving: true, at: 0.45 } },
+    { id: "desktop-strip-reduced", events: [tap("reply-p3-button", 0.4)], expected: ["composer-context"], motion: { reduced: true, moving: false, at: 0.45 } },
     { id: "medium-agents", size: "800x900", events: [tap("agents-toggle", 0.4)], expected: ["Agents", "School pickup note"] },
     { id: "phone-chat", size: phone, scene: "dark-phone-rooms", expected: ["Personal", "Vegetarian dinners"] },
     { id: "phone-sidebar", size: phone, scene: "dark-phone-rooms", events: [tap("back-to-rooms", 0.5)], expected: ["Atelier", "Personal", "Family", "Nutrition", "Office"] },
     { id: "phone-drawer-half", size: phone, scene: "dark-phone-rooms", events: [tap("agents-toggle", 0.4)], expected: ["School pickup note", "Working", "Settled"], absent: ["Weekend hike packing"] },
     { id: "phone-drawer-full", size: phone, scene: "dark-phone-rooms", events: [tap("agents-toggle", 0.4), tap("agents-sheet-grabber", 0.8)], expected: ["Grocery list"] },
+    { id: "phone-swipe-sidebar", size: phone, scene: "dark-phone-rooms", events: [{ t: 0.5, type: "drag", key: "pushed-chat", dx: 260, dy: 2, dur: 0.25, wait_s: 10 }], expected: ["Back to the chat", "Office"] },
+    { id: "phone-drawer-drag", size: phone, scene: "dark-phone-rooms", events: [tap("agents-toggle", 0.4), { t: 0.8, type: "drag", key: "agents-sheet-grabber", dx: 0, dy: -300, dur: 0.25, wait_s: 10 }], expected: ["Grocery list"] },
+    { id: "phone-cancel-press", size: phone, scene: "dark-phone-rooms", events: [tap("agents-toggle", 0.4), tap("agents-sheet-grabber", 0.8), tap("subagent-g5", 1.2)], expected: ["Cancel-g5", "To Grocery list"] },
     { id: "phone-target", size: phone, scene: "dark-phone-rooms", events: [tap("reference-p3-g1", 0.4)], expected: ["To Vegetarian dinners"] }
   ]
   const ids: Array<string> = []
@@ -105,10 +115,14 @@ export async function captureRedesign(
     if (only && !shot.id.includes(only)) continue
     const path = join(dir, shot.id)
     const script = join(work, "ui-gallery.json")
-    writeFileSync(script, JSON.stringify({ events: [tap("room-0", 0.1), ...(shot.events ?? [])] }))
-    const args = ["--script", script, "--size", shot.size ?? desktop, "--snap", path + ".png", "--tree", path + ".json"]
+    const prefer = shot.motion?.reduced ? [{ t: 0.0, prefer: { reduce_motion: true } }] : []
+    writeFileSync(script, JSON.stringify({ events: [...prefer, tap("room-0", 0.1), ...(shot.events ?? [])] }))
+    const sample = shot.motion ? ["--tree-at", [shot.motion.at, shot.motion.at + 0.03].map((t) => t.toFixed(3)).join(",")] : []
+    const args = ["--script", script, "--size", shot.size ?? desktop, "--snap", path + ".png", "--tree", path + ".json", ...sample]
+    const env: Record<string, string | undefined> = { ...process.env, ATELIER_API: shot.api ?? api, ATELIER_PREFS: join(work, `ui-${shot.id}-prefs.json`) }
+    if (shot.motion) delete env.ATELIER_NO_MOTION
     const run = Bun.spawnSync([binary, ...args, "--scene", shot.scene ?? "dark"], {
-      env: { ...process.env, ATELIER_API: shot.api ?? api, ATELIER_PREFS: join(work, `ui-${shot.id}-prefs.json`) },
+      env,
       stdio: ["ignore", "inherit", "inherit"]
     })
     if (run.exitCode !== 0) throw Error(`ui gallery: ${shot.id} exited with ${run.exitCode}`)
@@ -117,6 +131,10 @@ export async function captureRedesign(
     if (tree.warnings.length) throw Error(`ui gallery: ${shot.id} layout warnings ${JSON.stringify(tree.warnings).slice(0, 400)}`)
     for (const text of shot.expected) if (!raw.includes(text)) throw Error(`ui gallery: ${shot.id} is missing "${text}"`)
     for (const text of shot.absent ?? []) if (raw.includes(text)) throw Error(`ui gallery: ${shot.id} still shows "${text}"`)
+    if (shot.motion) {
+      const moving = [0, 1].some((i) => (JSON.parse(readFileSync(`${path}.${i}.json`, "utf8")) as { animating: boolean }).animating)
+      if (moving !== shot.motion.moving) throw Error(`ui gallery: ${shot.id} expected ${shot.motion.moving ? "motion" : "no motion"}`)
+    }
     ids.push(shot.id)
   }
   writeFileSync(join(dir, "index.html"), `<!doctype html><meta charset=utf-8><title>Atelier redesign</title>

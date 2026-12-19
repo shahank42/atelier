@@ -16,7 +16,7 @@ use rune::{
     AppSpec, Cx, El, Image, ImageCache, Key, KeyEvent, Pixels, TextEdit, Tx, Waker, col, el, row,
 };
 use ui::{
-    Draft, Host, Theme, animated_main_slot, collapsible_rail, panel, resize_handle, size, space,
+    Draft, Host, Theme, animated_main_slot, collapsible_rail, resize_handle, size, space,
     toast_notice,
 };
 
@@ -61,6 +61,8 @@ pub struct State {
     push: rune::Live<[f32; 2]>,
     /// The resting push the last frame asked for, so a frame only springs when it changes.
     push_rest: Cell<f32>,
+    /// The phone drag's last move (dx, when) and its speed in points per millisecond.
+    push_track: std::rc::Rc<Cell<(f32, std::time::Instant, f32)>>,
 }
 
 impl Default for State {
@@ -119,6 +121,7 @@ impl Default for State {
             size: Cell::new(SizeClass::Expanded),
             push: rune::Live::new([0.0, 0.0]),
             push_rest: Cell::new(f32::NAN),
+            push_track: std::rc::Rc::new(Cell::new((0.0, std::time::Instant::now(), 0.0))),
         }
     }
 }
@@ -534,12 +537,14 @@ fn phone_shell(state: &State, t: &Theme, width: f32, layer: &mut Vec<El>) -> El 
         state.push_rest.set(rest);
     }
     let live = state.push.clone();
+    let track = state.push_track.clone();
     let back = state.model.selected.clone();
-    let surface = if pushed {
-        ui::pushed_panel(t, col().w_full().h_full().min_h(0.0).inert().child(chat))
-    } else {
-        panel(t, chat)
-    };
+    // The chat is a rounded card on phones whenever it can move, so no square edge shows mid-drag.
+    let content = col().w_full().h_full().min_h(0.0);
+    let surface = ui::pushed_panel(
+        t,
+        if pushed { content.inert() } else { content }.child(chat),
+    );
     let mut front = col()
         .key("pushed-chat")
         .w_full()
@@ -555,17 +560,47 @@ fn phone_shell(state: &State, t: &Theme, width: f32, layer: &mut Vec<El>) -> El 
             } else {
                 0.0
             };
-            let x = (from + d.dx).clamp(0.0, sidebar_w);
+            let raw = from + d.dx;
+            // Past either end it resists, as swipe-to-reply does, instead of stopping dead.
+            let x = if raw < 0.0 {
+                -24.0 * (1.0 - (raw / 24.0).exp())
+            } else if raw > sidebar_w {
+                sidebar_w + 24.0 * (1.0 - (-(raw - sidebar_w) / 24.0).exp())
+            } else {
+                raw
+            };
+            // Release speed in points per millisecond, from the last two moves.
+            let now = std::time::Instant::now();
+            let (last_x, last_t, speed) = track.get();
+            let ms = now.duration_since(last_t).as_secs_f32() * 1000.0;
+            let speed = if d.phase == rune::Phase::Down || ms <= 0.0 || ms > 80.0 {
+                if d.phase == rune::Phase::Down {
+                    0.0
+                } else {
+                    speed
+                }
+            } else {
+                (d.dx - last_x) / ms
+            };
+            track.set((d.dx, now, speed));
             if d.phase != rune::Phase::Up {
                 live.snap([x, 0.0]);
                 tx.live_only();
                 return;
             }
-            // Past a third of the way, or a firm flick, it settles open; otherwise it goes back.
-            let open = !d.cancelled() && x > sidebar_w / 3.0;
-            live.set([if open { sidebar_w } else { 0.0 }, 0.0]);
+            // A flick (over 0.11 pt/ms) wins; otherwise past a third of the width opens.
+            let open = !d.cancelled()
+                && if speed.abs() > 0.11 {
+                    speed > 0.0
+                } else {
+                    x > sidebar_w / 3.0
+                };
+            live.set_with_velocity(
+                [if open { sidebar_w } else { 0.0 }, 0.0],
+                [speed * 1000.0, 0.0],
+            );
             match (open, host.model.selected.clone()) {
-                (true, _) => {
+                (true, _) if host.model.screen == Screen::Room => {
                     host.dispatch(Intent::ShowRooms);
                 }
                 (false, Some(room)) if host.model.screen == Screen::Rooms => {

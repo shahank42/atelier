@@ -116,7 +116,7 @@ pub fn message_block(t: &Theme, spec: ChatMessage<'_>) -> El {
 /// The hover area of a message: only the block (not its handoff links) lights up, and a Reply
 /// button floats on its own raised surface just above the block's top-right corner. Touch
 /// screens reply by swiping instead.
-pub fn hover_reply<H: Host>(t: &Theme, block: El, key: &str, reply: Intent) -> El {
+pub fn hover_reply<H: Host>(t: &Theme, block: El, key: &str, reply: Intent, replying: bool) -> El {
     let inset = inset(t);
     let lit = row()
         .w_full()
@@ -160,7 +160,8 @@ pub fn hover_reply<H: Host>(t: &Theme, block: El, key: &str, reply: Intent) -> E
         .press_motion(Anim::INSTANT, Anim::INSTANT)
         .label("Reply")
         .focus_ring(2.0, 1.0, t.p.accent)
-        .group_opacity(0.0, 1.0)
+        // The message already being replied to needs no second Reply.
+        .group_opacity(0.0, if replying { 0.0 } else { 1.0 })
         .child(glyph(t, &icons::REPLY, 13.0, Tone::Secondary))
         .child(styled("Reply", font::LABEL, t.p.secondary))
         .on_press(move |h: &mut H, tx: &mut rune::Tx| {
@@ -385,7 +386,8 @@ pub enum Context<'a> {
 }
 
 /// The one-line strip above the pill: reply arrow or agent status, the words, and ×.
-pub fn context_strip<H: Host>(t: &Theme, context: Context<'_>, clear: Intent) -> El {
+/// `live` false draws a leaving copy: same look, its own keys, no controls that act.
+pub fn context_strip<H: Host>(t: &Theme, context: Context<'_>, clear: Intent, live: bool) -> El {
     let (leading, words): (El, El) = match context {
         Context::Reply { author, text } => (
             glyph(t, &icons::REPLY, 14.0, Tone::Muted),
@@ -412,7 +414,11 @@ pub fn context_strip<H: Host>(t: &Theme, context: Context<'_>, clear: Intent) ->
         ),
     };
     row()
-        .key("composer-context")
+        .key(if live {
+            "composer-context"
+        } else {
+            "leaving-strip"
+        })
         .w_full()
         .min_w(0.0)
         .h(30.0)
@@ -422,20 +428,33 @@ pub fn context_strip<H: Host>(t: &Theme, context: Context<'_>, clear: Intent) ->
         .center_y()
         .child(leading)
         .child(words.grow(1.0))
-        .child(close_button::<H>(t, "clear-reply", "Remove", clear))
+        .child(close_button::<H>(
+            t,
+            if live { "clear-reply" } else { "leaving-x" },
+            "Remove",
+            clear,
+        ))
 }
 
 fn close_button<H: Host>(t: &Theme, key: &str, name: &str, intent: Intent) -> El {
+    // Touch gets a 44 pt target around the same 24 pt circle.
+    let hit = if t.touch() { crate::size::TOUCH } else { 24.0 };
     row()
         .key(key.to_owned())
-        .size(24.0, 24.0)
+        .size(hit, hit)
         .shrink_by(0.0)
         .center()
-        .radius(12.0)
-        .hover(hover(t))
         .focus_ring(2.0, 1.0, t.p.accent)
         .label(name.to_owned())
-        .child(glyph(t, &icons::CLOSE, 13.0, Tone::Muted))
+        .hover_group_pointer()
+        .child(
+            row()
+                .size(24.0, 24.0)
+                .center()
+                .radius(12.0)
+                .group_fill(hover(t))
+                .child(glyph(t, &icons::CLOSE, 13.0, Tone::Muted)),
+        )
         .on_press(move |h: &mut H| {
             h.dispatch(intent.clone());
         })
@@ -501,23 +520,36 @@ pub fn send_button<H: Host>(
     } else {
         (t.p.send_disabled, t.p.faint, &icons::SEND)
     };
-    let button = row()
-        .key("send")
+    let face = row()
         .size(34.0, 34.0)
-        .shrink_by(0.0)
         .center()
         .radius(17.0)
         .fill(fill)
+        .child(rune::icon(icon, 17.0).color(ink));
+    let live = enabled && !queued;
+    // Touch gets a 44 pt target around the same 34 pt circle; it overhangs the pill's 5 pt inset.
+    let hit = if t.touch() { crate::size::TOUCH } else { 34.0 };
+    let button = row()
+        .key("send")
+        .size(hit, hit)
+        .mx(if t.touch() { -5.0 } else { 0.0 })
+        .my(if t.touch() { -5.0 } else { 0.0 })
+        .shrink_by(0.0)
+        .center()
         .focus_ring(2.0, 2.0, t.p.accent)
         .label(if queued {
             "Send when back online"
         } else {
             "Send"
         })
-        .child(rune::icon(icon, 17.0).color(ink));
-    if enabled && !queued {
+        .hover_group_pointer()
+        .child(if live {
+            face.group_fill(t.p.accent_hover)
+        } else {
+            face
+        });
+    if live {
         button
-            .hover(t.p.accent_hover)
             .press_motion(Anim::INSTANT, Anim::INSTANT)
             .on_press(move |h: &mut H| h.perform(&Action::Submit(Draft::Composer, submit)))
     } else {
@@ -552,15 +584,15 @@ pub fn composer_pill(t: &Theme, input: El, send: El) -> El {
         .child(send)
 }
 
-/// The composer. Strips (reply, agent, offline) sit on a shelf that grows upward over the end
-/// of the conversation, so the text box and the message list never move when one appears.
-/// The shelf stays mounted and eases its height, place and opacity (≈180 ms) as strips come
-/// and go; under reduced motion or in e2e the change lands at once.
-pub fn composer_shelf(t: &Theme, strips: Vec<El>, pill: El) -> El {
+/// The composer. Strips (reply, agent, offline) sit on a shelf over the end of the
+/// conversation, so the text box and the message list never move. The shelf keeps its laid-out
+/// size; only its contents fade and slide 6 points inside a clip: a strong ease-out in
+/// (0.18 s), a quicker ease-in out (0.14 s). `shown` false keeps the last strips mounted,
+/// invisible and inert, so they can leave.
+pub fn composer_shelf(t: &Theme, strips: Vec<El>, shown: bool, pill: El) -> El {
     const STRIP: f32 = 34.0;
     let lift = strips.len() as f32 * STRIP;
-    let has = !strips.is_empty();
-    let motion = crate::ease_out();
+    let has = shown && !strips.is_empty();
     let base = col()
         .key("composer-surface")
         .w_full()
@@ -569,25 +601,35 @@ pub fn composer_shelf(t: &Theme, strips: Vec<El>, pill: El) -> El {
         .clip_corners([0.0, 0.0, 26.0, 26.0])
         .fill(if has { t.p.shelf } else { Color::TRANSPARENT })
         .child(pill);
-    let mut shelf = col()
-        .key("composer-strips")
-        .absolute(0.0, -lift)
+    // Always mounted (empty and hidden when there are no strips) so the first entrance animates.
+    let motion = if has {
+        crate::enter_anim()
+    } else {
+        crate::exit_anim()
+    };
+    let mut inner = col()
+        .key("composer-strips-inner")
         .w_full()
-        .h(lift)
+        .h_full()
         .px(4.0)
         .pt(4.0)
-        .clip_corners([26.0, 26.0, 0.0, 0.0])
         .fill(t.p.shelf)
         .animated_changes()
-        .frame_motion(motion)
         .opacity(if has { 1.0 } else { 0.0 })
         .opacity_motion(motion)
         .offset(0.0, if has { 0.0 } else { 6.0 })
         .offset_motion(motion)
         .children(strips.into_iter().map(|s| s.h(STRIP - 4.0)));
     if !has {
-        shelf = shelf.inert();
+        inner = inner.inert();
     }
+    let shelf = el()
+        .key("composer-strips")
+        .absolute(0.0, -lift)
+        .w_full()
+        .h(lift)
+        .clip_corners([26.0, 26.0, 0.0, 0.0])
+        .child(inner);
     el().w_full().min_w(0.0).child(base).child(shelf)
 }
 

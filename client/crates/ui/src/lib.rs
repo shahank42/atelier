@@ -172,6 +172,27 @@ fn fade() -> Anim {
     }
 }
 
+/// Strong ease-out tween for things arriving (0.18 s); instant when motion is off.
+pub fn enter_anim() -> Anim {
+    if motion_on() {
+        Anim::new(rune::Curve::tween(
+            0.18,
+            rune::Easing::cubic(0.23, 1.0, 0.32, 1.0),
+        ))
+    } else {
+        Anim::INSTANT
+    }
+}
+
+/// Quicker ease-in tween for things leaving (0.14 s); instant when motion is off.
+pub fn exit_anim() -> Anim {
+    if motion_on() {
+        Anim::new(rune::Curve::tween(0.14, rune::Easing::EXIT))
+    } else {
+        Anim::INSTANT
+    }
+}
+
 /// A short ease-out (≈180 ms) for strips appearing and leaving; none when motion is off.
 pub fn ease_out() -> Spring {
     if motion_on() {
@@ -400,7 +421,8 @@ pub fn panel(t: &Theme, content: El) -> El {
     }
 }
 
-/// The phone chat panel while the sidebar pushes it aside: rounded on the left, flat on the right.
+/// The phone chat panel, at rest or pushed aside by the sidebar: rounded on every corner with the
+/// panel edge, so it reads as a card whenever it moves.
 pub fn pushed_panel(t: &Theme, content: El) -> El {
     content
         .fill(t.p.panel)

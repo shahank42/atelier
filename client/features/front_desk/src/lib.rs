@@ -248,6 +248,8 @@ fn message_row<H: Host>(
         block,
         &format!("reply-{id}"),
         Intent::Reply(entry.id.clone(), None),
+        m.references()
+            .is_some_and(|d| d.reply_to.as_ref() == Some(&entry.id)),
     ));
     if entry.task_ids.is_empty() {
         return item;
@@ -336,7 +338,7 @@ fn thread_area<H: Host>(t: &Theme, model: &Model, class: SizeClass) -> El {
         dark,
         class as u8,
         msg_count,
-        unsent,
+        (unsent, model.references().and_then(|d| d.reply_to.clone())),
         model.connection == ConnectionState::Online,
         streaming
             .iter()
@@ -519,6 +521,18 @@ pub(crate) fn excerpt(m: &Model, msg: &Message) -> String {
     }
 }
 
+/// One strip above the composer, as data, so the last ones can be drawn again while leaving.
+#[derive(Clone, PartialEq)]
+enum Strip {
+    Offline,
+    Reply(String, String),
+    Agent(String, Signal, client_core::SubagentId),
+}
+
+thread_local! {
+    static LEAVING: std::cell::RefCell<Vec<Strip>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// The composer: context strip (reply or agent) and offline strip in a shelf around the pill.
 fn composer<H: Host>(t: &Theme, model: &Model, draft: &TextEdit) -> El {
     let (room_name, _) = room_speaker(model);
@@ -533,9 +547,9 @@ fn composer<H: Host>(t: &Theme, model: &Model, draft: &TextEdit) -> El {
     } else {
         format!("Message {room_name}")
     };
-    let mut strips = Vec::new();
+    let mut now = Vec::new();
     if model.connection != ConnectionState::Online {
-        strips.push(offline_strip::<H>(t, None));
+        now.push(Strip::Offline);
     }
     if let Some(id) = reply {
         let source = match model.selected_thread() {
@@ -547,24 +561,44 @@ fn composer<H: Host>(t: &Theme, model: &Model, draft: &TextEdit) -> El {
             _ => room_name,
         };
         let text = source.map_or_else(|| "Message unavailable".to_owned(), |s| excerpt(model, s));
-        strips.push(context_strip::<H>(
-            t,
-            Context::Reply {
-                author,
-                text: &text,
-            },
-            Intent::ClearReply,
-        ));
+        now.push(Strip::Reply(author.to_owned(), text));
     } else if let Some(agent) = target {
-        strips.push(context_strip::<H>(
-            t,
-            Context::Agent {
-                name: &agent.name,
-                signal: Signal::of(agent.status),
-            },
-            Intent::ToggleTask(agent.id.clone()),
+        now.push(Strip::Agent(
+            agent.name.clone(),
+            Signal::of(agent.status),
+            agent.id.clone(),
         ));
     }
+    // The strips last shown stay drawn, invisible, so they can fade out after they go.
+    let shown = !now.is_empty();
+    let drawn = LEAVING.with(|last| {
+        let mut last = last.borrow_mut();
+        if shown {
+            last.clone_from(&now);
+        }
+        last.clone()
+    });
+    let strips = drawn
+        .iter()
+        .map(|strip| match strip {
+            Strip::Offline => offline_strip::<H>(t, None),
+            Strip::Reply(author, text) => context_strip::<H>(
+                t,
+                Context::Reply { author, text },
+                Intent::ClearReply,
+                shown,
+            ),
+            Strip::Agent(name, signal, id) => context_strip::<H>(
+                t,
+                Context::Agent {
+                    name,
+                    signal: *signal,
+                },
+                Intent::ToggleTask(id.clone()),
+                shown,
+            ),
+        })
+        .collect();
     let input = bare_area::<H>(
         t,
         "composer",
@@ -576,7 +610,7 @@ fn composer<H: Host>(t: &Theme, model: &Model, draft: &TextEdit) -> El {
     let offline = model.connection != ConnectionState::Online;
     let ready = !draft.text.trim().is_empty() || target.is_some();
     let send = send_button::<H>(t, model.can_send() && ready, offline, Intent::Send);
-    composer_shelf(t, strips, composer_pill(t, input, send))
+    composer_shelf(t, strips, shown, composer_pill(t, input, send))
 }
 
 pub fn front_desk<H: Host>(t: &Theme, model: &Model, draft: &TextEdit, class: SizeClass) -> El {

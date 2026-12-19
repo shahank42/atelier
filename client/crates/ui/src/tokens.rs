@@ -50,8 +50,11 @@ pub struct Tokens {
     pub scrim_dark: Color,
 }
 
-/// Solid room tiles (white letter): blue, amber, green, rust.
-pub const ROOM_COLORS: [u32; 4] = [0x3A4FD0, 0xC98A2B, 0x2F8A55, 0xC4532A];
+/// Solid room tiles (white letter), each with enough contrast for white on both themes: blue,
+/// amber, green, rust, violet, teal, rose, slate.
+pub const ROOM_COLORS: [u32; 8] = [
+    0x3A4FD0, 0xC98A2B, 0x2F8A55, 0xC4532A, 0x7A4FC9, 0x22867F, 0xB8456E, 0x55627A,
+];
 
 impl Tokens {
     pub fn dark() -> Self {

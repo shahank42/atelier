@@ -20,6 +20,17 @@ type Shot = {
 const meta = (replyTo?: string, taskIds: Array<string> = []): string => JSON.stringify(replyTo ? { replyTo, taskIds } : { taskIds })
 const tap = (key: string, t: number): object => ({ t, type: "tap", key, wait_s: 10 })
 
+// Room tile colour by row label, from a tree dump.
+const fills = (path: string): Map<string, string> => {
+  const nodes = (JSON.parse(readFileSync(path, "utf8")) as { elements?: Array<{ key?: string; label?: string; path: string; fill?: string }> }).elements ?? []
+  const out = new Map<string, string>()
+  for (const row of nodes.filter((n) => n.key?.startsWith("room-") && n.label)) {
+    const tile = nodes.find((n) => n.path === `${row.path}/#0`)
+    if (tile?.fill) out.set(row.label!, tile.fill)
+  }
+  return out
+}
+
 export async function captureRedesign(
   api: string,
   work: string,
@@ -98,8 +109,8 @@ export async function captureRedesign(
     { id: "desktop-light-reply", scene: "light", events: [tap("reply-p3-button", 0.4)], expected: ["composer-context"] },
     { id: "desktop-cancel-hover", events: [{ t: 0.4, type: "move", key: "subagent-g5", wait_s: 10 }], expected: ["Cancel-g5"] },
     { id: "desktop-keyboard", events: [{ t: 0.4, focus_key: "composer", wait_s: 10 }, { t: 0.5, type: "key", name: "Tab" }, { t: 0.6, type: "key", name: "Tab" }], expected: ["composer"] },
-    { id: "desktop-strip-motion", events: [tap("reply-p3-button", 0.4)], expected: ["composer-context"], motion: { reduced: false, moving: true, at: 0.45 } },
-    { id: "desktop-strip-reduced", events: [tap("reply-p3-button", 0.4)], expected: ["composer-context"], motion: { reduced: true, moving: false, at: 0.45 } },
+    { id: "desktop-strip-motion", events: [tap("reply-p3-button", 0.4)], expected: ["composer-context"], motion: { reduced: false, moving: true, at: 0.52 } },
+    { id: "desktop-strip-reduced", events: [tap("reply-p3-button", 0.4)], expected: ["composer-context"], motion: { reduced: true, moving: false, at: 0.52 } },
     { id: "medium-agents", size: "800x900", events: [tap("agents-toggle", 0.4)], expected: ["Agents", "School pickup note"] },
     { id: "phone-chat", size: phone, scene: "dark-phone-rooms", expected: ["Personal", "Vegetarian dinners"] },
     { id: "phone-sidebar", size: phone, scene: "dark-phone-rooms", events: [tap("back-to-rooms", 0.5)], expected: ["Atelier", "Personal", "Family", "Nutrition", "Office"] },
@@ -136,6 +147,24 @@ export async function captureRedesign(
       if (moving !== shot.motion.moving) throw Error(`ui gallery: ${shot.id} expected ${shot.motion.moving ? "motion" : "no motion"}`)
     }
     ids.push(shot.id)
+  }
+  // Room colours follow the room, not its place: pin a new room above the others, capture
+  // again, and every room keeps the tile colour it had.
+  if (!only || "desktop-colors".includes(only)) {
+    const before = fills(join(dir, "desktop-room.json"))
+    const added = await post("/rooms", { name: "Aardvark", purpose: "A room added between runs" })
+    await fetch(`${api}/rooms/${added.id}/pin`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ pinned: true }) })
+    const path = join(dir, "desktop-colors-after")
+    writeFileSync(join(work, "ui-gallery.json"), JSON.stringify({ events: [tap("room-0", 0.1)] }))
+    Bun.spawnSync([binary, "--script", join(work, "ui-gallery.json"), "--size", desktop, "--snap", path + ".png", "--tree", path + ".json", "--scene", "dark"], {
+      env: { ...process.env, ATELIER_API: api, ATELIER_PREFS: join(work, "ui-colors-prefs.json") }, stdio: ["ignore", "ignore", "inherit"]
+    })
+    const after = fills(path + ".json")
+    if (before.size < 3 || !after.has("Aardvark")) throw Error(`ui gallery: colour check read ${before.size} rooms before, ${after.size} after`)
+    for (const [name, fill] of before) {
+      if (after.get(name) !== fill) throw Error(`ui gallery: ${name} changed colour ${fill} -> ${after.get(name)} when a room was added`)
+    }
+    ids.push("desktop-colors-after")
   }
   writeFileSync(join(dir, "index.html"), `<!doctype html><meta charset=utf-8><title>Atelier redesign</title>
 <style>body{font:15px system-ui;background:#121110;color:#ECEAE6;margin:4%}main{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(560px,100%),1fr));gap:24px}img{width:100%;border-radius:10px}a{color:#8EA2FF}</style>

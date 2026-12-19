@@ -30,6 +30,35 @@ pub struct StreamingMessage {
     pub body: String,
 }
 
+// shortcut: the server posts a failed reply as an ordinary message, so its exact text is the only
+// signal; switch to a message status when the protocol has one.
+const UNREACHABLE: &str = "I couldn’t reach the assistant. Check your connection and try again.";
+
+/// Where the selected room's reply stands, as the chat shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReplyState {
+    /// Nothing to wait for, or the reply is already arriving.
+    Idle,
+    Pending,
+    Slow,
+    VerySlow,
+    Failed,
+}
+
+/// How long a reply has been awaited, reported by the app's timer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Patience {
+    Slow,
+    VerySlow,
+}
+
+/// One awaited reply: the room and the message it answers (none for a greeting).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Wait {
+    pub room: RoomId,
+    pub prompt: Option<MessageId>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum NewRoom {
     #[default]
@@ -181,6 +210,8 @@ pub enum Intent {
     TargetTask(SubagentId),
     /// Clears the composer's agent target.
     ClearTarget,
+    /// Sends the last message again, after the reply to it failed.
+    ResendLast,
     /// Folds or unfolds the Working or Settled group in the agents panel.
     ToggleGroup(TaskGroup),
     /// Pulls the phone's agents drawer to a detent.
@@ -267,6 +298,7 @@ pub enum Msg {
     RoomDrafted(Result<RoomDraft, ApiError>),
     RoomCreated(Result<Room, ApiError>),
     Sent(String, Result<Message, ApiError>),
+    Waited(Wait, Patience),
     RoomPinned(Result<Room, ApiError>),
     RoomDeleted(RoomId, Result<(), ApiError>),
     Cloud(CloudMsg),
@@ -327,6 +359,8 @@ pub struct Model {
     pub task_snapshots_requested: HashSet<RoomId>,
     /// In-flight streaming Front Desk reply per room.
     pub streaming: HashMap<RoomId, Vec<StreamingMessage>>,
+    /// Replies being timed, at most one per room.
+    pub waiting: HashMap<RoomId, (Option<MessageId>, Option<Patience>)>,
     pub drafts: HashMap<RoomId, References>,
     pub sending: HashMap<String, (RoomId, Submission)>,
     pub failed: Vec<(RoomId, Submission)>,
@@ -393,6 +427,7 @@ impl Default for Model {
             subagents: HashMap::new(),
             task_snapshots_requested: HashSet::new(),
             streaming: HashMap::new(),
+            waiting: HashMap::new(),
             drafts: HashMap::new(),
             sending: HashMap::new(),
             failed: Vec::new(),
@@ -464,6 +499,61 @@ impl Model {
             .and_then(|r| self.streaming.get(r))
             .map_or(&[], Vec::as_slice)
     }
+    pub fn is_failed_reply(&self, message: &Message) -> bool {
+        message.author == Author::FrontDesk && message.body == UNREACHABLE
+    }
+
+    pub fn reply_state(&self) -> ReplyState {
+        let Some(room) = self.selected_room() else {
+            return ReplyState::Idle;
+        };
+        let Some(Thread::Ready(messages)) = self.selected_thread() else {
+            return ReplyState::Idle;
+        };
+        let last = messages.last();
+        if last.is_some_and(|m| self.is_failed_reply(m)) {
+            return ReplyState::Failed;
+        }
+        // Offline, the room's status is stale: the reply may never be heard of on this stream.
+        if self.connection != ConnectionState::Online
+            || room.status != RoomStatus::Working
+            || !self.selected_streaming().is_empty()
+            || last.is_some_and(|m| m.author != Author::You)
+        {
+            return ReplyState::Idle;
+        }
+        match self.waiting.get(&room.id) {
+            Some((prompt, patience)) if prompt.as_ref() == last.map(|m| &m.id) => match patience {
+                None => ReplyState::Pending,
+                Some(Patience::Slow) => ReplyState::Slow,
+                Some(Patience::VerySlow) => ReplyState::VerySlow,
+            },
+            _ => ReplyState::Pending,
+        }
+    }
+
+    /// Call after every change. Returns a wait the first time a reply is awaited, to be timed.
+    pub fn track_reply(&mut self) -> Option<Wait> {
+        let room = self.selected.clone()?;
+        match self.reply_state() {
+            ReplyState::Idle | ReplyState::Failed => {
+                self.waiting.remove(&room);
+                None
+            }
+            ReplyState::Pending | ReplyState::Slow | ReplyState::VerySlow => {
+                let prompt = match self.selected_thread() {
+                    Some(Thread::Ready(messages)) => messages.last().map(|m| m.id.clone()),
+                    _ => None,
+                };
+                if self.waiting.get(&room).is_some_and(|w| w.0 == prompt) {
+                    return None;
+                }
+                self.waiting.insert(room.clone(), (prompt.clone(), None));
+                Some(Wait { room, prompt })
+            }
+        }
+    }
+
     pub fn references(&self) -> Option<&References> {
         self.selected.as_ref().and_then(|r| self.drafts.get(r))
     }
@@ -763,6 +853,27 @@ impl Model {
                 {
                     let (room, s) = self.failed.remove(i);
                     return self.submit(room, s);
+                }
+                Vec::new()
+            }
+            Intent::ResendLast => {
+                if self.can_send()
+                    && self.reply_state() == ReplyState::Failed
+                    && let Some(room) = self.selected.clone()
+                    && !self.sending.values().any(|(r, _)| r == &room)
+                    && let Some(Thread::Ready(messages)) = self.threads.get(&room)
+                    && let Some(last) = messages.iter().rev().find(|m| m.author == Author::You)
+                {
+                    let submission = Submission {
+                        body: last.body.clone(),
+                        request_id: uuid::Uuid::new_v4().to_string(),
+                        references: References {
+                            reply_to: last.reply_to.clone(),
+                            task_ids: last.task_ids.clone(),
+                        },
+                        decision: None,
+                    };
+                    return self.submit(room, submission);
                 }
                 Vec::new()
             }
@@ -1145,6 +1256,14 @@ impl Model {
             Msg::Sent(id, Err(_)) => {
                 if let Some(copy) = self.sending.remove(&id) {
                     self.failed.push(copy)
+                }
+                Vec::new()
+            }
+            Msg::Waited(wait, patience) => {
+                if let Some(current) = self.waiting.get_mut(&wait.room)
+                    && current.0 == wait.prompt
+                {
+                    current.1 = Some(patience);
                 }
                 Vec::new()
             }
@@ -1608,6 +1727,56 @@ mod tests {
             r#"{"_tag":"Connected","rooms":[{"id":"r1","name":"Travel","status":"ready","createdAt":1}]}"#,
         )));
         model
+    }
+
+    #[test]
+    fn a_reply_goes_pending_slow_failed_and_cleared() {
+        let mut m = online();
+        let room = m.selected.clone().unwrap();
+        let message = |id: &str, author: &str, body: &str| {
+            event(&format!(
+                r#"{{"_tag":"MessageAdded","message":{{"id":"{id}","roomId":"r1","author":"{author}","body":"{body}","createdAt":1}}}}"#
+            ))
+        };
+        let status = |s: &str| {
+            event(&format!(
+                r#"{{"_tag":"RoomStatusChanged","roomId":"r1","status":"{s}"}}"#
+            ))
+        };
+        m.apply(Msg::ThreadLoaded(room.clone(), Ok(vec![])));
+        assert_eq!(m.reply_state(), ReplyState::Idle);
+
+        m.apply(Msg::Event(0, message("u1", "you", "Hi")));
+        m.apply(Msg::Event(0, status("working")));
+        let wait = m.track_reply().expect("a new wait");
+        assert_eq!(m.track_reply(), None);
+        assert_eq!(m.reply_state(), ReplyState::Pending);
+        m.apply(Msg::Waited(wait.clone(), Patience::Slow));
+        assert_eq!(m.reply_state(), ReplyState::Slow);
+        m.apply(Msg::Waited(wait.clone(), Patience::VerySlow));
+        assert_eq!(m.reply_state(), ReplyState::VerySlow);
+
+        m.apply(Msg::StreamDown(0, ApiError::Unreachable("gone".into())));
+        assert_eq!(m.reply_state(), ReplyState::Idle);
+        m.connection = ConnectionState::Online;
+
+        m.apply(Msg::Event(0, message("f1", "front_desk", UNREACHABLE)));
+        assert_eq!(m.reply_state(), ReplyState::Failed);
+        assert_eq!(m.track_reply(), None);
+        let sent = m.intent(Intent::ResendLast);
+        assert!(matches!(sent.as_slice(), [Cmd::Send(_, s)] if s.body == "Hi"));
+        assert!(m.intent(Intent::ResendLast).is_empty());
+
+        // A late timer for an answered prompt changes nothing.
+        m.apply(Msg::Event(0, message("u2", "you", "Hi")));
+        assert!(m.track_reply().is_some());
+        m.apply(Msg::Waited(wait, Patience::VerySlow));
+        assert_eq!(m.reply_state(), ReplyState::Pending);
+        m.apply(Msg::Event(0, message("f2", "front_desk", "Done")));
+        assert_eq!(m.reply_state(), ReplyState::Idle);
+        m.apply(Msg::Event(0, status("ready")));
+        assert_eq!(m.track_reply(), None);
+        assert!(m.waiting.is_empty());
     }
 
     #[test]

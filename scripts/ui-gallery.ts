@@ -12,6 +12,8 @@ type Shot = {
   expected: Array<string>
   absent?: Array<string>
   api?: string
+  // Shortens the "slow reply" timers: "slow,very slow" in milliseconds.
+  replyWait?: string
   // Motion on (no ATELIER_NO_MOTION); `reduced` also turns on the system's reduce-motion
   // preference. `moving` samples the tree just after the last event and expects animation or not.
   motion?: { reduced: boolean; moving: boolean; at: number }
@@ -54,6 +56,9 @@ export async function captureRedesign(
   const family = await post("/rooms", { name: "Family", purpose: "School runs and weekend plans" })
   const nutrition = await post("/rooms", { name: "Nutrition", purpose: "What I eat and how much" })
   await post("/rooms", { name: "Office", purpose: "Invoices and reminders" })
+  const travel = await post("/rooms", { name: "Travel", purpose: "Trips and bookings" })
+  const garden = await post("/rooms", { name: "Garden", purpose: "What to plant and when" })
+  const recipes = await post("/rooms", { name: "Recipes", purpose: "Things to cook" })
 
   const db = new Database(join(work, "atelier.db"))
   db.run("PRAGMA busy_timeout = 5000")
@@ -79,14 +84,21 @@ export async function captureRedesign(
     task.run(id, personal.id, name, "Assistant", name, status, summary, base - 60 * minute, base + 6 * minute - ago * minute, "p2")
   }
   db.run("INSERT INTO decisions(task_id,revision,question) VALUES(?,1,?)", ["g3", "3:15 or 3:30?"])
+  msg.run("t1", travel.id, "you", "Find a quiet weekend trip near the city.", base, "{}")
+  msg.run("g1m", garden.id, "you", "What can I plant in December?", base, "{}")
+  msg.run("g2m", garden.id, "front_desk", "I couldn’t reach the assistant. Check your connection and try again.", base + minute, meta("g1m"))
+  msg.run("r1", recipes.id, "you", "A quick dal for tonight?", base, "{}")
+  msg.run("r2", recipes.id, "front_desk", "Masoor dal with a garlic tadka takes about 25 minutes.", base + minute, meta("r1"))
+  db.run("UPDATE rooms SET lifecycle=replace(lifecycle, 'Ready', 'Working') WHERE id=?", [travel.id])
   db.run("UPDATE rooms SET pinned=(id=?)", [personal.id])
   db.close()
 
   // Rooms an earlier step could not delete stay in the list; find Family by its place in it.
   const listed = await (await fetch(api + "/rooms")).json() as Array<{ id: string; pinned: boolean; createdAt: number }>
-  const familyKey = "room-" + listed
-    .toSorted((a, b) => Number(b.pinned) - Number(a.pinned) || a.createdAt - b.createdAt)
-    .findIndex((room) => room.id === family.id)
+  const ordered = listed.toSorted((a, b) => Number(b.pinned) - Number(a.pinned) || a.createdAt - b.createdAt)
+  const roomKey = (id: string): string => "room-" + ordered.findIndex((room) => room.id === id)
+  const familyKey = roomKey(family.id)
+  const waited = (id: string): Array<object> => [tap(roomKey(id), 0.3), { t: 0.6, type: "move", key: "reply-wait", wait_s: 10 }]
   const dir = join(artifacts, "ui")
   mkdirSync(dir, { recursive: true })
   const desktop = 1440 + "x" + 900
@@ -111,6 +123,11 @@ export async function captureRedesign(
     { id: "desktop-keyboard", events: [{ t: 0.4, focus_key: "composer", wait_s: 10 }, { t: 0.5, type: "key", name: "Tab" }, { t: 0.6, type: "key", name: "Tab" }], expected: ["composer"] },
     { id: "desktop-strip-motion", events: [tap("reply-p3-button", 0.4)], expected: ["composer-context"], motion: { reduced: false, moving: true, at: 0.52 } },
     { id: "desktop-strip-reduced", events: [tap("reply-p3-button", 0.4)], expected: ["composer-context"], motion: { reduced: true, moving: false, at: 0.52 } },
+    { id: "desktop-reply-pending", events: [tap(roomKey(travel.id), 0.3)], expected: ["thread-thinking"], absent: ["Still thinking", "Taking longer"] },
+    { id: "desktop-reply-slow", replyWait: "0,600000", events: waited(travel.id), expected: ["Still thinking…"] },
+    { id: "desktop-reply-very-slow", replyWait: "0,0", events: waited(travel.id), expected: ["Taking longer than usual"] },
+    { id: "desktop-reply-failed", events: [tap(roomKey(garden.id), 0.3)], expected: ["Couldn't reply · Retry"], absent: ["reach the assistant\"", "thread-thinking"] },
+    { id: "desktop-reply-cleared", events: [tap(roomKey(recipes.id), 0.3)], expected: ["garlic tadka"], absent: ["thread-thinking", "Couldn't reply"] },
     { id: "medium-agents", size: "800x900", events: [tap("agents-toggle", 0.4)], expected: ["Agents", "School pickup note"] },
     { id: "phone-chat", size: phone, scene: "dark-phone-rooms", expected: ["Personal", "Vegetarian dinners"] },
     { id: "phone-sidebar", size: phone, scene: "dark-phone-rooms", events: [tap("back-to-rooms", 0.5)], expected: ["Atelier", "Personal", "Family", "Nutrition", "Office"] },
@@ -132,6 +149,7 @@ export async function captureRedesign(
     const args = ["--script", script, "--size", shot.size ?? desktop, "--snap", path + ".png", "--tree", path + ".json", ...sample]
     const env: Record<string, string | undefined> = { ...process.env, ATELIER_API: shot.api ?? api, ATELIER_PREFS: join(work, `ui-${shot.id}-prefs.json`) }
     if (shot.motion) delete env.ATELIER_NO_MOTION
+    if (shot.replyWait) env.ATELIER_REPLY_WAIT_MS = shot.replyWait
     const run = Bun.spawnSync([binary, ...args, "--scene", shot.scene ?? "dark"], {
       env,
       stdio: ["ignore", "inherit", "inherit"]

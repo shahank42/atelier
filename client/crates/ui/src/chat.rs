@@ -300,15 +300,20 @@ pub fn unsent_note<H: Host>(t: &Theme, key: String, enabled: bool, retry: Intent
 }
 
 /// The room is writing a reply: its tile and three dots.
-pub fn typing_row(t: &Theme, name: &str, speaker: Speaker<'_>, detail: String) -> El {
+pub fn typing_row(
+    t: &Theme,
+    name: &str,
+    speaker: Speaker<'_>,
+    detail: String,
+    wait_note: Option<&str>,
+) -> El {
     let dot = || {
         el().size(6.0, 6.0)
             .shrink_by(0.0)
             .radius(3.0)
             .fill(t.p.faint)
     };
-    row()
-        .key("thread-thinking")
+    let bubble = row()
         .w_full()
         .min_w(0.0)
         .px(inset(t) + BLOCK_PAD)
@@ -328,7 +333,48 @@ pub fn typing_row(t: &Theme, name: &str, speaker: Speaker<'_>, detail: String) -
                 .child(dot())
                 .child(dot()),
         )
-        .child(styled(detail, font::BODY, t.p.faint).truncate().shrink())
+        .child(styled(detail, font::BODY, t.p.faint).truncate().shrink());
+    let mut block = col()
+        .key("thread-thinking")
+        .w_full()
+        .min_w(0.0)
+        .child(bubble);
+    if let Some(note) = wait_note {
+        block = block.child(
+            row()
+                .key("reply-wait")
+                .w_full()
+                .pl(text_indent(t))
+                .pb(space::SM)
+                .child(styled(note, font::LABEL, t.p.faint)),
+        );
+    }
+    block
+}
+
+/// In place of a failed reply: "Couldn't reply · Retry" in orange. `retry` is absent once the
+/// conversation has moved on.
+pub fn failed_note<H: Host>(t: &Theme, key: String, retry: Option<Intent>) -> El {
+    let text = if retry.is_some() {
+        "Couldn't reply · Retry"
+    } else {
+        "Couldn't reply"
+    };
+    let note = row()
+        .key(key)
+        .h(24.0)
+        .gap(6.0)
+        .center_y()
+        .label(text)
+        .child(glyph(t, &icons::RETRY, 13.0, Tone::Danger))
+        .child(styled(text, font::LABEL, t.p.failed));
+    let note = match retry {
+        Some(retry) => note.on_press(move |h: &mut H| {
+            h.dispatch(retry.clone());
+        }),
+        None => note,
+    };
+    row().w_full().pl(text_indent(t)).py(space::SM).child(note)
 }
 
 /// Placeholder rows while a room's messages load.

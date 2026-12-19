@@ -4,12 +4,12 @@ use std::cell::Cell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use client_core::{
     Api, Appearance, CloudClient, CloudState, Cmd, Computer, Intent, Link, Model, Msg, NewRoom,
-    Notification, Page, Profile, Screen, Session, SizeClass, ZOOM_LEVELS, configured_url,
-    fetch_bytes, size_class,
+    Notification, Page, Patience, Profile, Screen, Session, SizeClass, Wait, ZOOM_LEVELS,
+    configured_url, fetch_bytes, size_class,
 };
 use rune::prefs::Prefs;
 use rune::{
@@ -161,6 +161,9 @@ impl State {
         {
             self.model.mark_seen();
         }
+        if let Some(wait) = self.model.track_reply() {
+            self.time_reply(wait);
+        }
         for cmd in cmds {
             let Some(cmd) = self.local(cmd) else {
                 continue;
@@ -211,6 +214,25 @@ impl State {
                 );
             });
         }
+    }
+
+    /// Reports when an awaited reply has become slow. The model ignores reports for old waits.
+    fn time_reply(&self, wait: Wait) {
+        // "slow,very slow" in milliseconds; the screenshot gallery shortens them.
+        let after = std::env::var("ATELIER_REPLY_WAIT_MS").ok();
+        let (slow, very_slow) = after
+            .as_deref()
+            .and_then(|v| v.split_once(','))
+            .and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))
+            .unwrap_or((8_000, 30_000));
+        let (outbox, waker) = (self.outbox.clone(), self.waker.clone());
+        std::thread::spawn(move || {
+            let start = Instant::now();
+            for (ms, patience) in [(slow, Patience::Slow), (very_slow, Patience::VerySlow)] {
+                std::thread::sleep(Duration::from_millis(ms).saturating_sub(start.elapsed()));
+                Self::deliver(&outbox, waker.as_ref(), Msg::Waited(wait.clone(), patience));
+            }
+        });
     }
 
     /// Cmds this app answers itself, leaving the ones that need the server.

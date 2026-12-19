@@ -3,12 +3,14 @@
 use std::borrow::Cow;
 use std::rc::Rc;
 
-use client_core::{Author, ConnectionState, Intent, Message, Model, RoomStatus, SizeClass, Thread};
+use client_core::{
+    Author, ConnectionState, Intent, Message, Model, ReplyState, RoomStatus, SizeClass, Thread,
+};
 use rune::{El, GrowthSpec, ScrollSpec, Spring, TextEdit, col, el, row};
 use ui::chat::{
-    ChatMessage, Context, Speaker, composer_pill, composer_shelf, context_strip, handoff_link,
-    handoffs, hover_reply, loading_rows, message_block, offline_strip, reply_quote, send_button,
-    thread_note, typing_row, unsent_note,
+    ChatMessage, Context, Speaker, composer_pill, composer_shelf, context_strip, failed_note,
+    handoff_link, handoffs, hover_reply, loading_rows, message_block, offline_strip, reply_quote,
+    send_button, thread_note, typing_row, unsent_note,
 };
 use ui::rail::{Signal, placeholder_tile, room_tile};
 use ui::{
@@ -197,6 +199,14 @@ fn message_row<H: Host>(
     avatar: Option<&rune::Pixels>,
 ) -> El {
     let entry = &messages[index];
+    if m.is_failed_reply(entry) {
+        let latest = index + 1 == messages.len() && m.can_send();
+        return col().w_full().min_w(0.0).child(failed_note::<H>(
+            t,
+            format!("msg-{}", entry.id.as_str()),
+            latest.then_some(Intent::ResendLast),
+        ));
+    }
     let (room_name, room) = room_speaker(m);
     let ts = format_time(entry.created_at);
     let (author, speaker) = match entry.author {
@@ -280,9 +290,6 @@ fn message_row<H: Host>(
 }
 
 fn thread_area<H: Host>(t: &Theme, model: &Model, class: SizeClass) -> El {
-    let working = model
-        .selected_room()
-        .is_some_and(|room| room.status == RoomStatus::Working);
     let streaming = model.selected_streaming();
     let room_id = model.selected.clone();
     let unsent = model
@@ -301,7 +308,12 @@ fn thread_area<H: Host>(t: &Theme, model: &Model, class: SizeClass) -> El {
             return scroll_area(t, "thread-area", "thread", loading);
         }
         Some(Thread::Ready(messages))
-            if messages.is_empty() && streaming.is_empty() && !working && unsent == 0 =>
+            if messages.is_empty()
+                && streaming.is_empty()
+                && model
+                    .selected_room()
+                    .is_none_or(|r| r.status != RoomStatus::Working)
+                && unsent == 0 =>
         {
             let empty = col()
                 .key("thread")
@@ -321,9 +333,11 @@ fn thread_area<H: Host>(t: &Theme, model: &Model, class: SizeClass) -> El {
     };
 
     // A room can stay busy while its workers wait for the user.
-    let working = working
-        && matches!(model.selected_thread(), Some(Thread::Ready(messages))
-        if messages.last().is_none_or(|m| m.author == Author::You));
+    let reply_state = model.reply_state();
+    let working = matches!(
+        reply_state,
+        ReplyState::Pending | ReplyState::Slow | ReplyState::VerySlow
+    );
     let has_tail = !streaming.is_empty() || working;
     let total_rows = msg_count + unsent + streaming.len().max(usize::from(has_tail));
     let dark = t.dark();
@@ -344,7 +358,7 @@ fn thread_area<H: Host>(t: &Theme, model: &Model, class: SizeClass) -> El {
             .iter()
             .map(|s| (&s.id, s.body.len()))
             .collect::<Vec<_>>(),
-        working,
+        reply_state as u8,
         (
             model.active_subagent_count(),
             model
@@ -488,7 +502,12 @@ fn tail_row<H: Host>(t: &Theme, m: &Model, index: usize, avatar: Option<&rune::P
         1 => "Working with 1 helper…".to_owned(),
         n => format!("Working with {n} helpers…"),
     };
-    typing_row(t, room_name, room, detail)
+    let wait_note = match m.reply_state() {
+        ReplyState::Slow => Some("Still thinking…"),
+        ReplyState::VerySlow => Some("Taking longer than usual"),
+        ReplyState::Idle | ReplyState::Pending | ReplyState::Failed => None,
+    };
+    typing_row(t, room_name, room, detail, wait_note)
 }
 
 pub(crate) fn excerpt(m: &Model, msg: &Message) -> String {

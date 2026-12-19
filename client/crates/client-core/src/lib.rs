@@ -15,6 +15,6 @@ pub use protocol::{
 };
 pub use state::{
     Appearance, CloudState, Cmd, ConnectionState, Detent, Intent, Model, Msg, NewRoom, Page,
-    RightPanelTab, RoomMenu, Screen, SettingsTab, SizeClass, StreamingMessage, Target, TaskGroup,
-    Thread, ZOOM_LEVELS, size_class, step_zoom,
+    Patience, ReplyState, RightPanelTab, RoomMenu, Screen, SettingsTab, SizeClass,
+    StreamingMessage, Target, TaskGroup, Thread, Wait, ZOOM_LEVELS, size_class, step_zoom,
 };

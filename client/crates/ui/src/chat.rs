@@ -348,21 +348,16 @@ pub fn unsent_note<H: Host>(t: &Theme, key: String, enabled: bool, retry: Intent
     row().w_full().pl(text_indent(t)).pb(space::SM).child(note)
 }
 
-/// The room is writing a reply: its tile and three dots.
-pub fn typing_row(
-    t: &Theme,
-    name: &str,
-    speaker: Speaker<'_>,
-    detail: String,
-    wait_note: Option<&str>,
-) -> El {
+/// The room is writing a reply: its tile, three dots and one line of status.
+pub fn typing_row(t: &Theme, name: &str, speaker: Speaker<'_>, status: &str) -> El {
     let dot = || {
-        el().size(6.0, 6.0)
+        el().size(5.0, 5.0)
             .shrink_by(0.0)
-            .radius(3.0)
+            .radius(2.5)
             .fill(t.p.faint)
     };
-    let bubble = row()
+    row()
+        .key("thread-thinking")
         .w_full()
         .min_w(0.0)
         .px(inset(t) + BLOCK_PAD)
@@ -372,33 +367,21 @@ pub fn typing_row(
         .child(speaker_avatar(t, name, speaker, AVATAR))
         .child(
             row()
-                .h(28.0)
-                .px(space::MD)
-                .gap(4.0)
+                .min_w(0.0)
+                .shrink()
+                .gap(space::SM)
                 .center_y()
-                .radius(14.0)
-                .fill(t.p.card)
-                .child(dot())
-                .child(dot())
-                .child(dot()),
+                .child(
+                    row()
+                        .shrink_by(0.0)
+                        .gap(4.0)
+                        .center_y()
+                        .child(dot())
+                        .child(dot())
+                        .child(dot()),
+                )
+                .child(styled(status, font::BODY, t.p.faint).truncate().shrink()),
         )
-        .child(styled(detail, font::BODY, t.p.faint).truncate().shrink());
-    let mut block = col()
-        .key("thread-thinking")
-        .w_full()
-        .min_w(0.0)
-        .child(bubble);
-    if let Some(note) = wait_note {
-        block = block.child(
-            row()
-                .key("reply-wait")
-                .w_full()
-                .pl(text_indent(t))
-                .pb(space::SM)
-                .child(styled(note, font::LABEL, t.p.faint)),
-        );
-    }
-    block
 }
 
 /// In place of a failed reply: "Couldn't reply · Retry" in orange. `retry` is absent once the

@@ -1,4 +1,4 @@
-import { reviewFixture } from "./review-fixture.ts"
+import { reviewFixture, speakFixture } from "./review-fixture.ts"
 import { expect, test } from "bun:test"
 import { Database } from "bun:sqlite"
 import { ConfigProvider, Effect, Layer } from "effect"
@@ -45,6 +45,8 @@ test("killing the server at first pending event preserves all three assignments 
     port: 0,
     async fetch(req) {
       const body = (await req.json()) as { stream?: boolean; tools?: unknown[] }
+      const spoken = speakFixture(body as Parameters<typeof speakFixture>[0])
+      if (spoken) return spoken
       if (!body.stream && !body.tools) return Response.json({ choices: [{ message: { content: "In May" } }] })
       const review = reviewFixture(body.tools, 3)
       if (review) return review

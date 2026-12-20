@@ -56,3 +56,13 @@ export const tasksMigration = Effect.gen(function*() {
       INSERT INTO task_revisions VALUES(old.id,old.revision,json_object('task',old.task,'summary',old.summary,'output',old.output,'sourceId',old.source_id,'status',old.status));
     END`
 })
+
+export const aiRequestsMigration = Effect.gen(function*() {
+  const sql = yield* SqlClient.SqlClient
+  yield* sql`CREATE TABLE ai_requests (
+    id INTEGER PRIMARY KEY,
+    request TEXT NOT NULL, response TEXT NOT NULL,
+    status INTEGER, error TEXT,
+    created_at INTEGER NOT NULL, duration_ms INTEGER NOT NULL
+  )`
+})

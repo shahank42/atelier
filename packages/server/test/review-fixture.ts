@@ -18,3 +18,13 @@ export function reviewFixture(tools?: unknown[], expectedAssignments = 1) {
     }
   }] } }] })
 }
+
+/** The Front Desk's "write the reply" call (streamed, no tools): say the notes back in two pieces. */
+export function speakFixture(body: { stream?: boolean; tools?: unknown[]; messages?: Array<{ content: string | null }> }) {
+  if (!body.stream || body.tools?.length) return null
+  const { notes } = JSON.parse(body.messages?.at(-1)?.content ?? "{}") as { notes?: string }
+  const half = Math.floor((notes ?? "").length / 2)
+  const sse = [notes?.slice(0, half), notes?.slice(half)]
+    .map((content) => `data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\n`).join("")
+  return new Response(sse + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } })
+}

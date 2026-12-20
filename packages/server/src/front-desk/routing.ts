@@ -5,6 +5,7 @@ import type { ToolCall } from "../ai/provider.ts"
 const descriptions = {
   respond: "Reply without doing work. Use for greetings, what you can do, thanks, closing the conversation, taking over personally, or unavailable actions like sending or scheduling.",
   quick_answer: "Only standalone arithmetic or a short factual lookup. Forbidden if the user requests a task, saving, tracking, or future reference. Always use create_task for a plan, prioritization, draft or any work the user may revise.",
+  retry_task: "Only when explicitly asked to try again, rerun the failed assignment unchanged. Never for status or explanation questions.",
   read_task: "Return an existing result or status. Use for 'show me this' without new work.",
   ask_task: "Answer a new question about existing work, including recalculations. Does not change the task.",
   continue_task: "Revise an existing assignment or supply missing input. Keep all previous constraints except requested changes.",
@@ -15,9 +16,10 @@ const descriptions = {
   clarify: "Ask one short question if the request or target is unclear."
 }
 
-export function routingTools(selected: number, candidates: number, hasRooms = false) {
+export function routingTools(selected: number, candidates: number, hasRooms = false, hasFailure = false) {
   const names: (keyof typeof descriptions)[] = ["respond", "clarify"]
   if (candidates) names.push("read_task", "ask_task", "continue_task")
+  if (hasFailure) names.push("retry_task")
   if (selected !== 1) names.push("create_task")
   if (!selected) {
     names.push("quick_answer")
@@ -49,14 +51,17 @@ export function checkRoute(
       case "quick_answer":
       case "older_tasks":
       case "propose_room_name": return calls.length === 1
-      case "query_room": return calls.length === 1 && rooms.some(r => r.id === action.args.roomId)
+      // Several reads in one turn are fine (purpose and summaries of one room, or two rooms), but only reads.
+      case "query_room": return actions.every(a => a?.name === "query_room") && rooms.some(r => r.id === action.args.roomId)
       case "create_task": return true
+      case "retry_task":
       case "read_task":
       case "ask_task":
       case "continue_task": {
         const { id, revision } = action.args
         const task = visible.find(t => t.id === id && t.revision === revision)
         if (!task || targets.has(id)) return false
+        if (action.name === "retry_task" && task.status !== "failed") return false
         targets.add(id)
         return action.name !== "continue_task" || (task.status !== "unknown" && task.status !== "cancelled")
       }

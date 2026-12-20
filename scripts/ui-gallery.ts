@@ -98,7 +98,7 @@ export async function captureRedesign(
   const ordered = listed.toSorted((a, b) => Number(b.pinned) - Number(a.pinned) || a.createdAt - b.createdAt)
   const roomKey = (id: string): string => "room-" + ordered.findIndex((room) => room.id === id)
   const familyKey = roomKey(family.id)
-  const waited = (id: string): Array<object> => [tap(roomKey(id), 0.3), { t: 0.6, type: "move", key: "reply-wait", wait_s: 10 }]
+  const waited = (id: string): Array<object> => [tap(roomKey(id), 0.3), { t: 0.6, type: "move", key: "thread-thinking", wait_s: 10 }]
   const dir = join(artifacts, "ui")
   mkdirSync(dir, { recursive: true })
   const desktop = 1440 + "x" + 900

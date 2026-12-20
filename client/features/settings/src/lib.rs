@@ -25,6 +25,7 @@ const TABS: &[(SettingsTab, &str)] = &[
 ];
 
 const FREE_MODELS: &[(&str, &str)] = &[
+    ("meta/muse-ember-1.1", "Muse Ember 1.1"),
     ("z-ai/glm-5.3:free", "GLM 5.3 (Free)"),
     (
         "nvidia/nemotron-3-ultra-550b-a55b:free",
@@ -32,6 +33,14 @@ const FREE_MODELS: &[(&str, &str)] = &[
     ),
     ("google/gemma-4-31b-it:free", "Gemma 4 31B (Free)"),
     ("openrouter/free", "Auto Free Router"),
+    (
+        "gemini-3.5-flash-lite",
+        "Gemini 3.5 Flash-Lite (Google, free)",
+    ),
+    (
+        "gemini-3.1-flash-lite",
+        "Gemini 3.1 Flash-Lite (Google, free)",
+    ),
 ];
 
 /// One setting. Wide: name on the left, control on the right. Compact: name above, control below.
@@ -66,8 +75,12 @@ fn ai_section<H: Host>(
     let current_model = model
         .ai_settings
         .as_ref()
-        .map_or("z-ai/glm-5.3:free", |s| s.model.as_str());
+        .map_or("meta/muse-ember-1.1", |s| s.model.as_str());
+    // Gemini's key lives on the server, so there is nothing to disconnect here.
+    let gemini = current_model.starts_with("gemini-");
     let key_detail = match &model.ai_settings {
+        Some(s) if gemini && s.api_key_configured => "Connected to Google".to_owned(),
+        Some(_) if gemini => "Google isn't set up on your Atelier server yet.".to_owned(),
         Some(s) if s.api_key_configured => {
             format!("Connected to OpenRouter (key ending {})", s.api_key_preview)
         }
@@ -105,7 +118,7 @@ fn ai_section<H: Host>(
         can_save,
         Action::AiSettings,
     ));
-    if configured {
+    if configured && !gemini {
         key_actions = key_actions.child(button::<H>(
             t,
             "ai-key-clear",
@@ -165,7 +178,7 @@ fn ai_section<H: Host>(
                 .child(body(t, "Choose a brain", Tone::Strong))
                 .child(body(
                     t,
-                    format!("Free options that work well. In use now: {current_model}"),
+                    format!("Options that work well. In use now: {current_model}"),
                     Tone::Faint,
                 )),
         )

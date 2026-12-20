@@ -1,7 +1,7 @@
 import { captureStreams } from "./front-desk-streams.ts"
 import { captureFrontDesk } from "./front-desk-gallery.ts"
 import { captureRedesign } from "./ui-gallery.ts"
-import { mkdirSync, mkdtempSync, readFileSync, copyFileSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, copyFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -311,4 +311,7 @@ try {
   process.stdout.write("desktop e2e: ok (screenshots at .artifacts/desktop-*.png)\n")
 } finally {
   server.kill()
+  await server.exited
+  // Each run writes ~250 MB of frames; keeping them filled /tmp.
+  rmSync(work, { recursive: true, force: true })
 }

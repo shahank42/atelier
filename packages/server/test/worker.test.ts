@@ -13,19 +13,21 @@ test("workers only publish independently accepted answers and revise at most onc
   const room = yield* rooms.create("Lunch", "")
   yield* rooms.create("Private calendar", "")
   const tasks = yield* Subagents
-  for (const failure of ["fulfillsAssignment", "respectsConstraints", "claimsSupported", "noUnrequestedPlaceholders", "exactFormat", "duplicatesCountedOnce", "malformed", "corrected"]) {
+  for (const failure of ["timeout", "fulfillsAssignment", "respectsConstraints", "claimsSupported", "noUnrequestedPlaceholders", "exactFormat", "duplicatesCountedOnce", "malformed", "corrected"]) {
     const job = yield* tasks.spawn(room.id, "Cook", "Chef", "Draft a vegan lunch", failure)
     let attempts = 0
     let reviews = 0
     const provider = Provider.of({
       disconnected: "",
       route: async () => [],
+      stream: async () => "",
       complete: async (_, __, messages, tools) => {
         const names = tools.map((t) => (t as { function: { name: string } }).function.name)
         expect(JSON.stringify(messages)).not.toContain("Private calendar")
         if (names[0] === "needs_input") {
           expect(names).toEqual(["needs_input"])
           if (attempts++) expect(messages.at(-1)?.content).toContain("Remove cheese")
+          if (failure === "timeout") throw new DOMException("private details", "TimeoutError")
           return { content: attempts === 1 ? "Cheese" : "Beans", calls: [] }
         }
         expect(names).toEqual(["review_result"])
@@ -41,6 +43,12 @@ test("workers only publish independently accepted answers and revise at most onc
     })
     yield* runWorker(room, "key", "model", job).pipe(Effect.provideService(Provider, provider))
     const result = (yield* tasks.list(room.id)).find((t) => t.id === job.id)!
+    if (failure === "timeout") {
+      expect(result.status).toBe("failed")
+      expect(result.summary).toContain("60 seconds")
+      expect(result.summary).not.toContain("private details")
+      continue
+    }
     expect(attempts).toBe(failure === "malformed" ? 1 : 2)
     expect(reviews).toBe(attempts)
     expect(result.status).toBe(failure === "corrected" ? "done" : "failed")

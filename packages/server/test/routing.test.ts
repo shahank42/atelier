@@ -31,3 +31,26 @@ test("an invalid read cannot escalate during correction, even with other tools e
     expect(allowed(read, action)).toBe(false)
   }
 })
+
+test("retry requires a failed task at the current revision and cannot replace a read", () => {
+  const tools = routingTools(0, 1, false, true)
+  const task = { id: SubagentId.make("split"), revision: 2, status: "failed" as const }
+  const calls = [call("retry_task", { id: task.id, revision: 2 })]
+  expect(checkRoute(calls, tools, [task], []).valid).toBe(true)
+  expect(checkRoute(calls, tools, [task], [], ["read_task"]).valid).toBe(false)
+  expect(checkRoute(calls, tools, [{ ...task, revision: 3 }], []).valid).toBe(false)
+  for (const status of ["working", "done", "unknown", "cancelled"] as const) {
+    expect(checkRoute(calls, tools, [{ ...task, status }], []).valid).toBe(false)
+  }
+})
+
+test("several room reads may share a turn, but never with other work", () => {
+  const tools = routingTools(0, 0, true)
+  const rooms = [{ id: "diet" }]
+  const purpose = call("query_room", { roomId: "diet", field: "purpose" })
+  const done = call("query_room", { roomId: "diet", field: "completed_summaries" })
+  const valid = (...calls: typeof purpose[]) => checkRoute(calls, tools, [], rooms).valid
+  expect(valid(purpose, done)).toBe(true)
+  expect(valid(purpose, call("create_task", { name: "Diet", role: "Planner", task: "Track meals" }))).toBe(false)
+  expect(valid(call("query_room", { roomId: "gone", field: "purpose" }), done)).toBe(false)
+})

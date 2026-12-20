@@ -1,4 +1,4 @@
-import { AiSettings, DEFAULT_FREE_MODEL } from "@atelier/protocol"
+import { AiSettings, DEFAULT_MODEL } from "@atelier/protocol"
 import { Clock, Config, Context, Effect, Layer, Option, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
 import { EventBus } from "../events/bus.ts"
@@ -18,6 +18,9 @@ export interface UpdateAiSettingsInput {
   readonly clearApiKey?: boolean | undefined
   readonly model?: string | undefined
 }
+
+// Gemini ids have no vendor prefix; OpenRouter's always do ("google/gemma-…").
+export const isGemini = (model: string) => model.startsWith("gemini-")
 
 const previewKey = (key: string): string => {
   const trimmed = key.trim()
@@ -52,6 +55,11 @@ export class AiSettingsStore extends Context.Service<AiSettingsStore, {
         Effect.orElseSucceed(() => "")
       )
 
+      const geminiKey = yield* Config.String("GEMINI_API_KEY").pipe(
+        Config.withDefault(""),
+        Effect.orElseSucceed(() => "")
+      )
+
       const readRow = SqlSchema.findOneOption({
         Request: Schema.Void,
         Result: SettingsRow,
@@ -62,8 +70,8 @@ export class AiSettingsStore extends Context.Service<AiSettingsStore, {
         const stored = yield* readRow().pipe(Effect.orDie)
         const storedKey = Option.isSome(stored) ? stored.value.apiKey.trim() : ""
         const storedModel = Option.isSome(stored) ? stored.value.model.trim() : ""
-        const effectiveKey = storedKey || envApiKey.trim()
-        const effectiveModel = storedModel || envModel.trim() || DEFAULT_FREE_MODEL
+        const effectiveModel = storedModel || envModel.trim() || DEFAULT_MODEL
+        const effectiveKey = isGemini(effectiveModel) ? geminiKey.trim() : storedKey || envApiKey.trim()
         return {
           apiKey: effectiveKey.length > 0 ? effectiveKey : null,
           model: effectiveModel
@@ -75,7 +83,7 @@ export class AiSettingsStore extends Context.Service<AiSettingsStore, {
       const update = Effect.fn("AiSettingsStore.update")(function*(input: UpdateAiSettingsInput) {
         const stored = yield* readRow().pipe(Effect.orDie)
         const currentKey = Option.isSome(stored) ? stored.value.apiKey : ""
-        const currentModel = Option.isSome(stored) ? stored.value.model : (envModel.trim() || DEFAULT_FREE_MODEL)
+        const currentModel = Option.isSome(stored) ? stored.value.model : (envModel.trim() || DEFAULT_MODEL)
 
         const nextKey = input.clearApiKey === true
           ? ""

@@ -3,7 +3,7 @@ import { Effect, Option, Result } from "effect"
 import { Subagents } from "../ai/subagents.ts"
 import { waitFor } from "./dependencies.ts"
 import { type Room, Subagent } from "@atelier/protocol"
-import { Provider } from "../ai/provider.ts"
+import { Provider, ProviderHttpError, connectionNotice } from "../ai/provider.ts"
 import { proposal, toolsFor } from "../ai/proposals.ts"
 
 export const capText = (value: string, max: number): string =>
@@ -52,6 +52,12 @@ export async function askWorker(
   return { name: "result" as const, output: capText(content.trim(), 12000) }
 }
 
+function failureNotice(error: unknown) {
+  if (error instanceof ProviderHttpError || (error instanceof Error && error.name === "TimeoutError")) return connectionNotice(error)
+  if (error instanceof TypeError) return connectionNotice(error)
+  return "The assistant returned an unusable answer. Say “try again” to retry."
+}
+
 export const runWorker = Effect.fn("Tasks.worker")(function*(room: Room, apiKey: string, model: string, task: Subagent) {
   const subagents = yield* Subagents
   const provider = yield* Provider
@@ -64,12 +70,16 @@ export const runWorker = Effect.fn("Tasks.worker")(function*(room: Room, apiKey:
   let instruction = assignment + (request ? "\nOriginal request for constraints only. Complete only your assigned part: " + JSON.stringify(request) : "")
   if (available.length) instruction += "\nPossible dependencies: " +
     JSON.stringify(available.map(({ id, revision, name }) => ({ id, revision, name })))
+  let failure = "I couldn’t resolve the dependencies for this task. Say “try again” to retry."
   let revised = false
   for (let step = 0; step < 4; step++) {
-    const outcome = yield* Effect.tryPromise((signal) =>
+    const outcome = yield* Effect.tryPromise({ catch: failureNotice, try: (signal) =>
       askWorker(provider, apiKey, model, room, new Subagent({ ...task, task: instruction }), signal, undefined, available.length > 0)
-    ).pipe(Effect.result)
-    if (Result.isFailure(outcome)) break
+    }).pipe(Effect.result)
+    if (Result.isFailure(outcome)) {
+      failure = outcome.failure
+      break
+    }
     const answer = outcome.success
     if (answer.name === "wait_for") {
       const dependency = available.find((p) => p.id === answer.args.id && p.revision === answer.args.revision)
@@ -81,7 +91,8 @@ export const runWorker = Effect.fn("Tasks.worker")(function*(room: Room, apiKey:
       yield* subagents.finish(task.id, "needs_input", answer.args.question, "", task.revision)
       return
     }
-    const review = yield* Effect.tryPromise((signal) => provider.complete(apiKey, model, [
+    failure = "I couldn’t verify the draft because the review was incomplete. Say “try again” to retry."
+    const review = yield* Effect.tryPromise({ catch: failureNotice, try: (signal) => provider.complete(apiKey, model, [
       {
         role: "system",
         content: [
@@ -94,15 +105,22 @@ export const runWorker = Effect.fn("Tasks.worker")(function*(room: Room, apiKey:
         ].join(" ")
       },
       { role: "user", content: JSON.stringify({ request, assignment, candidate: answer.output }) }
-    ], toolsFor(["review_result"]), signal)).pipe(Effect.result)
-    if (Result.isFailure(review) || review.success.calls.length !== 1) break
+    ], toolsFor(["review_result"]), signal) }).pipe(Effect.result)
+    if (Result.isFailure(review)) {
+      failure = "I couldn’t verify the draft. " + review.failure
+      break
+    }
+    if (review.success.calls.length !== 1) break
     const call = review.success.calls[0]!.function
     const verdict = proposal(call.name, call.arguments)
     if (verdict?.name !== "review_result") break
     const { fulfillsAssignment, respectsConstraints, claimsSupported, reason } = verdict.args
     if (!fulfillsAssignment || !respectsConstraints || !claimsSupported ||
       !verdict.args.noUnrequestedPlaceholders || !verdict.args.exactFormat || !verdict.args.duplicatesCountedOnce) {
-      if (revised) break
+      if (revised) {
+        failure = "The revised draft still " + (!respectsConstraints ? "broke a constraint." : !claimsSupported ? "included unsupported claims." : "didn’t meet the request.") + " Say “try again” to retry."
+        break
+      }
       revised = true
       instruction += "\nCorrect the draft using this review: " + JSON.stringify({ draft: answer.output, reason })
       continue
@@ -110,5 +128,5 @@ export const runWorker = Effect.fn("Tasks.worker")(function*(room: Room, apiKey:
     yield* subagents.finish(task.id, "done", summarize(answer.output), answer.output, task.revision)
     return
   }
-  yield* subagents.finish(task.id, "failed", "I couldn't finish this task. Please try again.", "", task.revision)
+  yield* subagents.finish(task.id, "failed", failure, "", task.revision)
 })

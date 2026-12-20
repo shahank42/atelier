@@ -14,6 +14,7 @@ const operations = {
   create_task: Schema.Struct({ name: text(60), role: text(60), task: text(12000), ...criteria }),
   continue_task: Schema.Struct({ ...target, task: text(12000), ...criteria }),
   older_tasks: Schema.Struct({}),
+  retry_task: Schema.Struct(target),
   read_task: Schema.Struct(target),
   rename_intent: Schema.Struct({ source: Schema.Literals(["direct_request", "quoted_material", "other"]) }),
   review_result: Schema.Struct({

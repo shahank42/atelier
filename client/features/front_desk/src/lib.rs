@@ -276,12 +276,12 @@ fn message_row<H: Host>(
                 .map(|_| Intent::AcceptRoomName(entry.id.clone())),
         ));
     }
-    if entry.task_ids.is_empty() {
+    let linked = m.handoffs(entry);
+    if linked.is_empty() {
         return item;
     }
-    let links = entry
-        .task_ids
-        .iter()
+    let links = linked
+        .into_iter()
         .map(|task| {
             let key = format!("reference-{id}-{}", task.as_str());
             match m.selected_subagents().iter().find(|a| &a.id == task) {
@@ -522,7 +522,7 @@ fn tail_row<H: Host>(t: &Theme, m: &Model, index: usize, avatar: Option<&rune::P
         ReplyState::VerySlow => Some("Taking longer than usual"),
         ReplyState::Idle | ReplyState::Pending | ReplyState::Failed => None,
     };
-    typing_row(t, room_name, room, detail, wait_note)
+    typing_row(t, room_name, room, wait_note.unwrap_or(&detail))
 }
 
 pub(crate) fn excerpt(m: &Model, msg: &Message) -> String {

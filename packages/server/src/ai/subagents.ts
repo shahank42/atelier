@@ -9,7 +9,7 @@ export const Accepted = Schema.Struct({
   reads: Schema.Array(Schema.Struct({ id: Schema.String, revision: Schema.Int, question: Schema.optionalKey(Schema.String) }))
 })
 
-type Assignment = ({ name: string; role: string } | { previous: Subagent }) & {
+type Assignment = ({ name: string; role: string } | { previous: Subagent; retry?: boolean }) & {
   task: string
   outcome?: string
   constraints?: string
@@ -164,6 +164,12 @@ export class Subagents extends Context.Service<Subagents, {
               : yield* insert(roomId, job.name, job.role, job.task, sourceId).pipe(Effect.asSome)
             if (Option.isSome(row)) {
               const task = row.value
+              if ("previous" in job && job.retry) {
+                yield* sql`INSERT INTO task_briefs
+                  SELECT task_id, revision + 1, outcome, constraints_text, evidence, sources FROM task_briefs
+                  WHERE task_id=${task.id} AND revision=${job.previous.revision ?? 1}`
+                return row
+              }
               const sources = (job.sources ?? []).filter((s) => s.roomId === roomId && s.id !== task.id)
                 .map(({ id, revision }) => ({ id, revision: revision ?? 1 }))
               const [prior] = yield* sql<{ constraints_text: string; evidence: string; sources: string }>`

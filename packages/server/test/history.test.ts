@@ -1,6 +1,6 @@
 import { Message, MessageId, RoomId } from "@atelier/protocol"
 import { expect, test } from "bun:test"
-import { selectHistory, taskCandidates } from "../src/memory/history.ts"
+import { answerContext, selectHistory, taskCandidates } from "../src/memory/history.ts"
 
 test("a quote survives the context window and excludes later concurrent submissions", () => {
   const messages = Array.from({ length: 50 }, (_, i) => new Message({
@@ -28,4 +28,13 @@ test("old quoted work and pending questions survive a busy room without overridi
   const history = [quote, new Message({ ...quote, id: MessageId.make("other"), taskIds: ["2"] }), prompt]
   expect(taskCandidates(tasks, history, prompt).slice(0, 4).map(t => t.id)).toEqual(["0", "2", "1", "79"])
   expect(taskCandidates(tasks, history, new Message({ ...prompt, taskIds: ["7","3"] })).map(t => t.id)).toEqual(["7","3"])
+})
+
+test("a follow-up keeps a long answer unless it quotes something else", () => {
+  const first = new Message({ id: MessageId.make("first"), roomId: RoomId.make("a"), author: "front_desk", body: "Earlier", createdAt: 1 })
+  const plan = new Message({ ...first, id: MessageId.make("plan"), body: "x".repeat(30000), createdAt: 2 })
+  const prompt = new Message({ ...first, id: MessageId.make("why"), author: "you", body: "Why?", createdAt: 3 })
+  const context = (p: Message) => answerContext(selectHistory([first, plan, p], p), p)
+  expect(context(prompt)).toEqual([plan])
+  expect(context(new Message({ ...prompt, replyTo: first.id }))).toEqual([first])
 })

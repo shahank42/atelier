@@ -1,4 +1,4 @@
-import { AtelierApi, DEFAULT_FREE_MODEL, type RoomId, type SubagentId } from "@atelier/protocol"
+import { AtelierApi, DEFAULT_MODEL, type RoomId, type SubagentId } from "@atelier/protocol"
 import { BunHttpServer } from "@effect/platform-bun"
 import { ConfigProvider, Effect, Layer, References } from "effect"
 import { HttpRouter } from "effect/http"
@@ -94,7 +94,7 @@ try {
       Layer.provideMerge(BunHttpServer.layerTest)
     ))
     const api = yield* HttpApiClient.make(AtelierApi).pipe(Effect.provide(context))
-    yield* api.aiSettings.update({ payload: { apiKey: "sk-or-v1-local-load-test", model: DEFAULT_FREE_MODEL } })
+    yield* api.aiSettings.update({ payload: { apiKey: "sk-or-v1-local-load-test", model: DEFAULT_MODEL } })
     const rooms = new Map<string, RoomId>()
     for (const [alias, name] of Object.entries(cases.rooms)) {
       rooms.set(alias, (yield* api.rooms.create({ payload: { name, purpose: name } })).id)

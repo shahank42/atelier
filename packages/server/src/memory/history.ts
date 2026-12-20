@@ -12,7 +12,7 @@ export function selectHistory(history: readonly Message[], prompt: Message | nul
     const message = before[i]!
     if (message.roomId !== prompt.roomId || message === quote) continue
     remaining -= message.body.length
-    if (remaining < 0) break
+    if (remaining < 0 && recent.length) break
     recent.unshift(message)
   }
   if (quote) recent.unshift(quote)
@@ -39,4 +39,15 @@ export function taskCandidates<T extends { id: string; status: string; updatedAt
     for (const task of recent) ids.add(task.id)
   }
   return Array.from(ids).flatMap((id) => byId.get(id) ?? [])
+}
+
+// A short follow-up can refer to the last answer even when routed as a standalone question.
+export function answerContext(history: readonly Message[], prompt: Message): readonly Message[] {
+  const prior = history.slice(0, Math.max(0, history.findIndex(m => m.id === prompt.id))).filter(m => m.roomId === prompt.roomId)
+  const target = prompt.replyTo
+    ? prior.find(m => m.id === prompt.replyTo)
+    : prior.findLast(m => m.author === "front_desk")
+  if (!target) return []
+  const request = prior.find(m => m.id === target.replyTo && m.author === "you")
+  return request ? [request, target] : [target]
 }

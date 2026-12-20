@@ -1,5 +1,5 @@
-import { reviewFixture } from "./review-fixture.ts"
-import { AtelierApi, DEFAULT_FREE_MODEL } from "@atelier/protocol"
+import { reviewFixture, speakFixture } from "./review-fixture.ts"
+import { AtelierApi, DEFAULT_MODEL } from "@atelier/protocol"
 import { BunHttpServer } from "@effect/platform-bun"
 import { expect, test } from "bun:test"
 import { ConfigProvider, Effect, Layer } from "effect"
@@ -32,6 +32,8 @@ test("four busy workers queue a fresh question and ten outcomes stay out of chat
     port: 0,
     async fetch(req) {
       const body = await req.json() as { stream: boolean; tools?: unknown[] }
+      const spoken = speakFixture(body as Parameters<typeof speakFixture>[0])
+      if (spoken) return spoken
       const review = reviewFixture(body.tools, 10)
       if (review) return review
       if (body.stream) {
@@ -66,7 +68,7 @@ test("four busy workers queue a fresh question and ten outcomes stay out of chat
         Layer.provideMerge(BunHttpServer.layerTest)
       ))
       const api = yield* HttpApiClient.make(AtelierApi).pipe(Effect.provide(context))
-      yield* api.aiSettings.update({ payload: { apiKey: "sk-or-v1-local-load-test", model: DEFAULT_FREE_MODEL } })
+      yield* api.aiSettings.update({ payload: { apiKey: "sk-or-v1-local-load-test", model: DEFAULT_MODEL } })
       const room = yield* api.rooms.create({ payload: { name: "Travel", purpose: "Trips" } })
       const params = { roomId: room.id }
       yield* api.frontDesk.send({ params, payload: { body: "Compare ten routes." } })
@@ -80,10 +82,7 @@ test("four busy workers queue a fresh question and ten outcomes stay out of chat
       const request = yield* api.frontDesk.send({ params, payload: { body: "How long?", taskIds: [id] } })
       yield* until(() => routedAt > 0)
       yield* Effect.sleep("1950 millis")
-      while ((yield* api.frontDesk.messages({ params })).length < 4) yield* Effect.sleep("5 millis")
-      const partial = (yield* api.frontDesk.messages({ params })).at(-1)
-      expect(partial?.replyTo).toBe(request.id)
-      expect(partial?.body).toContain("Still checking")
+      expect(yield* api.frontDesk.messages({ params })).toHaveLength(3)
       expect(workers).toBe(4)
       expect(freshAt).toBe(0)
       const releasedAt = performance.now()
@@ -93,9 +92,9 @@ test("four busy workers queue a fresh question and ten outcomes stay out of chat
         yield* Effect.sleep("5 millis")
         results = yield* api.subagents.list({ params })
       }
-      while ((yield* api.frontDesk.messages({ params })).length < 5) yield* Effect.sleep("5 millis")
+      while ((yield* api.frontDesk.messages({ params })).length < 4) yield* Effect.sleep("5 millis")
       const chat = yield* api.frontDesk.messages({ params })
-      expect(chat).toHaveLength(5)
+      expect(chat).toHaveLength(4)
       expect(chat.at(-1)?.replyTo).toBe(request.id)
       expect(chat.at(-1)?.body).toContain("Three hours.")
       expect(freshAt).toBeGreaterThanOrEqual(releasedAt)

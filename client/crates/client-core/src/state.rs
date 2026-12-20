@@ -614,6 +614,27 @@ impl Model {
         self.selected_subagents().iter().find(|a| &a.id == id)
     }
 
+    /// The tasks `entry` handed off: links show where the Front Desk first delegates, not on
+    /// every later message about the same task.
+    pub fn handoffs<'a>(&self, entry: &'a Message) -> Vec<&'a SubagentId> {
+        if entry.author != Author::FrontDesk {
+            return vec![];
+        }
+        let earlier = match self.threads.get(&entry.room_id) {
+            Some(Thread::Ready(messages)) => messages.as_slice(),
+            _ => &[],
+        };
+        let earlier = earlier
+            .iter()
+            .take_while(|m| m.id != entry.id)
+            .filter(|m| m.author == Author::FrontDesk);
+        entry
+            .task_ids
+            .iter()
+            .filter(|task| !earlier.clone().any(|m| m.task_ids.contains(task)))
+            .collect()
+    }
+
     /// The room message that reported this agent's work.
     pub fn report(&self, task: &SubagentId) -> Option<&Message> {
         match self.selected_thread()? {
@@ -1869,6 +1890,22 @@ mod tests {
         assert_eq!(m.target().map(|a| &a.id), Some(&task.id));
         m.intent(Intent::ClearTarget);
         assert!(m.target().is_none(), "× clears the target");
+    }
+
+    #[test]
+    fn a_task_links_only_where_the_front_desk_first_hands_it_off() {
+        let mut m = online();
+        let room = m.selected.clone().unwrap();
+        let rows: Vec<Message> = serde_json::from_str(
+            r#"[{"id":"1","roomId":"r1","author":"front_desk","body":"I'll start","taskIds":["a"],"createdAt":1},
+                {"id":"2","roomId":"r1","author":"you","body":"spill it","taskIds":["a"],"createdAt":2},
+                {"id":"3","roomId":"r1","author":"front_desk","body":"Result","taskIds":["a","b"],"createdAt":3}]"#,
+        )
+        .unwrap();
+        m.apply(Msg::ThreadLoaded(room, Ok(rows.clone())));
+        let linked = |i: usize| m.handoffs(&rows[i]).len();
+        assert_eq!((linked(0), linked(1), linked(2)), (1, 0, 1));
+        assert_eq!(m.handoffs(&rows[2]), [&rows[2].task_ids[1]]);
     }
 
     #[test]

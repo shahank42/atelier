@@ -9,6 +9,8 @@ export interface ReplyContext {
   readonly room: Room
   readonly history: ReadonlyArray<Message>
   readonly prompt: Message | null
+  /** Something the app already settled (a saved or declined room setup); the reply only tells the user. */
+  readonly outcome?: string
   readonly onPartial: (body: string, taskIds: readonly string[]) => Effect.Effect<void>
   readonly onDelta: (delta: string) => Effect.Effect<void>
 }

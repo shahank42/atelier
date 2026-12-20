@@ -93,8 +93,8 @@ fn agent_row<H: Host>(t: &Theme, model: &Model, a: &Subagent, now: i64) -> El {
     let signal = Signal::of(a.status);
     let detail = match signal {
         Signal::Failed => "Couldn't finish",
-        _ if a.summary.is_empty() => a.status.label(),
-        _ => a.summary.as_str(),
+        // Anything the user needs to read comes from the room, not here.
+        _ => a.status.label(),
     };
     inbox_row::<H>(
         t,

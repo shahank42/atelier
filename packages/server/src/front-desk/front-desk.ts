@@ -68,17 +68,19 @@ export class FrontDesk extends Context.Service<FrontDesk, {
         const stale = prompt?.replyTo && prior?.id !== prompt.replyTo && ["yes", "no"].includes(prompt.body.toLowerCase()) &&
           (yield* sql`SELECT id FROM messages WHERE id = ${prompt.replyTo} AND room_id = ${roomId}
             AND author = 'front_desk' AND json_type(links, '$.setup') = 'object'`.pipe(Effect.orDie)).length > 0
-        const answer = stale ? "That suggestion is no longer current. I left the room unchanged."
-          : accept ? "Saved. What would you like to start with?"
-          : setup && prompt?.body.toLowerCase() === "no" ? "I left the room unchanged."
-          : yield* writer.reply({
-            ...(setup ? { setup } : {}),
-            room, history, prompt,
-            onPartial: (body, taskIds) => publish({ body, taskIds }, true),
-            onDelta: (delta) => delta.length === 0
-              ? Effect.void
-              : bus.publish({ _tag: "MessageDelta", roomId, messageId: replyId, delta })
-          })
+        const outcome = stale ? "The user answered an older room-name suggestion, so the room was left unchanged."
+          : accept ? `The room is now called "${accept.name}". Ask what they'd like to start with.`
+          : setup && prompt?.body.toLowerCase() === "no" ? "The user declined the suggested name. The room was left unchanged."
+          : undefined
+        const answer = yield* writer.reply({
+          ...(setup ? { setup } : {}),
+          ...(outcome ? { outcome } : {}),
+          room, history, prompt,
+          onPartial: (body, taskIds) => publish({ body, taskIds }, true),
+          onDelta: (delta) => delta.length === 0
+            ? Effect.void
+            : bus.publish({ _tag: "MessageDelta", roomId, messageId: replyId, delta })
+        })
         yield* publish(typeof answer === "string" ? { body: answer } : answer, false)
       }, Effect.catchTag("RoomNotFound", () => Effect.void))
 

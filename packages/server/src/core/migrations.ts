@@ -1,7 +1,7 @@
 import { briefMigration } from "../tasks/brief.ts"
 import { dependencyMigration } from "../tasks/dependencies.ts"
 import { decisionsMigration } from "../decisions/decisions.ts"
-import { aiSettingsMigration, subagentsMigration, tasksMigration } from "../ai/table.ts"
+import { aiRequestsMigration, aiSettingsMigration, subagentsMigration, tasksMigration } from "../ai/table.ts"
 import { cloudLinkMigration } from "../cloud/table.ts"
 import { messagesMigration, repliesMigration } from "../front-desk/table.ts"
 import { roomPinnedMigration, roomPurposeMigration, roomsMigration } from "../rooms/table.ts"
@@ -19,5 +19,6 @@ export const migrations = {
   "0009_replies": repliesMigration,
   "0010_operations": decisionsMigration,
   "0011_dependencies": dependencyMigration,
-  "0012_task_briefs": briefMigration
+  "0012_task_briefs": briefMigration,
+  "0013_ai_requests": aiRequestsMigration
 }

@@ -2,7 +2,7 @@ import { Schema } from "effect"
 import { HttpApiEndpoint, HttpApiGroup } from "effect/http-api"
 import { RoomId, RoomNotFound } from "./rooms.ts"
 
-export const DEFAULT_FREE_MODEL = "z-ai/glm-5.3:free"
+export const DEFAULT_MODEL = "meta/muse-ember-1.1"
 
 export const SubagentId = Schema.String.pipe(Schema.brand("SubagentId"))
 export type SubagentId = typeof SubagentId.Type

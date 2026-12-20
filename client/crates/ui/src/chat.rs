@@ -667,8 +667,12 @@ pub fn composer_pill(t: &Theme, input: El, send: El) -> El {
 /// invisible and inert, so they can leave.
 pub fn composer_shelf(t: &Theme, strips: Vec<El>, shown: bool, pill: El) -> El {
     const STRIP: f32 = 34.0;
+    // Room for every strip at once; the clip's bottom edge is the composer's top, so a strip that
+    // leaves slides down behind the composer instead of vanishing.
+    const ROOM: f32 = 3.0 * STRIP;
+    let strips = if shown { strips } else { Vec::new() };
     let lift = strips.len() as f32 * STRIP;
-    let has = shown && !strips.is_empty();
+    let has = lift > 0.0;
     let base = col()
         .key("composer-surface")
         .w_full()
@@ -676,34 +680,49 @@ pub fn composer_shelf(t: &Theme, strips: Vec<El>, shown: bool, pill: El) -> El {
         .padding(4.0)
         .clip_corners([0.0, 0.0, 26.0, 26.0])
         .fill(if has { t.p.shelf } else { Color::TRANSPARENT })
-        .child(pill);
-    // Always mounted (empty and hidden when there are no strips) so the first entrance animates.
-    let motion = if has {
-        crate::enter_anim()
-    } else {
-        crate::exit_anim()
-    };
-    let mut inner = col()
-        .key("composer-strips-inner")
-        .w_full()
-        .h_full()
-        .px(4.0)
-        .pt(4.0)
-        .fill(t.p.shelf)
         .animated_changes()
-        .opacity(if has { 1.0 } else { 0.0 })
-        .opacity_motion(motion)
-        .children(strips.into_iter().map(|s| s.h(STRIP - 4.0)));
-    if !has {
-        inner = inner.inert();
-    }
-    let shelf = el()
-        .key("composer-strips")
-        .absolute(0.0, -lift)
+        .child(pill);
+    let backdrop = el()
+        .key("composer-strips-backdrop")
+        .absolute(0.0, ROOM - lift)
         .w_full()
         .h(lift)
         .clip_corners([26.0, 26.0, 0.0, 0.0])
-        .child(inner);
+        .fill(t.p.shelf)
+        .animated_changes()
+        .frame_motion(crate::ease());
+    // The strips' column springs up from behind the composer and back down behind it, with the
+    // backdrop; a strip that leaves rides it down, opaque, instead of vanishing. Fixed height, so
+    // only its position moves.
+    let rows = col()
+        .key("composer-strips-inner")
+        .absolute(0.0, ROOM - lift)
+        .w_full()
+        .h(ROOM)
+        .px(4.0)
+        .pt(4.0)
+        .animated_changes()
+        .frame_motion(crate::ease())
+        .children(strips.into_iter().enumerate().map(|(i, s)| {
+            el().key(format!("composer-strip-{i}"))
+                .w_full()
+                .min_w(0.0)
+                .h(STRIP)
+                .pb(4.0)
+                .transition(rune::Transition::asymmetric(
+                    rune::Transition::none(),
+                    rune::Transition::offset(0.0, 0.0).fade_last(0.01),
+                ))
+                .child(s.h(STRIP - 4.0))
+        }));
+    let shelf = el()
+        .key("composer-strips")
+        .absolute(0.0, -ROOM)
+        .w_full()
+        .h(ROOM)
+        .clip_rounded(0.0)
+        .child(backdrop)
+        .child(rows);
     el().w_full().min_w(0.0).child(base).child(shelf)
 }
 

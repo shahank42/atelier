@@ -205,12 +205,18 @@ fn threads_tab<H: Host>(t: &Theme, model: &Model, folded: bool) -> El {
             .px(space::SM)
             .pb(space::SM)
             .pt(space::SM)
+            // The section is pinned to the bottom, so its top edge rides the fold's spring too.
+            .key("agents-groups-area")
+            .animated_changes()
+            .frame_motion(ui::ease())
             .child(
                 col()
                     .key("agents-groups-scroll")
                     .w_full()
                     .min_w(0.0)
                     .max_h(460.0)
+                    .animated_changes()
+                    .frame_motion(ui::ease())
                     .scroll(ScrollSpec::default())
                     .child(ui::disclosure(t, recessed_group(t, groups))),
             ),

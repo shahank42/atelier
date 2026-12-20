@@ -2,7 +2,7 @@
 //! status tiles and icons the chat and agents panel share.
 
 use client_core::Intent;
-use rune::{Anim, Color, El, Pixels, TextStyle, col, el, row};
+use rune::{Color, El, Pixels, TextStyle, col, el, row};
 
 use crate::{
     Action, Host, ROW_RADIUS, Theme, Tone, font, hover, icon_button, icons, size, space, styled,
@@ -142,6 +142,29 @@ pub fn room_row<H: Host>(t: &Theme, spec: RoomRow<'_>) -> El {
         room_tile(t, spec.name, spec.seed, tile_side)
     };
     let action = spec.action;
+    // The highlight is its own layer so it can shrink to a rounded square around the tile when
+    // collapsed, sliding with the rail instead of being cut square by the rail's clip.
+    let fill = if spec.selected {
+        t.p.selected
+    } else {
+        Color::TRANSPARENT
+    };
+    let highlight = el().absolute(0.0, 0.0);
+    let highlight = if spec.compact {
+        highlight.w(size::ROOM_ROW)
+    } else {
+        highlight.w_full()
+    }
+    .h(size::ROOM_ROW)
+    .radius(ROW_RADIUS)
+    .fill(fill)
+    .group_fill(if spec.selected {
+        t.p.selected
+    } else {
+        hover(t)
+    })
+    .animated_changes()
+    .frame_motion(crate::RAIL_SPRING);
     let mut item = row()
         .key(spec.key)
         .w_full()
@@ -151,21 +174,10 @@ pub fn room_row<H: Host>(t: &Theme, spec: RoomRow<'_>) -> El {
         .gap(space::MD)
         .center_y()
         .radius(ROW_RADIUS)
-        .clip_rounded(ROW_RADIUS)
         .label(spec.name.to_owned())
-        .fill(if spec.selected {
-            t.p.selected
-        } else {
-            Color::TRANSPARENT
-        })
-        .hover(if spec.selected {
-            t.p.selected
-        } else {
-            hover(t)
-        })
-        .press(t.p.selected_strong)
-        .press_motion(Anim::INSTANT, Anim::INSTANT)
+        .hover_group_pointer()
         .focus_ring(2.0, 1.0, t.p.accent)
+        .child(highlight)
         .child(tile)
         .on_press(move |host: &mut H| host.perform(&action));
     if spec.compact && !t.touch() {

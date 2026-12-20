@@ -174,11 +174,21 @@ pub(crate) fn room_speaker(model: &Model) -> (&str, Speaker<'_>) {
 
 /// A centred column no wider than the readable width.
 fn readable(content: El) -> El {
-    row()
+    // A column, not a row: rune snaps the frames of a row's children, so the spring below would not run.
+    col()
         .w_full()
         .min_w(0.0)
-        .justify_center()
-        .child(content.w_full().max_w(size::READABLE).min_w(0.0))
+        // align-items: centre, so in a column this centres the list across.
+        .center_y()
+        .child(
+            content
+                .w_full()
+                .max_w(size::READABLE)
+                .min_w(0.0)
+                // Centring uses the pane's target width, so spring the column with the rail.
+                .animated_changes()
+                .frame_motion(ui::RAIL_SPRING),
+        )
 }
 
 fn grouped(messages: &[Message], index: usize) -> bool {
@@ -419,7 +429,13 @@ fn thread_area<H: Host>(t: &Theme, model: &Model, class: SizeClass) -> El {
     let list = col()
         .key("thread-column")
         .w_full()
+        .max_w(size::READABLE)
         .min_w(0.0)
+        // Rows of a virtual list always snap, so the list itself springs to its centre with the rail.
+        // Its presence stays instant, so switching rooms swaps the list at once.
+        .animated_changes()
+        .transition(rune::Transition::none())
+        .frame_motion(ui::RAIL_SPRING)
         .pt(space::MD)
         .pb(space::XL)
         .gap(0.0)
@@ -469,12 +485,11 @@ fn thread_area<H: Host>(t: &Theme, model: &Model, class: SizeClass) -> El {
                     Some(Thread::Ready(msgs)) => msgs,
                     _ => &[],
                 };
-                let row = if index < msgs.len() {
+                if index < msgs.len() {
                     message_row::<H>(t, m, msgs, index, host.user_avatar())
                 } else {
                     tail_row::<H>(t, m, index - msgs.len(), host.user_avatar())
-                };
-                readable(row)
+                }
             },
         )
         .virtual_rows_version(version)
@@ -485,6 +500,8 @@ fn thread_area<H: Host>(t: &Theme, model: &Model, class: SizeClass) -> El {
         .w_full()
         .min_w(0.0)
         .instant_changes()
+        // align-items: centre, so in a column this centres the list across.
+        .center_y()
         .scroll(ScrollSpec::stick_bottom())
         .scroll_anchor()
         .scroll_edge_fade(16.0)

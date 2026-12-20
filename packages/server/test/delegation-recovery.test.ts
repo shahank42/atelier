@@ -1,3 +1,4 @@
+import { reviewFixture } from "./review-fixture.ts"
 import { expect, test } from "bun:test"
 import { Database } from "bun:sqlite"
 import { ConfigProvider, Effect, Layer } from "effect"
@@ -45,6 +46,8 @@ test("killing the server at first pending event preserves all three assignments 
     async fetch(req) {
       const body = (await req.json()) as { stream?: boolean; tools?: unknown[] }
       if (!body.stream && !body.tools) return Response.json({ choices: [{ message: { content: "In May" } }] })
+      const review = reviewFixture(body.tools, 3)
+      if (review) return review
       if (body.stream) {
         const db = new Database(file, { readonly: true })
         const visa = db.query("SELECT id FROM subagents WHERE name='Visa'").get() as { id: string }

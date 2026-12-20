@@ -1,5 +1,5 @@
 // Upper bound on routing success before running model trials. No provider calls.
-import { routingTools } from "../packages/server/src/front-desk/coordinator.ts"
+import { routingTools } from "../packages/server/src/front-desk/routing.ts"
 
 const cases = [
   ["Find the plan I used two months ago", 0, 80, "older_tasks"],

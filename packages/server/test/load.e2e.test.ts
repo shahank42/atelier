@@ -1,3 +1,4 @@
+import { reviewFixture } from "./review-fixture.ts"
 import { AtelierApi, DEFAULT_FREE_MODEL } from "@atelier/protocol"
 import { BunHttpServer } from "@effect/platform-bun"
 import { expect, test } from "bun:test"
@@ -23,6 +24,7 @@ test("four busy workers queue a fresh question and ten outcomes stay out of chat
   const dir = mkdtempSync(join(tmpdir(), "atelier-load-"))
   const release = Promise.withResolvers<void>()
   let workers = 0
+  let batchAttempts = 0
   let freshAt = 0
   let routedAt = 0
   let target = ""
@@ -30,9 +32,11 @@ test("four busy workers queue a fresh question and ten outcomes stay out of chat
     port: 0,
     async fetch(req) {
       const body = await req.json() as { stream: boolean; tools?: unknown[] }
+      const review = reviewFixture(body.tools, 10)
+      if (review) return review
       if (body.stream) {
         const calls = target ? [call(0, "ask_task", { id: target, revision: 1, question: "How long?" })]
-          : Array.from({ length: 10 }, (_, i) => call(i, "create_task", {
+          : Array.from({ length: ++batchAttempts === 1 ? 1 : 10 }, (_, i) => call(i, "create_task", {
             name: `Trip ${i}`, role: "Planner", task: `Compare route ${i}`
           }))
         if (target) routedAt = performance.now()
@@ -70,6 +74,7 @@ test("four busy workers queue a fresh question and ten outcomes stay out of chat
       while ((yield* api.frontDesk.messages({ params })).length < 2) yield* Effect.sleep("5 millis")
       const tasks = yield* api.subagents.list({ params })
       expect(tasks).toHaveLength(10)
+      expect(batchAttempts).toBe(2)
       const id = tasks.find(t => t.status === "working")!.id
       target = id
       const request = yield* api.frontDesk.send({ params, payload: { body: "How long?", taskIds: [id] } })

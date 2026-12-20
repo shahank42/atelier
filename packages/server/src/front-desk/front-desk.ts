@@ -1,10 +1,10 @@
-import { InvalidSubmission, Message, MessageId, RoomId, type RoomNotFound, type Submission } from "@atelier/protocol"
+import { InvalidSubmission, Message, MessageId, RoomDraft, RoomId, type RoomNotFound, type Submission } from "@atelier/protocol"
 import { Clock, Context, Effect, FiberSet, Layer, Schema } from "effect"
 import { SqlClient } from "effect/sql"
 import { EventBus } from "../events/bus.ts"
 import { selectHistory } from "../memory/history.ts"
 import { Rooms } from "../rooms/rooms.ts"
-import { ReplyWriter } from "./reply-writer.ts"
+import { type Answer, ReplyWriter } from "./reply-writer.ts"
 
 export class FrontDesk extends Context.Service<FrontDesk, {
   messages(roomId: RoomId): Effect.Effect<ReadonlyArray<Message>, RoomNotFound>
@@ -39,24 +39,46 @@ export class FrontDesk extends Context.Service<FrontDesk, {
       const reply = Effect.fn("FrontDesk.reply")(function*(roomId: RoomId, prompt: Message | null, replyId: MessageId) {
         const room = yield* rooms.find(roomId)
         const history = selectHistory(yield* thread(roomId), prompt)
-        const publish = Effect.fnUntraced(function*(answer: Submission, partial: boolean) {
+        const [prior] = prompt && !prompt.taskIds?.length && !prompt.decision ? yield* sql<{ id: string; setup: string | null }>`
+          SELECT id, CASE WHEN author = 'front_desk' THEN json_extract(links, '$.setup') END AS setup FROM messages
+          WHERE room_id = ${roomId} AND rowid < (SELECT rowid FROM messages WHERE id = ${prompt.id})
+          ORDER BY rowid DESC LIMIT 1`.pipe(Effect.orDie) : []
+        const raw = prior && (!prompt?.replyTo || prompt.replyTo === prior.id) ? prior.setup : null
+        const setup = raw === null || raw === "purpose" ? raw : yield* Schema.decodeUnknownEffect(RoomDraft)(JSON.parse(raw)).pipe(Effect.orDie)
+        const accept = setup && setup !== "purpose" && prompt?.body.toLowerCase() === "yes" ? setup : null
+        const publish = Effect.fnUntraced(function*(answer: Answer, partial: boolean) {
           const id = partial ? MessageId.make(replyId + "-partial") : replyId
           const written = yield* rooms.transition(roomId, Effect.gen(function*() {
             const pending = yield* sql`SELECT id FROM pending_replies WHERE id = ${replyId}
               AND NOT EXISTS (SELECT 1 FROM messages WHERE id = ${id})`
             if (!pending.length) return
             if (!partial) yield* sql`DELETE FROM pending_replies WHERE id = ${replyId}`
+            if (answer.setup || accept) {
+              const [latest] = yield* sql<{ id: string }>`SELECT id FROM messages WHERE room_id = ${roomId} ORDER BY rowid DESC LIMIT 1`
+              if (latest?.id !== prompt?.id) answer = { body: "I left the room unchanged because a newer message arrived." }
+              else if (accept) {
+                yield* sql`UPDATE rooms SET name = ${accept.name}, purpose = ${accept.purpose} WHERE id = ${roomId}`
+              }
+            }
             return yield* insert(roomId, "front_desk", id, prompt ? { ...answer, replyTo: prompt.id } : answer)
           }).pipe(Effect.orDie))
+          if (written && accept) yield* bus.publish({ _tag: "RoomUpdated", room: yield* rooms.find(roomId) })
           if (written) yield* bus.publish({ _tag: "MessageAdded", message: written })
         }, Effect.catchTag("RoomNotFound", () => Effect.void))
-        const answer = yield* writer.reply({
-          room, history, prompt,
-          onPartial: (body, taskIds) => publish({ body, taskIds }, true),
-          onDelta: (delta) => delta.length === 0
-            ? Effect.void
-            : bus.publish({ _tag: "MessageDelta", roomId, messageId: replyId, delta })
-        })
+        const stale = prompt?.replyTo && prior?.id !== prompt.replyTo && ["yes", "no"].includes(prompt.body.toLowerCase()) &&
+          (yield* sql`SELECT id FROM messages WHERE id = ${prompt.replyTo} AND room_id = ${roomId}
+            AND author = 'front_desk' AND json_type(links, '$.setup') = 'object'`.pipe(Effect.orDie)).length > 0
+        const answer = stale ? "That suggestion is no longer current. I left the room unchanged."
+          : accept ? "Saved. What would you like to start with?"
+          : setup && prompt?.body.toLowerCase() === "no" ? "I left the room unchanged."
+          : yield* writer.reply({
+            ...(setup ? { setup } : {}),
+            room, history, prompt,
+            onPartial: (body, taskIds) => publish({ body, taskIds }, true),
+            onDelta: (delta) => delta.length === 0
+              ? Effect.void
+              : bus.publish({ _tag: "MessageDelta", roomId, messageId: replyId, delta })
+          })
         yield* publish(typeof answer === "string" ? { body: answer } : answer, false)
       }, Effect.catchTag("RoomNotFound", () => Effect.void))
 

@@ -82,7 +82,7 @@ test("drafts the two contract examples whole", async () => {
 })
 
 test("every draft fits RoomName and RoomPurpose whatever the idea is", async () => {
-  const ideas = ["", " ", "\n\t ", "!!!", "?", "...", "🎉", "help me", "please ", "a".repeat(1000),
+  const ideas = ["", " ", "\n\t ", "!!!", "?", "...", "🎉", "help me", "please ", "a".repeat(1000), "ß" + "a".repeat(279), "a".repeat(279) + " b",
     "a" + "🌱".repeat(141), " word ".repeat(100), "Ünïcödé ".repeat(20), "🙂🙂🙂 🙂 🙂🙂🙂🙂"]
   for (const idea of ideas) {
     const drafted = await draft(idea)

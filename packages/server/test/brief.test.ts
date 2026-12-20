@@ -7,7 +7,7 @@ import { migrations } from "../src/core/migrations.ts"
 import { EventBus } from "../src/events/bus.ts"
 import { Rooms } from "../src/rooms/rooms.ts"
 import { workerBrief } from "../src/tasks/brief.ts"
-import { routingTools } from "../src/front-desk/coordinator.ts"
+import { routingTools } from "../src/front-desk/routing.ts"
 
 test("comparison gets both original plans and its own criteria across revisions", () => Effect.runPromise(Effect.gen(function*() {
   const room = yield* (yield* Rooms).create("Meals", "")

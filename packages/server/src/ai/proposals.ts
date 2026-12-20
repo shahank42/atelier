@@ -8,14 +8,27 @@ const criteria = {
   evidence: Schema.optionalKey(text(1000))
 }
 const operations = {
+  respond: Schema.Struct({ kind: Schema.Literals(["greeting", "capabilities", "acknowledge", "withdraw", "unsupported"]) }),
+  quick_answer: Schema.Struct({ question: text(4000) }),
+  check_plan: Schema.Struct({ expectedAssignments: Schema.Int, coversRequest: Schema.Boolean, noDuplicates: Schema.Boolean, authorized: Schema.Boolean, preservesConstraints: Schema.Boolean, reason: text(1000) }),
   create_task: Schema.Struct({ name: text(60), role: text(60), task: text(12000), ...criteria }),
   continue_task: Schema.Struct({ ...target, task: text(12000), ...criteria }),
   older_tasks: Schema.Struct({}),
   read_task: Schema.Struct(target),
+  rename_intent: Schema.Struct({ source: Schema.Literals(["direct_request", "quoted_material", "other"]) }),
+  review_result: Schema.Struct({
+    fulfillsAssignment: Schema.Boolean,
+    respectsConstraints: Schema.Boolean,
+    noUnrequestedPlaceholders: Schema.Boolean,
+    exactFormat: Schema.Boolean,
+    duplicatesCountedOnce: Schema.Boolean,
+    claimsSupported: Schema.Boolean,
+    reason: text(1000)
+  }),
   wait_for: Schema.Struct(target),
   ask_task: Schema.Struct({ ...target, question: text(4000) }),
   query_room: Schema.Struct({ roomId: text(256), field: Schema.Literals(["purpose", "completed_summaries"]) }),
-  setup_room: Schema.Struct({ name: text(60), purpose: text(280) }),
+  propose_room_name: Schema.Struct({ name: text(60), purpose: text(280) }),
   clarify: Schema.Struct({ question: text(1000) }),
   needs_input: Schema.Struct({
     question: text(1000)

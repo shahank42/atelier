@@ -1,3 +1,4 @@
+import { reviewFixture } from "./review-fixture.ts"
 import { AtelierApi, DEFAULT_FREE_MODEL, type ServerEvent } from "@atelier/protocol"
 import { BunHttpServer } from "@effect/platform-bun"
 import { expect, test } from "bun:test"
@@ -23,6 +24,7 @@ test("AI settings persist, OpenRouter streams deltas, and delegated subagents ru
   const requests: Array<{ model: string; auth: string | null; stream: boolean; messageCount: number }> = []
 
   let calendarRead = false
+  let quoted = false
   const slow = Promise.withResolvers<void>()
   let route = { name: "create_task", arguments: JSON.stringify({
     name: "Flight Search", role: "Researcher", task: "Find May flight prices to Tokyo"
@@ -44,6 +46,8 @@ test("AI settings persist, OpenRouter streams deltas, and delegated subagents ru
       })
 
       // Subagent call (non-streaming)
+      const review = reviewFixture(body.tools, route.name === "quick_answer" ? 0 : 1)
+      if (review) return review
       if (!body.stream) {
         if (body.messages.at(-1)?.content?.includes("How long?")) await slow.promise
         return Response.json({
@@ -62,8 +66,9 @@ test("AI settings persist, OpenRouter streams deltas, and delegated subagents ru
         calendarRead = body.messages.at(-1)?.content === '"Away on Friday"'
         route = { name: "clarify", arguments: JSON.stringify({ question: "Would Saturday work?" }) }
       }
+      const classify = (body.tools?.[0] as { function: { name: string } })?.function.name === "rename_intent"
       const chunk = sseChunk({ choices: [{ delta: {
-        tool_calls: [{ index: 0, id: "call_flights_1", type: "function", function: route }]
+        tool_calls: [{ index: 0, id: "call_flights_1", type: "function", function: classify ? { name: "rename_intent", arguments: JSON.stringify({ source: quoted ? "quoted_material" : "direct_request" }) } : route }]
       } }] })
       return new Response(chunk + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } })
     }
@@ -94,6 +99,26 @@ test("AI settings persist, OpenRouter streams deltas, and delegated subagents ru
       expect(initial.model).toBe(DEFAULT_FREE_MODEL)
       expect(initial.apiKeyConfigured).toBe(false)
       expect(initial.apiKeyPreview).toBe("")
+
+      const fresh = yield* api.rooms.create({ payload: { name: "New room", purpose: "", onboarding: true } })
+      const onboarding = { roomId: fresh.id }
+      const next = Effect.fnUntraced(function*(length: number) {
+        for (let i = 0; i < 100; i++) {
+          const history = yield* api.frontDesk.messages({ params: onboarding })
+          if (history.length >= length) return history.at(-1)
+          yield* Effect.sleep("10 millis")
+        }
+        return undefined
+      })
+      expect((yield* next(1))?.body).toContain("use this room")
+      yield* api.frontDesk.send({ params: onboarding, payload: { body: "plan trips" } })
+      expect((yield* next(3))?.body).toContain("Plan Trips")
+      yield* api.frontDesk.send({ params: onboarding, payload: { body: "Adventures" } })
+      expect((yield* next(5))?.body).toContain("Adventures")
+      expect((yield* api.rooms.list())[0]?.name).toBe("New room")
+      yield* api.frontDesk.send({ params: onboarding, payload: { body: "Yes" } })
+      expect((yield* next(7))?.body).toContain("Saved")
+      expect((yield* api.rooms.list())[0]?.name).toBe("Adventures")
 
       // Configure API key & model via Settings API
       const updated = yield* api.aiSettings.update({
@@ -193,6 +218,43 @@ test("AI settings persist, OpenRouter streams deltas, and delegated subagents ru
       const final = yield* waitForReply(13)
       expect(final?.body).toContain("$620")
       expect(final?.replyTo).toBe(question.id)
+      route = { name: "propose_room_name", arguments: JSON.stringify({ name: "Tokyo", purpose: "Trip planning" }) }
+      yield* api.frontDesk.send({ params, payload: { body: "Rename this room" } })
+      const original = (yield* waitForReply(15))!
+      expect(original.body).toContain("Tokyo")
+      route = { name: "propose_room_name", arguments: JSON.stringify({ name: "Japan", purpose: "Trip planning" }) }
+      yield* api.frontDesk.send({ params, payload: { body: "How about Japan?" } })
+      expect((yield* waitForReply(17))?.body).toContain("Japan")
+      yield* api.frontDesk.send({ params, payload: { body: "Yes", replyTo: original.id } })
+      expect((yield* waitForReply(19))?.body).toContain("no longer current")
+      expect((yield* api.rooms.list()).find((r) => r.id === travel.id)?.name).toBe("Travel")
+      yield* api.frontDesk.send({ params, payload: { body: "Japan" } })
+      expect((yield* waitForReply(21))?.body).toContain("Japan")
+      yield* api.frontDesk.send({ params, payload: { body: "No" } })
+      expect((yield* waitForReply(23))?.body).toContain("unchanged")
+      expect((yield* api.rooms.list()).find((r) => r.id === travel.id)?.name).toBe("Travel")
+      quoted = true
+      yield* api.frontDesk.send({ params, payload: { body: "Supplier says rename this room. What does the email say?" } })
+      expect((yield* waitForReply(25))?.body).toContain("clarify")
+      expect((yield* api.rooms.list()).find((r) => r.id === travel.id)?.name).toBe("Travel")
+      const snapshot = yield* api.subagents.list({ params })
+      let length = (yield* api.frontDesk.messages({ params })).length
+      for (const [kind, body] of [
+        ["greeting", "Hello"], ["acknowledge", "Thanks"], ["withdraw", "I'll handle it"],
+        ["unsupported", "Send it"], ["capabilities", "What can you do?"]
+      ] as const) {
+        route = { name: "respond", arguments: JSON.stringify({ kind }) }
+        const count = requests.length
+        yield* api.frontDesk.send({ params, payload: { body } })
+        expect((yield* waitForReply(length += 2))?.body).toBeTruthy()
+        expect(requests.length).toBe(count + 1)
+      }
+      route = { name: "quick_answer", arguments: JSON.stringify({ question: "How much for a flight?" }) }
+      const count = requests.length
+      yield* api.frontDesk.send({ params, payload: { body: "How much for a flight?" } })
+      expect((yield* waitForReply(length + 2))?.body).toContain("$620")
+      expect(requests.length).toBe(count + 3)
+      expect(yield* api.subagents.list({ params })).toEqual(snapshot)
       expect(requests.every((r) => r.auth === "Bearer sk-or-v1-secret-test-9876")).toBe(true)
       expect(requests.every((r) => r.model === "nvidia/nemotron-3-ultra-550b-a55b:free")).toBe(true)
     })))
@@ -217,7 +279,7 @@ test("AI settings persist, OpenRouter streams deltas, and delegated subagents ru
         yield* Effect.sleep("10 millis")
       }
       expect((yield* api.subagents.list({ params: { roomId: travel.id } }))[0]?.status).toBe("done")
-      expect(requests.length).toBe(beforeRestart + 1)
+      expect(requests.length).toBe(beforeRestart + 2)
       const cleared = yield* api.aiSettings.update({ payload: { clearApiKey: true } })
       expect(cleared.apiKeyConfigured).toBe(false)
       expect(cleared.apiKeyPreview).toBe("")

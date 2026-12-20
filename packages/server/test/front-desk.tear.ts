@@ -1,6 +1,6 @@
 // Model test: drives the real Rooms + FrontDesk services on a real SQLite file.
 // Run: bun run test:tear   (replay a failure with the printed `--replay tpbt1_…` command)
-import type { Room, RoomId } from "@atelier/protocol"
+import { RoomDraft, type Room, type RoomId } from "@atelier/protocol"
 import { assert, choice, expect, host, test, type Choice } from "@anomaly/tear/mbt"
 import { ConfigProvider, Deferred, Effect, Layer, ManagedRuntime } from "effect"
 import { Database } from "bun:sqlite"
@@ -25,7 +25,7 @@ type Act =
   | { op: "restart" }
 type Reply = "sent" | "busy" | "gone" | "answered" | "nothing-pending" | "pinned" | "deleted" | "restarted"
 interface Snap {
-  rooms: Record<string, { status: Room["status"]; thread: { id: string; parent: string | null }[]; workingSubagents: number }>
+  rooms: Record<string, { status: Room["status"]; purpose: string; thread: { body: string; id: string; parent: string | null }[]; workingSubagents: number }>
   /** Rooms whose reply is still being written. */
   pending: string[]
   /** Messages whose room no longer exists. */
@@ -56,7 +56,7 @@ class App {
               pending.set(room.name, [...pending.get(room.name) ?? [], gate])
               yield* Deferred.await(gate)
               yield* subagents.finish(spawned.id, "done", "Done", `reply from ${room.name}`)
-              return `reply from ${room.name}`
+              return { body: "Proposal", setup: new RoomDraft({ name: room.name, purpose: "Accepted" }) }
             })
         })
       })
@@ -156,7 +156,8 @@ const atelier = host<App, Act, Reply, Snap>({
       const subagents = await app.run(Subagents.use((s) => s.list(room.id)))
       rooms[room.name] = {
         status: room.status,
-        thread: thread.map((m) => ({ id: m.id, parent: m.author === "you" ? null : m.replyTo ?? "" })),
+        purpose: room.purpose,
+        thread: thread.map((m) => ({ body: m.body, id: m.id, parent: m.author === "you" ? null : m.replyTo ?? "" })),
         workingSubagents: subagents.filter((s) => s.status === "working").length
       }
     }
@@ -178,6 +179,8 @@ export default test<Act, { sent: number }, { atelier: typeof atelier }>({
   choices(w): Choice<Act>[] {
     return [
       ...roomNames.map((room) => choice<Act>({ op: "send", room, body: `m${w.state.sent}` }, 2)),
+      ...roomNames.map((room) => choice<Act>({ op: "send", room, body: "Yes" }, 2)),
+      ...roomNames.map((room) => choice<Act>({ op: "send", room, body: "No" })),
       ...roomNames.map((room) => choice<Act>({ op: "answer", room }, 2)),
       ...roomNames.map((room) => choice<Act>({ op: "pin", room, pinned: true })),
       ...roomNames.map((room) => choice<Act>({ op: "pin", room, pinned: false })),
@@ -202,6 +205,9 @@ export default test<Act, { sent: number }, { atelier: typeof atelier }>({
         if (parent === null) open.add(id)
         else assert(open.delete(parent), "reply-has-unanswered-parent", name)
       }
+      const confirmed = room.thread.some((m, i) => m.body === "Yes" && room.thread[i - 1]?.body === "Proposal" &&
+        room.thread[i + 1]?.parent === m.id)
+      expect(room.purpose, "only-current-confirmation-changes-room").toEqual(confirmed ? "Accepted" : "")
       const waiting = open.size > 0
       expect(snap.pending.includes(name), "pending-recovered").toEqual(waiting)
       expect(room.status, "working-iff-unanswered").toEqual(waiting ? "working" : "ready")

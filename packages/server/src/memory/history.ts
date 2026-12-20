@@ -22,12 +22,12 @@ export function selectHistory(history: readonly Message[], prompt: Message | nul
 // Preserve explicit selection order. Without a selection, put quoted and recently
 // discussed tasks ahead of the room's newest tasks, even after long gaps.
 export function taskCandidates<T extends { id: string; status: string; updatedAt: number }>(
-  tasks: readonly T[], history: readonly Message[], prompt: Message | null
+  tasks: readonly T[], history: readonly Message[], prompt: Message | null, selected = prompt?.taskIds
 ): T[] {
   const byId = new Map(tasks.map((task) => [task.id, task]))
   const ids = new Set<string>()
-  if (prompt?.taskIds?.length) {
-    for (const id of prompt.taskIds) ids.add(id)
+  if (selected?.length) {
+    for (const id of selected) ids.add(id)
   } else {
     const quote = history.find((message) => message.id === prompt?.replyTo)
     for (const id of quote?.taskIds ?? []) ids.add(id)

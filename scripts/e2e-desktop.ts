@@ -69,7 +69,7 @@ try {
   // Fresh server starts completely empty (no sample/seed rooms).
   if ((await listRooms()).length !== 0) fail("fresh server should start with 0 rooms")
 
-  // New room creates an onboarding room and opens chat; replying configures and names it.
+  // New room creates an onboarding room and opens chat; confirming the proposal names it.
   const shot = join(work, "round-trip.png")
   const tree = join(work, "tree.json")
   desktop("round-trip", ["--script", script("round-trip.json"), "--snap", shot, "--tree", tree])
@@ -79,9 +79,9 @@ try {
   if (garden.status !== "ready") fail(`${garden.name} is ${garden.status}, expected ready`)
   const thread = (await (await fetch(`${api}/rooms/${garden.id}/messages`)).json()) as Array<Message>
   const authors = thread.map((message) => message.author).join(",")
-  if (authors !== "front_desk,you,front_desk" || thread[1]?.body !== "Keep track of the garden") fail(`unexpected thread ${JSON.stringify(thread)}`)
+  if (authors !== "front_desk,you,front_desk,you,front_desk" || thread[3]?.body !== "Yes" || !thread[2]?.body.includes("Use these details?") || thread[1]?.body !== "Keep track of the garden") fail(`unexpected thread ${JSON.stringify(thread)}`)
 
-  const greeting = "OpenRouter isn't connected yet. Open Settings (Ctrl+,) to add your OpenRouter API key."
+  const greeting = "What would you like to use this room for?"
   const roundTrip = rendered(tree)
   for (const expected of [
     garden.name,

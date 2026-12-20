@@ -14,7 +14,6 @@ export class Rooms extends Context.Service<Rooms, {
   readonly list: Effect.Effect<ReadonlyArray<Room>>
   find(roomId: RoomId): Effect.Effect<Room, RoomNotFound>
   create(name: string, purpose: string): Effect.Effect<Room>
-  configure(roomId: RoomId, name: string, purpose: string): Effect.Effect<Room, RoomNotFound>
   pin(roomId: RoomId, pinned: boolean): Effect.Effect<Room, RoomNotFound>
   remove(roomId: RoomId): Effect.Effect<void, RoomNotFound | RoomBusy>
   refresh(roomId: RoomId): Effect.Effect<void, RoomNotFound>
@@ -70,14 +69,6 @@ export class Rooms extends Context.Service<Rooms, {
         return room
       })
 
-      const configure = Effect.fn("Rooms.configure")(function*(roomId: RoomId, name: string, purpose: string) {
-        yield* requireRow(roomId)
-        yield* sql`UPDATE rooms SET name = ${name}, purpose = ${purpose} WHERE id = ${roomId}`.pipe(Effect.orDie)
-        const room = yield* find(roomId)
-        yield* bus.publish({ _tag: "RoomUpdated", room })
-        return room
-      })
-
       const pin = Effect.fn("Rooms.pin")(function*(roomId: RoomId, pinned: boolean) {
         yield* requireRow(roomId)
         yield* sql`UPDATE rooms SET pinned = ${pinned ? 1 : 0} WHERE id = ${roomId}`.pipe(Effect.orDie)
@@ -129,7 +120,6 @@ export class Rooms extends Context.Service<Rooms, {
         list,
         find,
         create,
-        configure,
         pin,
         remove,
         refresh: (roomId) => transition(roomId, Effect.void),

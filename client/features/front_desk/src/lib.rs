@@ -354,7 +354,8 @@ fn thread_area<H: Host>(t: &Theme, model: &Model, class: SizeClass) -> El {
         ReplyState::Pending | ReplyState::Slow | ReplyState::VerySlow
     );
     let has_tail = !streaming.is_empty() || working;
-    let total_rows = msg_count + unsent + streaming.len().max(usize::from(has_tail));
+    let held = model.selected_held().len();
+    let total_rows = msg_count + unsent + streaming.len().max(usize::from(has_tail)) + held;
     let dark = t.dark();
     let room_name = model
         .selected_room()
@@ -366,7 +367,7 @@ fn thread_area<H: Host>(t: &Theme, model: &Model, class: SizeClass) -> El {
         model.profile.avatar_url.clone(),
         dark,
         class as u8,
-        msg_count,
+        (msg_count, held),
         (unsent, model.references().and_then(|d| d.reply_to.clone())),
         model.connection == ConnectionState::Online,
         streaming
@@ -417,8 +418,17 @@ fn thread_area<H: Host>(t: &Theme, model: &Model, class: SizeClass) -> El {
                 if let Some((_, s)) = failed.get(index) {
                     return Cow::Owned(format!("unsent-{}", s.request_id));
                 }
-                match m.selected_streaming().get(index - failed.len()) {
-                    Some(live) => Cow::Owned(format!("msg-{}", live.id.as_str())),
+                let index = index - failed.len();
+                let streaming = m.selected_streaming();
+                if let Some(live) = streaming.get(index) {
+                    return Cow::Owned(format!("msg-{}", live.id.as_str()));
+                }
+                // Held messages only exist while something streams, so no thinking row sits before them.
+                match index
+                    .checked_sub(streaming.len().max(1))
+                    .and_then(|i| m.selected_held().get(i))
+                {
+                    Some(held) => Cow::Owned(format!("msg-{}", held.id.as_str())),
                     None => Cow::Borrowed("thread-thinking"),
                 }
             },
@@ -492,7 +502,13 @@ fn tail_row<H: Host>(t: &Theme, m: &Model, index: usize, avatar: Option<&rune::P
             ));
     }
     let index = index - failed.len();
-    if let Some(live) = m.selected_streaming().get(index) {
+    let streaming = m.selected_streaming();
+    if let Some(i) = index.checked_sub(streaming.len().max(1))
+        && i < m.selected_held().len()
+    {
+        return message_row::<H>(t, m, m.selected_held(), i, avatar);
+    }
+    if let Some(live) = streaming.get(index) {
         let grouped = matches!(
             m.selected_thread(),
             Some(Thread::Ready(msgs)) if msgs.last().is_some_and(|last| last.author == Author::FrontDesk)

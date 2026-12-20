@@ -1,4 +1,4 @@
-import { reviewFixture, speakFixture } from "./review-fixture.ts"
+import { deskFixture, reviewFixture, speakFixture } from "./review-fixture.ts"
 import { AtelierApi, DEFAULT_MODEL } from "@atelier/protocol"
 import { BunHttpServer } from "@effect/platform-bun"
 import { expect, test } from "bun:test"
@@ -36,15 +36,13 @@ test("four busy workers queue a fresh question and ten outcomes stay out of chat
       if (spoken) return spoken
       const review = reviewFixture(body.tools, 10)
       if (review) return review
-      if (body.stream) {
-        const calls = target ? [call(0, "ask_task", { id: target, revision: 1, question: "How long?" })]
-          : Array.from({ length: ++batchAttempts === 1 ? 1 : 10 }, (_, i) => call(i, "create_task", {
-            name: `Trip ${i}`, role: "Planner", task: `Compare route ${i}`
-          }))
+      const desk = deskFixture(body as Parameters<typeof deskFixture>[0], () => {
         if (target) routedAt = performance.now()
-        return new Response(`data: ${JSON.stringify({ choices: [{ delta: { tool_calls: calls } }] })}\n\ndata: [DONE]\n\n`,
-          { headers: { "content-type": "text/event-stream" } })
-      }
+        batchAttempts++
+        return target ? [call(0, "ask_task", { id: target, revision: 1, question: "How long?" })]
+          : Array.from({ length: 10 }, (_, i) => call(i, "create_task", { name: `Trip ${i}`, role: "Planner", task: `Compare route ${i}` }))
+      })
+      if (desk) return desk
       if (!body.tools) {
         freshAt = performance.now()
         return Response.json({ choices: [{ message: { content: "Three hours." } }] })
@@ -76,7 +74,7 @@ test("four busy workers queue a fresh question and ten outcomes stay out of chat
       while ((yield* api.frontDesk.messages({ params })).length < 2) yield* Effect.sleep("5 millis")
       const tasks = yield* api.subagents.list({ params })
       expect(tasks).toHaveLength(10)
-      expect(batchAttempts).toBe(2)
+      expect(batchAttempts).toBe(1)
       const id = tasks.find(t => t.status === "working")!.id
       target = id
       const request = yield* api.frontDesk.send({ params, payload: { body: "How long?", taskIds: [id] } })
@@ -92,11 +90,11 @@ test("four busy workers queue a fresh question and ten outcomes stay out of chat
         yield* Effect.sleep("5 millis")
         results = yield* api.subagents.list({ params })
       }
-      while ((yield* api.frontDesk.messages({ params })).length < 4) yield* Effect.sleep("5 millis")
+      // One answer for the ten finished routes, one for the question.
+      while ((yield* api.frontDesk.messages({ params })).length < 5) yield* Effect.sleep("5 millis")
       const chat = yield* api.frontDesk.messages({ params })
-      expect(chat).toHaveLength(4)
-      expect(chat.at(-1)?.replyTo).toBe(request.id)
-      expect(chat.at(-1)?.body).toContain("Three hours.")
+      expect(chat).toHaveLength(5)
+      expect(chat.find(m => m.replyTo === request.id)?.body).toContain("Three hours.")
       expect(freshAt).toBeGreaterThanOrEqual(releasedAt)
       expect(results.filter(t => t.status === "needs_input").every(t => t.inputKind == null)).toBe(true)
       expect(results.map(t => t.status).toSorted()).toEqual([

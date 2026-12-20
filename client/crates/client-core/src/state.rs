@@ -360,6 +360,8 @@ pub struct Model {
     pub task_snapshots_requested: HashSet<RoomId>,
     /// In-flight streaming Front Desk reply per room.
     pub streaming: HashMap<RoomId, Vec<StreamingMessage>>,
+    /// Your messages that arrived while a reply was still streaming; they join the thread after it.
+    pub held: HashMap<RoomId, Vec<Message>>,
     /// Replies being timed, at most one per room.
     pub waiting: HashMap<RoomId, (Option<MessageId>, Option<Patience>)>,
     pub drafts: HashMap<RoomId, References>,
@@ -428,6 +430,7 @@ impl Default for Model {
             subagents: HashMap::new(),
             task_snapshots_requested: HashSet::new(),
             streaming: HashMap::new(),
+            held: HashMap::new(),
             waiting: HashMap::new(),
             drafts: HashMap::new(),
             sending: HashMap::new(),
@@ -510,6 +513,12 @@ impl Model {
         self.selected
             .as_ref()
             .and_then(|r| self.streaming.get(r))
+            .map_or(&[], Vec::as_slice)
+    }
+    pub fn selected_held(&self) -> &[Message] {
+        self.selected
+            .as_ref()
+            .and_then(|r| self.held.get(r))
             .map_or(&[], Vec::as_slice)
     }
     pub fn is_failed_reply(&self, message: &Message) -> bool {
@@ -704,7 +713,9 @@ impl Model {
             self.failed.retain(|(_, s)| &s.request_id != id);
         }
         if let Some(streams) = self.streaming.get_mut(&msg.room_id) {
-            streams.retain(|m| m.id != msg.id);
+            // A reply's "-partial" message takes over the words streamed so far under the reply's id.
+            let early = msg.id.as_str().strip_suffix("-partial");
+            streams.retain(|m| m.id != msg.id && Some(m.id.as_str()) != early);
         }
     }
     pub fn active_subagent_count(&self) -> usize {
@@ -1257,11 +1268,11 @@ impl Model {
                         self.threads.insert(room.clone(), Thread::Ready(messages))
                     {
                         for msg in previous {
-                            self.push_message(msg);
+                            self.append(msg);
                         }
                     }
                     for msg in self.arriving.remove(&room).unwrap_or_default() {
-                        self.push_message(msg);
+                        self.append(msg);
                     }
                 }
                 Vec::new()
@@ -1471,6 +1482,7 @@ impl Model {
         self.subagents.clear();
         self.task_snapshots_requested.clear();
         self.streaming.clear();
+        self.held.clear();
         self.drafts.clear();
         self.sending.clear();
         self.failed.clear();
@@ -1545,6 +1557,8 @@ impl Model {
                 self.threads.clear();
                 self.subagents.clear();
                 self.task_snapshots_requested.clear();
+                // Threads reload from the server, which already has these in order.
+                self.held.clear();
                 self.streaming.retain(|id, _| {
                     self.rooms
                         .iter()
@@ -1588,6 +1602,7 @@ impl Model {
                 }
                 if status == RoomStatus::Ready {
                     self.streaming.remove(&room_id);
+                    self.release_held(&room_id);
                 }
                 Vec::new()
             }
@@ -1662,6 +1677,7 @@ impl Model {
         self.subagents.remove(id);
         self.task_snapshots_requested.remove(id);
         self.streaming.remove(id);
+        self.held.remove(id);
         self.drafts.remove(id);
         self.failed.retain(|(r, _)| r != id);
         self.sending.retain(|_, (r, _)| r != id);
@@ -1741,6 +1757,26 @@ impl Model {
     }
 
     fn push_message(&mut self, message: Message) {
+        let room = message.room_id.clone();
+        let streaming = self.streaming.get(&room).is_some_and(|s| !s.is_empty());
+        if message.author == Author::You && streaming {
+            let held = self.held.entry(room).or_default();
+            if !held.iter().any(|m| m.id == message.id) {
+                held.push(message);
+            }
+            return;
+        }
+        self.append(message);
+        if !streaming {
+            self.release_held(&room);
+        }
+    }
+    fn release_held(&mut self, room: &RoomId) {
+        for message in self.held.remove(room).unwrap_or_default() {
+            self.append(message);
+        }
+    }
+    fn append(&mut self, message: Message) {
         if matches!(self.threads.get(&message.room_id), Some(Thread::Loading)) {
             self.arriving
                 .entry(message.room_id.clone())
@@ -1831,6 +1867,51 @@ mod tests {
         m.apply(Msg::Event(0, status("ready")));
         assert_eq!(m.track_reply(), None);
         assert!(m.waiting.is_empty());
+    }
+
+    #[test]
+    fn a_message_sent_during_a_stream_waits_below_it() {
+        let mut m = online();
+        let room = m.selected.clone().unwrap();
+        m.apply(Msg::ThreadLoaded(room.clone(), Ok(vec![])));
+        m.apply(Msg::Event(
+            0,
+            event(r#"{"_tag":"MessageDelta","roomId":"r1","messageId":"A","delta":"Here"}"#),
+        ));
+        m.apply(Msg::Event(0, event(
+            r#"{"_tag":"MessageAdded","message":{"id":"B","roomId":"r1","author":"you","body":"And?","createdAt":3}}"#,
+        )));
+        assert!(matches!(m.selected_thread(), Some(Thread::Ready(rows)) if rows.is_empty()));
+        assert_eq!(m.selected_held().len(), 1);
+        m.apply(Msg::Event(0, event(
+            r#"{"_tag":"MessageAdded","message":{"id":"A","roomId":"r1","author":"front_desk","body":"Here it is","createdAt":2}}"#,
+        )));
+        assert!(m.selected_held().is_empty());
+        let order: Vec<_> = match m.selected_thread() {
+            Some(Thread::Ready(rows)) => rows.iter().map(|r| r.id.as_str().to_owned()).collect(),
+            _ => vec![],
+        };
+        assert_eq!(order, ["A", "B"]);
+    }
+
+    #[test]
+    fn a_partial_message_takes_over_its_replys_stream() {
+        let mut m = online();
+        let room = m.selected.clone().unwrap();
+        m.apply(Msg::ThreadLoaded(room, Ok(vec![])));
+        m.apply(Msg::Event(
+            0,
+            event(r#"{"_tag":"MessageDelta","roomId":"r1","messageId":"A","delta":"On it"}"#),
+        ));
+        m.apply(Msg::Event(
+            0,
+            event(r#"{"_tag":"MessageDelta","roomId":"r1","messageId":"B","delta":"Hi"}"#),
+        ));
+        m.apply(Msg::Event(0, event(
+            r#"{"_tag":"MessageAdded","message":{"id":"A-partial","roomId":"r1","author":"front_desk","body":"On it","createdAt":2}}"#,
+        )));
+        assert_eq!(m.selected_streaming().len(), 1);
+        assert_eq!(m.selected_streaming()[0].body, "Hi");
     }
 
     #[test]

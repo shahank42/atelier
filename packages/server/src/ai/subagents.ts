@@ -9,7 +9,7 @@ export const Accepted = Schema.Struct({
   reads: Schema.Array(Schema.Struct({ id: Schema.String, revision: Schema.Int, question: Schema.optionalKey(Schema.String) }))
 })
 
-type Assignment = ({ name: string; role: string } | { previous: Subagent; retry?: boolean }) & {
+export type Assignment = ({ name: string; role: string } | { previous: Subagent; retry?: boolean }) & {
   task: string
   outcome?: string
   constraints?: string
@@ -181,8 +181,12 @@ export class Subagents extends Context.Service<Subagents, {
             }
             return row
           }))
-          const jobs = accepted.flatMap((row) => Option.isSome(row) ? [{ id: row.value.id, revision: row.value.revision ?? 1 }] : [])
-          yield* sql`UPDATE pending_replies SET accepted=${JSON.stringify({ jobs, reads })}
+          // One reply can start work over several turns; keep what earlier turns accepted.
+          const [before] = yield* sql<{ accepted: string | null }>`SELECT accepted FROM pending_replies
+            WHERE prompt_id=${sourceId} AND room_id=${roomId}`
+          const earlier = before?.accepted ? JSON.parse(before.accepted) as typeof Accepted.Type : { jobs: [], reads: [] }
+          const jobs = [...earlier.jobs, ...accepted.flatMap((row) => Option.isSome(row) ? [{ id: row.value.id, revision: row.value.revision ?? 1 }] : [])]
+          yield* sql`UPDATE pending_replies SET accepted=${JSON.stringify({ jobs, reads: [...earlier.reads, ...reads] })}
             WHERE prompt_id=${sourceId} AND room_id=${roomId}`
           return accepted
         })).pipe(Effect.orDie, Effect.tap((rows) => Effect.forEach(rows, announce, { discard: true }))),

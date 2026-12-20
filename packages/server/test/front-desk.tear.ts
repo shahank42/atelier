@@ -2,7 +2,7 @@
 // Run: bun run test:tear   (replay a failure with the printed `--replay tpbt1_…` command)
 import { RoomDraft, type Room, type RoomId } from "@atelier/protocol"
 import { assert, choice, expect, host, test, type Choice } from "@anomaly/tear/mbt"
-import { ConfigProvider, Deferred, Effect, Layer, ManagedRuntime } from "effect"
+import { ConfigProvider, Deferred, Effect, Layer, ManagedRuntime, PubSub } from "effect"
 import { Database } from "bun:sqlite"
 import { mkdtempSync } from "node:fs"
 import { join } from "node:path"
@@ -32,13 +32,16 @@ interface Snap {
   orphans: number
   /** Subagents whose room no longer exists. */
   orphanSubagents: number
+  /** Front Desk messages that landed while another reply in the same room was mid-stream. */
+  interleaved: number
 }
 
 // The reply writer waits until the test answers, so "working" lasts as long as the test wants.
 class App {
   pending = new Map<string, Deferred.Deferred<void>[]>()
-  runtime!: ManagedRuntime.ManagedRuntime<Rooms | FrontDesk | Subagents, never>
+  runtime!: ManagedRuntime.ManagedRuntime<Rooms | FrontDesk | Subagents | EventBus, never>
   ids = new Map<string, RoomId>()
+  interleaved = 0
 
   constructor(readonly db: string) {}
 
@@ -49,11 +52,13 @@ class App {
       Effect.gen(function*() {
         const subagents = yield* Subagents
         return ReplyWriter.of({
-          reply: ({ room }) =>
+          reply: ({ room, prompt, onDelta }) =>
             Effect.gen(function*() {
               const spawned = yield* subagents.spawn(room.id, "Helper", "Assistant", `Help ${room.name}`)
               const gate = yield* Deferred.make<void>()
               pending.set(room.name, [...pending.get(room.name) ?? [], gate])
+              // Some replies stream while they wait, others only land at the end.
+              if (prompt?.body !== "No") yield* onDelta("…")
               yield* Deferred.await(gate)
               yield* subagents.finish(spawned.id, "done", "Done", `reply from ${room.name}`)
               return { body: "Proposal", setup: new RoomDraft({ name: room.name, purpose: "Accepted" }) }
@@ -73,6 +78,23 @@ class App {
       Layer.orDie
     )
     this.runtime = ManagedRuntime.make(layer)
+    // Watch the live feed: which replies are mid-stream, and what lands while they are.
+    const open = new Map<string, Set<string>>()
+    const subscribed = Promise.withResolvers<void>()
+    this.runtime.runFork(Effect.scoped(Effect.gen({ self: this }, function*() {
+      const subscription = yield* (yield* EventBus).subscribe
+      subscribed.resolve()
+      while (true) {
+        const event = yield* PubSub.take(subscription)
+        if (event._tag === "MessageDelta") open.set(event.roomId, (open.get(event.roomId) ?? new Set()).add(event.messageId))
+        if (event._tag === "MessageAdded" && event.message.author === "front_desk") {
+          const streams = open.get(event.message.roomId) ?? new Set()
+          streams.delete(event.message.id)
+          if (streams.size) this.interleaved++
+        }
+      }
+    })))
+    await subscribed.promise
     let rooms = await this.run(Rooms.use((r) => r.list))
     if (rooms.length === 0 && this.ids.size === 0) {
       for (const name of roomNames) {
@@ -83,7 +105,7 @@ class App {
     for (const room of rooms) this.ids.set(room.name, room.id)
   }
 
-  run<A, E>(effect: Effect.Effect<A, E, Rooms | FrontDesk | Subagents>) {
+  run<A, E>(effect: Effect.Effect<A, E, Rooms | FrontDesk | Subagents | EventBus>) {
     return this.runtime.runPromise(effect)
   }
 
@@ -165,7 +187,7 @@ const atelier = host<App, Act, Reply, Snap>({
     const orphans = (db.query("SELECT count(*) AS n FROM messages WHERE room_id NOT IN (SELECT id FROM rooms)").get() as { n: number }).n
     const orphanSubagents = (db.query("SELECT count(*) AS n FROM subagents WHERE room_id NOT IN (SELECT id FROM rooms)").get() as { n: number }).n
     db.close()
-    return { rooms, pending: [...app.pending.keys()], orphans, orphanSubagents }
+    return { rooms, pending: [...app.pending.keys()], orphans, orphanSubagents, interleaved: app.interleaved }
   },
   close: (app) => app.runtime.dispose()
 })
@@ -196,6 +218,7 @@ export default test<Act, { sent: number }, { atelier: typeof atelier }>({
     const snap = w.snapshots.atelier
     expect(snap.orphans, "no-orphan-messages").toEqual(0)
     expect(snap.orphanSubagents, "no-orphan-subagents").toEqual(0)
+    expect(snap.interleaved, "one-reply-speaks-at-a-time").toEqual(0)
     for (const name of snap.pending) {
       assert(name in snap.rooms, "working-room-survives", `${name} was deleted while its reply was being written`)
     }

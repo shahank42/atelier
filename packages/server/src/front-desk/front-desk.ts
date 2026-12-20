@@ -1,5 +1,5 @@
 import { InvalidSubmission, Message, MessageId, RoomDraft, RoomId, type RoomNotFound, type Submission } from "@atelier/protocol"
-import { Clock, Context, Effect, FiberSet, Layer, Schema } from "effect"
+import { Clock, Context, Effect, FiberSet, Layer, Schema, Semaphore } from "effect"
 import { SqlClient } from "effect/sql"
 import { EventBus } from "../events/bus.ts"
 import { selectHistory } from "../memory/history.ts"
@@ -20,6 +20,14 @@ export class FrontDesk extends Context.Service<FrontDesk, {
       const writer = yield* ReplyWriter
       const replies = yield* FiberSet.make()
       const decode = Schema.decodeUnknownEffect(Message)
+      // One reply speaks at a time per room: from its first streamed word until its message lands,
+      // nothing from another reply is published, so streams and messages never interleave.
+      const floors = new Map<RoomId, Semaphore.Semaphore>()
+      const floorOf = (roomId: RoomId) => {
+        const floor = floors.get(roomId) ?? Semaphore.makeUnsafe(1)
+        floors.set(roomId, floor)
+        return floor
+      }
 
       const thread = (roomId: RoomId) =>
         sql<{ links: string }>`SELECT id, room_id AS roomId, author, body, created_at AS createdAt, links
@@ -28,8 +36,8 @@ export class FrontDesk extends Context.Service<FrontDesk, {
           Effect.orDie
         )
 
-      const insert = Effect.fnUntraced(function*(roomId: RoomId, author: Message["author"], id: MessageId, { body, ...links }: Submission) {
-        const createdAt = yield* Clock.currentTimeMillis
+      const insert = Effect.fnUntraced(function*(roomId: RoomId, author: Message["author"], id: MessageId, { body, ...links }: Submission, at?: number) {
+        const createdAt = at ?? (yield* Clock.currentTimeMillis)
         const message = new Message({ id, roomId, author, body, createdAt, ...links })
         yield* sql`INSERT INTO messages (id, room_id, author, body, created_at, links)
                      VALUES (${id}, ${roomId}, ${author}, ${body}, ${createdAt}, ${JSON.stringify(links)})`
@@ -38,15 +46,29 @@ export class FrontDesk extends Context.Service<FrontDesk, {
 
       const reply = Effect.fn("FrontDesk.reply")(function*(roomId: RoomId, prompt: Message | null, replyId: MessageId) {
         const room = yield* rooms.find(roomId)
+        const floor = floorOf(roomId)
+        // A message sent while another reply streams comes after that reply: let it land first.
+        yield* floor.withPermits(1)(Effect.void)
         const history = selectHistory(yield* thread(roomId), prompt)
         const [prior] = prompt && !prompt.taskIds?.length && !prompt.decision ? yield* sql<{ id: string; setup: string | null }>`
           SELECT id, CASE WHEN author = 'front_desk' THEN json_extract(links, '$.setup') END AS setup FROM messages
-          WHERE room_id = ${roomId} AND rowid < (SELECT rowid FROM messages WHERE id = ${prompt.id})
-          ORDER BY rowid DESC LIMIT 1`.pipe(Effect.orDie) : []
+          WHERE room_id = ${roomId} AND (created_at, rowid) < (SELECT created_at, rowid FROM messages WHERE id = ${prompt.id})
+          ORDER BY created_at DESC, rowid DESC LIMIT 1`.pipe(Effect.orDie) : []
         const raw = prior && (!prompt?.replyTo || prompt.replyTo === prior.id) ? prior.setup : null
         const setup = raw === null || raw === "purpose" ? raw : yield* Schema.decodeUnknownEffect(RoomDraft)(JSON.parse(raw)).pipe(Effect.orDie)
         const accept = setup && setup !== "purpose" && prompt?.body.toLowerCase() === "yes" ? setup : null
-        const publish = Effect.fnUntraced(function*(answer: Answer, partial: boolean) {
+        let holding = false
+        // A streamed message belongs where its first word appeared, ahead of anything sent while it streamed.
+        let startedAt: number | undefined
+        const hold = Effect.uninterruptible(Effect.suspend(() => holding ? Effect.void
+          : floor.take(1).pipe(Effect.tap(() => Effect.sync(() => { holding = true })))))
+        const letGo = Effect.suspend(() => {
+          if (!holding) return Effect.void
+          holding = false
+          return Effect.asVoid(floor.release(1))
+        })
+        const publish = (answer: Answer, partial: boolean) => hold.pipe(Effect.andThen(write(answer, partial)), Effect.ensuring(letGo))
+        const write = Effect.fnUntraced(function*(answer: Answer, partial: boolean) {
           const id = partial ? MessageId.make(replyId + "-partial") : replyId
           const written = yield* rooms.transition(roomId, Effect.gen(function*() {
             const pending = yield* sql`SELECT id FROM pending_replies WHERE id = ${replyId}
@@ -54,13 +76,16 @@ export class FrontDesk extends Context.Service<FrontDesk, {
             if (!pending.length) return
             if (!partial) yield* sql`DELETE FROM pending_replies WHERE id = ${replyId}`
             if (answer.setup || accept) {
-              const [latest] = yield* sql<{ id: string }>`SELECT id FROM messages WHERE room_id = ${roomId} ORDER BY rowid DESC LIMIT 1`
+              const [latest] = yield* sql<{ id: string }>`SELECT id FROM messages WHERE room_id = ${roomId}
+                AND created_at <= ${startedAt ?? Number.MAX_SAFE_INTEGER} ORDER BY created_at DESC, rowid DESC LIMIT 1`
               if (latest?.id !== prompt?.id) answer = { body: "I left the room unchanged because a newer message arrived." }
               else if (accept) {
                 yield* sql`UPDATE rooms SET name = ${accept.name}, purpose = ${accept.purpose} WHERE id = ${roomId}`
               }
             }
-            return yield* insert(roomId, "front_desk", id, prompt ? { ...answer, replyTo: prompt.id } : answer)
+            const at = startedAt
+            startedAt = undefined
+            return yield* insert(roomId, "front_desk", id, prompt ? { ...answer, replyTo: prompt.id } : answer, at)
           }).pipe(Effect.orDie))
           if (written && accept) yield* bus.publish({ _tag: "RoomUpdated", room: yield* rooms.find(roomId) })
           if (written) yield* bus.publish({ _tag: "MessageAdded", message: written })
@@ -79,8 +104,11 @@ export class FrontDesk extends Context.Service<FrontDesk, {
           onPartial: (body, taskIds) => publish({ body, taskIds }, true),
           onDelta: (delta) => delta.length === 0
             ? Effect.void
-            : bus.publish({ _tag: "MessageDelta", roomId, messageId: replyId, delta })
-        })
+            : hold.pipe(
+              Effect.andThen(Clock.currentTimeMillis),
+              Effect.tap((now) => Effect.sync(() => { startedAt ??= now })),
+              Effect.andThen(bus.publish({ _tag: "MessageDelta", roomId, messageId: replyId, delta })))
+        }).pipe(Effect.onError(() => letGo))
         yield* publish(typeof answer === "string" ? { body: answer } : answer, false)
       }, Effect.catchTag("RoomNotFound", () => Effect.void))
 

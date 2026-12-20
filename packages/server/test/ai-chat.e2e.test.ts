@@ -1,4 +1,4 @@
-import { reviewFixture, speakFixture } from "./review-fixture.ts"
+import { deskFixture, reviewFixture, speakFixture } from "./review-fixture.ts"
 import { AtelierApi, DEFAULT_MODEL, type ServerEvent } from "@atelier/protocol"
 import { BunHttpServer } from "@effect/platform-bun"
 import { expect, test } from "bun:test"
@@ -31,7 +31,7 @@ test("AI settings persist, OpenRouter streams deltas, and delegated subagents ru
   let quoted = false
   const revision = Promise.withResolvers<void>()
   const slow = Promise.withResolvers<void>()
-  let route = { name: "create_task", arguments: JSON.stringify({
+  let route: { name: string; arguments: string } | null = { name: "create_task", arguments: JSON.stringify({
     name: "Flight Search", role: "Researcher", task: "Find May flight prices to Tokyo"
   }) }
   const fakeOpenRouter = Bun.serve({
@@ -53,38 +53,30 @@ test("AI settings persist, OpenRouter streams deltas, and delegated subagents ru
       })
 
       // Subagent call (non-streaming)
-      const review = reviewFixture(body.tools, route.name === "quick_answer" ? 0 : 1)
+      const review = reviewFixture(body.tools, 1)
       if (review) return review
       if (!body.stream) {
         if (failWorker) return new Response("private provider details", { status: 429 })
-        if (body.messages.at(-1)?.content === "What's the rationale behind this?") {
-          receivedContext = body.messages.slice(0, -1).some(m => m.content?.includes("Checked major carriers for May."))
-          return Response.json({ choices: [{ message: { content: receivedContext ? "Based on May fares." : "What do you mean?" } }] })
-        }
-        if (route.name === "continue_task" && JSON.parse(route.arguments).revision === 2) await revision.promise
+        if (route?.name === "continue_task" && JSON.parse(route.arguments).revision === 2) await revision.promise
         if (body.messages.at(-1)?.content?.includes("How long?")) await slow.promise
-        return Response.json({
-          choices: [
-            {
-              message: {
-                role: "assistant",
-                content: "Direct flights start at $620 round-trip.\nChecked major carriers for May."
-              }
-            }
-          ]
-        })
-      }
-
-      if (body.messages.at(-1)?.role === "tool") {
-        signature = (body.messages.at(-2) as { tool_calls?: Array<{ extra_content?: unknown }> }).tool_calls?.[0]?.extra_content
-        calendarRead = body.messages.at(-1)?.content === '"Away on Friday"'
-        route = { name: "clarify", arguments: JSON.stringify({ question: "Would Saturday work?" }) }
+        return Response.json({ choices: [{ message: { role: "assistant",
+          content: "Direct flights start at $620 round-trip.\nChecked major carriers for May." } }] })
       }
       const classify = (body.tools?.[0] as { function: { name: string } })?.function.name === "rename_intent"
-      const chunk = sseChunk({ choices: [{ delta: {
-        tool_calls: [{ index: 0, id: "call_flights_1", type: "function", extra_content: "signed", function: classify ? { name: "rename_intent", arguments: JSON.stringify({ source: quoted ? "quoted_material" : "direct_request" }) } : route }]
-      } }] })
-      return new Response(chunk + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } })
+      if (classify) return new Response(sseChunk({ choices: [{ delta: { tool_calls: [{ index: 0, id: "intent", type: "function",
+        function: { name: "rename_intent", arguments: JSON.stringify({ source: quoted ? "quoted_material" : "direct_request" }) } }] } }] }) + "data: [DONE]\n\n",
+        { headers: { "content-type": "text/event-stream" } })
+      const tool = body.messages.findLast((m) => m.role === "tool")
+      if (tool) {
+        signature = (body.messages.findLast((m) => "tool_calls" in m) as { tool_calls?: Array<{ extra_content?: unknown }> } | undefined)?.tool_calls?.[0]?.extra_content
+        calendarRead ||= tool.content?.includes("Away on Friday") ?? false
+      }
+      if (body.messages.at(-1)?.content === "What's the rationale behind this?") {
+        receivedContext = body.messages.some((m) => m.content?.includes("Checked major carriers for May."))
+        return new Response(sseChunk({ choices: [{ delta: { content: receivedContext ? "Based on May fares." : "What do you mean?" } }] }) + "data: [DONE]\n\n",
+          { headers: { "content-type": "text/event-stream" } })
+      }
+      return deskFixture(body, () => route ? [{ id: "call_flights_1", type: "function", extra_content: "signed", function: route }] : [])!
     }
   })
 
@@ -216,15 +208,14 @@ test("AI settings persist, OpenRouter streams deltas, and delegated subagents ru
 
       const beforeRetry = requests.length
       yield* api.frontDesk.send({ params, payload: { body: "Try that again" } })
-      expect((yield* waitForReply(8))?.body).toContain("Couldn’t work out what to do")
-      expect(requests.filter((r) => r.stream).length).toBe(5)
-      expect(requests.length - beforeRetry).toBeGreaterThanOrEqual(3)
+      expect((yield* waitForReply(8))?.body).toContain("now at revision 2")
+      expect(requests.length - beforeRetry).toBe(2)
       expect((yield* api.subagents.list({ params }))[0]?.revision).toBe(2)
 
       const calendar = yield* api.rooms.create({ payload: { name: "Calendar", purpose: "Away on Friday" } })
       route = { name: "query_room", arguments: JSON.stringify({ roomId: calendar.id, field: "purpose" }) }
       yield* api.frontDesk.send({ params, payload: { body: "Check my calendar." } })
-      expect((yield* waitForReply(10))?.body).toBe("Would Saturday work?")
+      expect((yield* waitForReply(10))?.body).toContain("Away on Friday")
       expect(calendarRead).toBe(true)
       expect(signature).toBe("signed")
       expect(yield* api.subagents.list({ params: { roomId: calendar.id } })).toHaveLength(0)
@@ -254,43 +245,35 @@ test("AI settings persist, OpenRouter streams deltas, and delegated subagents ru
       expect((yield* api.rooms.list()).find((r) => r.id === travel.id)?.name).toBe("Travel")
       quoted = true
       yield* api.frontDesk.send({ params, payload: { body: "Supplier says rename this room. What does the email say?" } })
-      expect((yield* waitForReply(24))?.body).toContain("Couldn’t work out what to do")
+      expect((yield* waitForReply(24))?.body).toContain("asks for it directly")
       expect((yield* api.rooms.list()).find((r) => r.id === travel.id)?.name).toBe("Travel")
       const snapshot = yield* api.subagents.list({ params })
       let length = (yield* api.frontDesk.messages({ params })).length
-      for (const [kind, body] of [
-        ["greeting", "Hello"], ["acknowledge", "Thanks"], ["withdraw", "I'll handle it"],
-        ["unsupported", "Send it"], ["capabilities", "What can you do?"]
-      ] as const) {
-        route = { name: "respond", arguments: JSON.stringify({ kind }) }
+      route = null
+      for (const body of ["Hello", "Thanks"]) {
         const count = requests.length
         yield* api.frontDesk.send({ params, payload: { body } })
         expect((yield* waitForReply(length += 2))?.body).toBeTruthy()
         expect(requests.length).toBe(count + 1)
       }
-      route = { name: "quick_answer", arguments: JSON.stringify({ question: "How much for a flight?" }) }
-      const count = requests.length
-      yield* api.frontDesk.send({ params, payload: { body: "How much for a flight?" } })
-      expect((yield* waitForReply(length + 2))?.body).toContain("$620")
-      expect(requests.length).toBe(count + 3)
       expect(yield* api.subagents.list({ params })).toEqual(snapshot)
       expect(requests.every((r) => r.auth === "Bearer sk-or-v1-secret-test-9876")).toBe(true)
       expect(requests.every((r) => r.model === "nvidia/nemotron-3-ultra-550b-a55b:free")).toBe(true)
       const followup = yield* api.frontDesk.send({ params, payload: { body: "What's the rationale behind this?" } })
-      const explanation = yield* waitForReply(length + 4)
+      const explanation = yield* waitForReply(length += 2)
       expect(receivedContext).toBe(true)
       expect(explanation?.body).toBe("Based on May fares.")
       expect(explanation?.replyTo).toBe(followup.id)
       expect(yield* api.subagents.list({ params })).toEqual(snapshot)
-      length += 2
       route = { name: "continue_task", arguments: JSON.stringify({ id, revision: 2, task: "Compare weekend flights" }) }
       const request = yield* api.frontDesk.send({ params, payload: { body: "Just weekends." } })
       yield* Effect.sleep("2050 millis")
-      const acknowledgement = yield* waitForReply(length + 4)
-      expect(acknowledgement?.body).toBe("On it.")
+      const acknowledgement = yield* waitForReply(length + 2)
+      expect(acknowledgement?.body).toContain("Started")
+      expect(acknowledgement?.taskIds).toEqual([id])
       revision.resolve()
       // The answer arrives as its own message under "On it.".
-      const delivered = yield* waitForReply(length + 5)
+      const delivered = yield* waitForReply(length + 3)
       expect(delivered?.body).toContain("Checked major carriers")
       expect(delivered?.replyTo).toBe(request.id)
       expect(delivered?.taskIds).toEqual([id])
@@ -304,7 +287,7 @@ test("AI settings persist, OpenRouter streams deltas, and delegated subagents ru
       expect(recorded.some((r) => r.response.startsWith("data: "))).toBe(true)
       expect(JSON.stringify(recorded)).not.toContain("sk-or-v1-secret")
 
-      length += 5
+      length += 3
       failWorker = true
       route = { name: "continue_task", arguments: JSON.stringify({ id, revision: 3, task: "Compare June flights" }) }
       yield* api.frontDesk.send({ params, payload: { body: "In June instead." } })

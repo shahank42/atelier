@@ -20,7 +20,7 @@ test("workers only publish independently accepted answers and revise at most onc
     const provider = Provider.of({
       disconnected: "",
       route: async () => [],
-      stream: async () => "",
+      stream: async () => ({ text: "", calls: [] }),
       complete: async (_, __, messages, tools) => {
         const names = tools.map((t) => (t as { function: { name: string } }).function.name)
         expect(JSON.stringify(messages)).not.toContain("Private calendar")

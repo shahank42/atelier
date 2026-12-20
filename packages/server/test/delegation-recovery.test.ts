@@ -1,4 +1,4 @@
-import { reviewFixture, speakFixture } from "./review-fixture.ts"
+import { reviewFixture, speakFixture, deskFixture } from "./review-fixture.ts"
 import { expect, test } from "bun:test"
 import { Database } from "bun:sqlite"
 import { ConfigProvider, Effect, Layer } from "effect"
@@ -44,25 +44,14 @@ test("killing the server at first pending event preserves all three assignments 
     hostname: "127.0.0.1",
     port: 0,
     async fetch(req) {
-      const body = (await req.json()) as { stream?: boolean; tools?: unknown[] }
-      const spoken = speakFixture(body as Parameters<typeof speakFixture>[0])
+      const body = (await req.json()) as Parameters<typeof deskFixture>[0]
+      const spoken = speakFixture(body)
       if (spoken) return spoken
-      if (!body.stream && !body.tools) return Response.json({ choices: [{ message: { content: "In May" } }] })
       const review = reviewFixture(body.tools, 3)
       if (review) return review
-      if (body.stream) {
-        const db = new Database(file, { readonly: true })
-        const visa = db.query("SELECT id FROM subagents WHERE name='Visa'").get() as { id: string }
-        db.close()
-        tool_calls.push({ index: 3, id: "job3", type: "function", function: {
-          name: "ask_task", arguments: JSON.stringify({ ...visa, revision: 1, question: "When?" })
-        } })
-      }
-      if (!body.stream) return Response.json({ choices: [{ message: { content: "Found" } }] })
-      return new Response(
-        "data: " + JSON.stringify({ choices: [{ delta: { tool_calls } }] }) + "\n\ndata: [DONE]\n\n",
-        { headers: { "content-type": "text/event-stream" } }
-      )
+      const desk = deskFixture(body, () => tool_calls)
+      if (desk) return desk
+      return Response.json({ choices: [{ message: { content: "Found" } }] })
     }
   })
   const boot = async (mode: string) => {
@@ -83,7 +72,7 @@ test("killing the server at first pending event preserves all three assignments 
       )
       const replies = db.query("SELECT body FROM messages WHERE author='front_desk'").all() as { body: string }[]
       expect(replies).toHaveLength(1)
-      expect(replies[0]?.body).toContain("In May")
+      expect(replies[0]?.body).toContain("Found")
     } finally {
       db.close()
     }

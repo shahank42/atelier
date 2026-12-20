@@ -162,26 +162,43 @@ async function streamText(
   apiKey: string,
   model: string,
   messages: readonly ChatMessage[],
+  tools: readonly unknown[],
   onText: (text: string) => void,
   signal: AbortSignal
-): Promise<string> {
+): Promise<{ text: string; calls: readonly ToolCall[] }> {
   const url = `${baseUrl(model).replace(/\/$/, "")}/chat/completions`
-  return send(record, url, apiKey, { model, messages, stream: true, ...quick(model) }, signal, async (response) => {
+  const body = { model, messages, stream: true, ...(tools.length ? { tools } : {}), ...quick(model) }
+  return send(record, url, apiKey, body, signal, async (response) => {
     if (!response.ok) throw new ProviderHttpError(response.status)
     if (!(response.headers.get("content-type") ?? "").includes("text/event-stream") || !response.body) {
-      const { content } = await readCompletion(response)
+      const { content, calls } = await readCompletion(response)
       if (content) onText(content)
-      return content ?? ""
+      return { text: content ?? "", calls }
     }
     const reader = response.body.getReader()
     const decoder = new TextDecoder()
     let buffer = ""
     let text = ""
-    const take = (line: string) => {
-      const payload = line.trim().replace(/^data:/, "").trim()
-      if (!line.trim().startsWith("data:") || !payload || payload === "[DONE]") return
-      const piece = (JSON.parse(payload) as { choices?: Array<{ delta?: { content?: string | null } }> }).choices?.[0]?.delta?.content
-      if (piece) { text += piece; onText(piece) }
+    const pending = new Map<number, { id: string; name: string; arguments: string; extra_content?: unknown }>()
+    const take = (raw: string) => {
+      const line = raw.trim()
+      const payload = line.slice(5).trim()
+      if (!line.startsWith("data:") || !payload || payload === "[DONE]") return
+      const delta = (JSON.parse(payload) as { choices?: Array<{ delta?: {
+        content?: string | null
+        tool_calls?: Array<{ index?: number; id?: string; extra_content?: unknown; function?: { name?: string; arguments?: string } }>
+      } }> }).choices?.[0]?.delta
+      if (delta?.content) { text += delta.content; onText(delta.content) }
+      for (const tc of delta?.tool_calls ?? []) {
+        const index = tc.index ?? 0
+        const call = pending.get(index) ?? { id: tc.id ?? `call_${index}`, name: "", arguments: "" }
+        if (tc.id) call.id = tc.id
+        if (tc.extra_content) call.extra_content = tc.extra_content
+        call.name += tc.function?.name ?? ""
+        call.arguments += tc.function?.arguments ?? ""
+        if (index >= 12 || call.arguments.length > 32000) throw new Error("Proposal too large")
+        pending.set(index, call)
+      }
     }
     while (true) {
       const { done, value } = await reader.read()
@@ -192,7 +209,10 @@ async function streamText(
       lines.forEach(take)
     }
     take(buffer)
-    return text
+    const calls = [...pending.entries()].toSorted(([a], [b]) => a - b).map(([, c]) => ({
+      id: c.id, type: "function", function: { name: c.name, arguments: c.arguments }, extra_content: c.extra_content
+    }))
+    return { text, calls: decodeCalls(calls) }
   })
 }
 

@@ -22,8 +22,8 @@ export class Provider extends Context.Service<Provider, {
   disconnected: string
   route: Complete<readonly ToolCall[]>
   complete: Complete<{ content: string | null; calls: readonly ToolCall[] }>
-  /** Plain text, handed to onText piece by piece as it arrives; resolves to the whole text. */
-  stream: (apiKey: string, model: string, messages: readonly ChatMessage[], onText: (text: string) => void, signal: AbortSignal) => Promise<string>
+  /** Text handed to onText piece by piece as it arrives, plus any tool calls (tool_choice auto). */
+  stream: (apiKey: string, model: string, messages: readonly ChatMessage[], tools: readonly unknown[], onText: (text: string) => void, signal: AbortSignal) => Promise<{ text: string; calls: readonly ToolCall[] }>
 }>()("atelier/Provider") {}
 
 export class ProviderHttpError extends Error {

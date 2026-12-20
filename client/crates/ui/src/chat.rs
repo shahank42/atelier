@@ -123,12 +123,19 @@ pub fn hover_reply<H: Host>(t: &Theme, block: El, key: &str, reply: Intent, repl
         .focusable(t.touch())
         .w_full()
         .min_w(0.0)
-        .radius(8.0)
-        .hover(if t.touch() {
-            Color::TRANSPARENT
-        } else {
-            t.p.card
-        })
+        // The fill is its own layer behind the text, not `.hover`, so it moves in the same pass
+        // as the text when the column slides; a `.hover` fill trailed it by a frame.
+        .child(
+            el().absolute(0.0, 0.0)
+                .w_full()
+                .h_full()
+                .radius(8.0)
+                .group_fill(if t.touch() {
+                    Color::TRANSPARENT
+                } else {
+                    t.p.card
+                }),
+        )
         .child(block.shrink().min_w(0.0));
     let lit = el().w_full().min_w(0.0).px(inset).child(lit);
     let button = t

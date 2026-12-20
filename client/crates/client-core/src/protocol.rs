@@ -80,7 +80,17 @@ pub struct RoomDraft {
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub enum RoomSetup {
+    #[serde(rename = "purpose")]
+    Purpose,
+    #[serde(untagged)]
+    Proposal(RoomDraft),
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Message {
+    pub(crate) setup: Option<RoomSetup>,
     pub id: MessageId,
     pub room_id: RoomId,
     pub author: Author,
@@ -90,6 +100,15 @@ pub struct Message {
     #[serde(default)]
     pub task_ids: Vec<SubagentId>,
     pub created_at: i64,
+}
+
+impl Message {
+    pub fn room_proposal(&self) -> Option<&RoomDraft> {
+        match self.setup.as_ref()? {
+            RoomSetup::Purpose => None,
+            RoomSetup::Proposal(draft) => Some(draft),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]

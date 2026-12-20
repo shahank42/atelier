@@ -233,6 +233,55 @@ pub fn handoffs(t: &Theme, links: Vec<El>) -> El {
         .children(links)
 }
 
+/// Preview the room tile and description before applying the suggestion.
+pub fn room_proposal<H: Host>(
+    t: &Theme,
+    seed: &str,
+    draft: &client_core::RoomDraft,
+    enabled: bool,
+    accept: Option<Intent>,
+) -> El {
+    let details = row()
+        .center_y()
+        .gap(space::MD)
+        .child(room_tile(t, &draft.name, seed, 44.0))
+        .child(
+            col()
+                .min_w(0.0)
+                .shrink()
+                .gap(3.0)
+                .child(styled(&draft.name, font::AUTHOR, t.p.text).wrap())
+                .child(styled(&draft.purpose, font::BODY, t.p.secondary).wrap()),
+        );
+    let mut card = col()
+        .w_full()
+        .max_w(400.0)
+        .items_start()
+        .gap(space::MD)
+        .px(space::LG)
+        .py(space::LG)
+        .radius(16.0)
+        .fill(t.p.card)
+        .box_shadow(crate::hairline(t.p.field_edge))
+        .child(details);
+    if let Some(accept) = accept {
+        card = card.child(crate::button::<H>(
+            t,
+            "use-room-name",
+            "Use this",
+            crate::ButtonKind::Primary,
+            enabled,
+            Action::Dispatch(accept),
+        ));
+    }
+    col()
+        .w_full()
+        .pl(text_indent(t))
+        .pr(inset(t))
+        .pb(space::SM)
+        .child(card)
+}
+
 /// The quoted message above a reply (Discord): a curved line from the avatar column, then the
 /// quoted sender's small tile, name and a one-line snippet. Pressing it scrolls to the original.
 pub fn reply_quote<H: Host>(

@@ -117,6 +117,19 @@ export async function captureRedesign(
     { id: "desktop-settings", events: [{ t: 0.4, type: "key", name: ",", cmd: true }], expected: ["General", "Profile", "Assistant", "Cloud", "Appearance"] },
     { id: "desktop-rail-collapsed", events: [{ t: 0.4, type: "key", name: "b", cmd: true }], expected: ["Personal"] },
     { id: "desktop-new-room", events: [tap("new-room", 0.4)], expected: ["New room"] },
+    {
+      id: "desktop-room-name",
+      events: [
+        tap("new-room", 0.4), tap("msg-0", 0.6),
+        { t: 0.7, focus_key: "composer", wait_s: 10 },
+        { t: 0.8, type: "type", text: "Weekly meal planning and grocery lists for two", every: 0.01 },
+        tap("send", 1.4),
+        { t: 1.6, type: "move", key: "use-room-name", wait_s: 10 },
+        { t: 1.8, type: "move", key: "composer", wait_s: 10 }
+      ],
+      expected: ["How about this?", "Weekly Meal Planning", "Weekly meal planning and grocery lists for two", "Use this"],
+      absent: ["Use these details?"]
+    },
     { id: "desktop-light", scene: "light", expected: ["Personal", "Message Personal"] },
     { id: "desktop-light-reply", scene: "light", events: [tap("reply-p3-button", 0.4)], expected: ["composer-context"] },
     { id: "desktop-cancel-hover", events: [{ t: 0.4, type: "move", key: "subagent-g5", wait_s: 10 }], expected: ["Cancel-g5"] },

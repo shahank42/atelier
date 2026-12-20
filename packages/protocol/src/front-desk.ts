@@ -1,6 +1,6 @@
 import { Schema } from "effect"
 import { HttpApiEndpoint, HttpApiGroup } from "effect/http-api"
-import { RoomId, RoomNotFound } from "./rooms.ts"
+import { RoomDraft, RoomId, RoomNotFound } from "./rooms.ts"
 
 export const MessageId = Schema.String.pipe(Schema.brand("MessageId"))
 export type MessageId = typeof MessageId.Type
@@ -36,6 +36,7 @@ export class Message extends Schema.Class<Message, { readonly brand: unique symb
   id: MessageId,
   roomId: RoomId,
   author: Author,
+  setup: Schema.optionalKey(Schema.Union([Schema.Literal("purpose"), RoomDraft])),
   ...fields,
   createdAt: Schema.Int
 }) {}

@@ -18,7 +18,7 @@ const fail = (message: string): never => {
 }
 
 type Room = { id: string; name: string; purpose: string; status: string; pinned: boolean; createdAt: number }
-type Message = { author: string; body: string }
+type Message = { id: string; author: string; body: string; replyTo?: string; setup?: "purpose" | Pick<Room, "name" | "purpose"> }
 
 const listRooms = async (): Promise<Array<Room>> => (await fetch(`${api}/rooms`)).json() as Promise<Array<Room>>
 // The rail's order: pinned rooms first, then the rest, each by creation time.
@@ -82,7 +82,10 @@ try {
   if (garden.status !== "ready") fail(`${garden.name} is ${garden.status}, expected ready`)
   const thread = (await (await fetch(`${api}/rooms/${garden.id}/messages`)).json()) as Array<Message>
   const authors = thread.map((message) => message.author).join(",")
-  if (authors !== "front_desk,you,front_desk,you,front_desk" || thread[3]?.body !== "Yes" || !thread[2]?.body.includes("Use these details?") || thread[1]?.body !== "Keep track of the garden") fail(`unexpected thread ${JSON.stringify(thread)}`)
+  const proposal = thread[2]?.setup
+  if (authors !== "front_desk,you,front_desk,you,front_desk" || thread[1]?.body !== garden.purpose ||
+      !proposal || proposal === "purpose" || proposal.name !== garden.name || proposal.purpose !== garden.purpose ||
+      thread[3]?.body !== "Yes" || thread[3].replyTo !== thread[2]?.id) fail(`unexpected thread ${JSON.stringify(thread)}`)
 
   const greeting = "What would you like to use this room for?"
   const roundTrip = rendered(tree)
@@ -98,6 +101,7 @@ try {
   ]) {
     if (!roundTrip.texts.has(expected)) fail(`tree is missing "${expected}"`)
   }
+  if (roundTrip.texts.has("Use this")) fail("accepted name still has an active proposal")
   if (roundTrip.warnings.length > 0) fail(`layout warnings: ${JSON.stringify(roundTrip.warnings)}`)
 
   // Create two test rooms for multi-room E2E checks (pin, delete, context menu, phone).

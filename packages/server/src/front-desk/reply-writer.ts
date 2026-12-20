@@ -1,7 +1,7 @@
-import type { Message, Room, RoomDraft } from "@atelier/protocol"
+import type { Message, Room } from "@atelier/protocol"
 import { Context, Effect, Layer } from "effect"
 
-export type Setup = "purpose" | RoomDraft
+export type Setup = NonNullable<Message["setup"]>
 export type Answer = { readonly body: string; readonly taskIds?: readonly string[]; readonly setup?: Setup; readonly clarification?: true }
 
 export interface ReplyContext {

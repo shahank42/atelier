@@ -114,9 +114,11 @@ test("AI settings persist, OpenRouter streams deltas, and delegated subagents ru
       yield* api.frontDesk.send({ params: onboarding, payload: { body: "plan trips" } })
       expect((yield* next(3))?.body).toContain("Plan Trips")
       yield* api.frontDesk.send({ params: onboarding, payload: { body: "Adventures" } })
-      expect((yield* next(5))?.body).toContain("Adventures")
+      const suggestion = yield* next(5)
+      if (!suggestion) throw new Error("Missing revised room suggestion")
+      expect(suggestion.setup).toMatchObject({ name: "Adventures", purpose: "Plan trips" })
       expect((yield* api.rooms.list())[0]?.name).toBe("New room")
-      yield* api.frontDesk.send({ params: onboarding, payload: { body: "Yes" } })
+      yield* api.frontDesk.send({ params: onboarding, payload: { body: "Yes", replyTo: suggestion.id } })
       expect((yield* next(7))?.body).toContain("Saved")
       expect((yield* api.rooms.list())[0]?.name).toBe("Adventures")
 

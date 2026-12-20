@@ -213,13 +213,18 @@ fn message_row<H: Host>(
         Author::You => (m.display_name(), Speaker::You(avatar)),
         Author::FrontDesk => (room_name, room),
     };
+    let proposal = entry.room_proposal();
     let block = message_block(
         t,
         ChatMessage {
             key: format!("msg-{index}"),
             author_name: author,
             timestamp: &ts,
-            body: entry.body.clone(),
+            body: if proposal.is_some() {
+                "How about this?".to_owned()
+            } else {
+                entry.body.clone()
+            },
             grouped: grouped(messages, index),
             streaming: false,
             unsent: false,
@@ -261,6 +266,16 @@ fn message_row<H: Host>(
         m.references()
             .is_some_and(|d| d.reply_to.as_ref() == Some(&entry.id)),
     ));
+    if let Some(draft) = proposal {
+        return item.child(ui::chat::room_proposal::<H>(
+            t,
+            entry.room_id.as_str(),
+            draft,
+            m.can_send(),
+            m.room_proposal(&entry.id)
+                .map(|_| Intent::AcceptRoomName(entry.id.clone())),
+        ));
+    }
     if entry.task_ids.is_empty() {
         return item;
     }
@@ -511,6 +526,9 @@ fn tail_row<H: Host>(t: &Theme, m: &Model, index: usize, avatar: Option<&rune::P
 }
 
 pub(crate) fn excerpt(m: &Model, msg: &Message) -> String {
+    if let Some(draft) = msg.room_proposal() {
+        return draft.name.clone();
+    }
     if !msg.body.is_empty() {
         return msg
             .body

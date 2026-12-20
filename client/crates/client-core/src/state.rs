@@ -198,6 +198,7 @@ pub enum Intent {
     CloseNewRoom,
     DescribeRoom(String),
     Send(String),
+    AcceptRoomName(MessageId),
     ToggleTask(SubagentId),
     Reply(MessageId, Option<SubagentId>),
     ClearReply,
@@ -480,6 +481,18 @@ impl Model {
     pub fn selected_room(&self) -> Option<&Room> {
         let id = self.selected.as_ref()?;
         self.rooms.iter().find(|room| &room.id == id)
+    }
+
+    pub fn room_proposal(&self, id: &MessageId) -> Option<&RoomDraft> {
+        let room = self.selected.as_ref()?;
+        let last = self.last_message(room)?;
+        if last.author != Author::FrontDesk
+            || &last.id != id
+            || self.sending.values().any(|(target, _)| target == room)
+        {
+            return None;
+        }
+        last.room_proposal()
     }
 
     pub fn selected_thread(&self) -> Option<&Thread> {
@@ -909,6 +922,26 @@ impl Model {
                                 reply_to: None,
                             },
                             decision: Some(decision),
+                        },
+                    );
+                }
+                Vec::new()
+            }
+            Intent::AcceptRoomName(id) => {
+                if self.can_send()
+                    && self.room_proposal(&id).is_some()
+                    && let Some(room) = self.selected.clone()
+                {
+                    return self.submit(
+                        room,
+                        Submission {
+                            body: "Yes".into(),
+                            request_id: uuid::Uuid::new_v4().to_string(),
+                            references: References {
+                                reply_to: Some(id),
+                                task_ids: Vec::new(),
+                            },
+                            decision: None,
                         },
                     );
                 }
@@ -1922,6 +1955,33 @@ mod tests {
         m.upsert_subagent(task.clone());
         assert_eq!(m.intent(decide(2)).len(), 1);
         assert!(m.intent(decide(2)).is_empty());
+    }
+
+    #[test]
+    fn only_the_current_room_proposal_can_be_accepted_once() {
+        let mut model = Model::default();
+        model.apply(Msg::Event(0, event(
+            r#"{"_tag":"Connected","rooms":[{"id":"r1","name":"New room","status":"ready","createdAt":1}]}"#,
+        )));
+        let room = model.selected.clone().unwrap();
+        model.apply(Msg::ThreadLoaded(room.clone(), Ok(Vec::new())));
+        model.apply(Msg::Event(0, event(r#"{"_tag":"MessageAdded","message":{"id":"m1","roomId":"r1","author":"front_desk","body":"Describe it","setup":"purpose","createdAt":2}}"#)));
+        let initial = model.last_message(&room).unwrap().id.clone();
+        assert!(model.room_proposal(&initial).is_none());
+        model.apply(Msg::Event(0, event(r#"{"_tag":"MessageAdded","message":{"id":"m2","roomId":"r1","author":"front_desk","body":"Suggestion","setup":{"name":"Garden","purpose":"Plan planting"},"createdAt":3}}"#)));
+        let id = model.last_message(&room).unwrap().id.clone();
+        assert_eq!(
+            model.room_proposal(&id),
+            Some(&room_draft("Garden", "Plan planting"))
+        );
+        assert!(model.intent(Intent::AcceptRoomName(initial)).is_empty());
+        let accept = Intent::AcceptRoomName(id.clone());
+        assert!(
+            matches!(model.intent(accept.clone()).as_slice(), [Cmd::Send(r,s)] if r == &room && s.body == "Yes" && s.references.reply_to.as_ref() == Some(&id))
+        );
+        assert!(model.intent(accept).is_empty());
+        model.apply(Msg::Event(0, event(r#"{"_tag":"RoomUpdated","room":{"id":"r1","name":"Garden","purpose":"Plan planting","status":"ready","createdAt":1}}"#)));
+        assert_eq!(model.selected_room().unwrap().name, "Garden");
     }
 
     #[test]

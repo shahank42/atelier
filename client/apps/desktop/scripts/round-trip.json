@@ -32,25 +32,8 @@
     {
       "t": 1.5,
       "type": "tap",
-      "key": "msg-2",
+      "key": "use-room-name",
       "wait_s": 15
-    },
-    {
-      "t": 1.7,
-      "focus_key": "composer",
-      "wait_s": 10
-    },
-    {
-      "t": 1.8,
-      "type": "type",
-      "text": "Yes",
-      "every": 0.01
-    },
-    {
-      "t": 2.1,
-      "type": "tap",
-      "key": "send",
-      "wait_s": 5
     },
     {
       "t": 2.4,

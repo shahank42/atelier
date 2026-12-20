@@ -10,6 +10,12 @@ use rune::{El, GrowthSpec, Pixels, PointerEvent, PointerPress, ScrollSpec, Sprin
 use ui::rail::{RoomRow, rail_brand, rail_footer, room_row};
 use ui::{Action, Host, Theme, scroll_area, size, space};
 
+fn preview(message: &client_core::Message) -> &str {
+    message
+        .room_proposal()
+        .map_or(&message.body, |draft| &draft.name)
+}
+
 /// Virtualized room list with overlay scroll bar.
 fn room_rows<H: Host>(t: &Theme, model: &Model, layer: &mut Vec<El>, compact: bool) -> El {
     context::active_room_menu::<H>(t, model, layer);
@@ -32,7 +38,7 @@ fn room_rows<H: Host>(t: &Theme, model: &Model, layer: &mut Vec<El>, compact: bo
                 model.unread.contains(&room.id),
                 model
                     .last_message(&room.id)
-                    .map_or_else(|| room.purpose.clone(), |m| m.body.clone()),
+                    .map_or_else(|| room.purpose.clone(), |m| preview(m).to_owned()),
             )
         })
         .collect();
@@ -72,7 +78,7 @@ fn room_rows<H: Host>(t: &Theme, model: &Model, layer: &mut Vec<El>, compact: bo
                 };
                 let preview = m
                     .last_message(&room.id)
-                    .map_or(room.purpose.as_str(), |msg| msg.body.as_str());
+                    .map_or(room.purpose.as_str(), preview);
                 let secondary_id = room.id.clone();
                 let hold_id = room.id.clone();
                 room_row::<H>(

@@ -4,7 +4,8 @@ use std::borrow::Cow;
 use std::rc::Rc;
 
 use client_core::{
-    Author, ConnectionState, Intent, Message, Model, ReplyState, RoomStatus, SizeClass, Thread,
+    Author, ConnectionState, Intent, Message, MessageId, Model, ReplyState, RoomStatus, SizeClass,
+    Thread,
 };
 use rune::{El, GrowthSpec, ScrollSpec, Spring, TextEdit, col, el, row};
 use ui::chat::{
@@ -191,6 +192,48 @@ fn grouped(messages: &[Message], index: usize) -> bool {
             <= 300_000
 }
 
+/// The "replying to" block above the message at `index`. A streaming reply is passed with
+/// `index == messages.len()` so it quotes exactly as its final message will.
+#[allow(clippy::too_many_arguments)]
+fn quote_row<H: Host>(
+    t: &Theme,
+    m: &Model,
+    messages: &[Message],
+    index: usize,
+    avatar: Option<&rune::Pixels>,
+    id: &MessageId,
+    author: Author,
+    reply_to: Option<&MessageId>,
+) -> Option<El> {
+    let target = reply_to?;
+    // A reply right under the message it answers needs no quote.
+    if author == Author::FrontDesk
+        && index > 0
+        && &messages[index - 1].id == target
+        && (index < 2 || messages[index - 2].author != Author::You)
+    {
+        return None;
+    }
+    let (room_name, room) = room_speaker(m);
+    Some(match messages.iter().find(|x| &x.id == target) {
+        Some(source) => {
+            let (name, who) = match source.author {
+                Author::You => (m.display_name(), Speaker::You(avatar)),
+                Author::FrontDesk => (room_name, room),
+            };
+            reply_quote::<H>(
+                t,
+                format!("quote-{}", id.as_str()),
+                name,
+                who,
+                excerpt(m, source),
+                format!("msg-{}", target.as_str()),
+            )
+        }
+        None => thread_note(t, "Original message unavailable"),
+    })
+}
+
 fn message_row<H: Host>(
     t: &Theme,
     m: &Model,
@@ -233,30 +276,17 @@ fn message_row<H: Host>(
     );
     let id = entry.id.as_str();
     let mut item = col().w_full().min_w(0.0).key(format!("msg-{id}"));
-    // A reply right under the message it answers needs no quote.
-    if let Some(target) = &entry.reply_to
-        && !(entry.author == Author::FrontDesk
-            && index > 0
-            && &messages[index - 1].id == target
-            && (index < 2 || messages[index - 2].author != Author::You))
-    {
-        item = item.child(match messages.iter().find(|x| &x.id == target) {
-            Some(source) => {
-                let (name, who) = match source.author {
-                    Author::You => (m.display_name(), Speaker::You(avatar)),
-                    Author::FrontDesk => (room_name, room),
-                };
-                reply_quote::<H>(
-                    t,
-                    format!("quote-{id}"),
-                    name,
-                    who,
-                    excerpt(m, source),
-                    format!("msg-{}", target.as_str()),
-                )
-            }
-            None => thread_note(t, "Original message unavailable"),
-        });
+    if let Some(quote) = quote_row::<H>(
+        t,
+        m,
+        messages,
+        index,
+        avatar,
+        &entry.id,
+        entry.author,
+        entry.reply_to.as_ref(),
+    ) {
+        item = item.child(quote);
     }
     item = item.child(hover_reply::<H>(
         t,
@@ -526,7 +556,25 @@ fn tail_row<H: Host>(t: &Theme, m: &Model, index: usize, avatar: Option<&rune::P
                 speaker: room,
             },
         );
-        return el().w_full().px(ui::chat::inset(t)).child(block);
+        let mut item = col()
+            .w_full()
+            .min_w(0.0)
+            .key(format!("msg-{}", live.id.as_str()));
+        if let Some(Thread::Ready(msgs)) = m.selected_thread()
+            && let Some(quote) = quote_row::<H>(
+                t,
+                m,
+                msgs,
+                msgs.len(),
+                avatar,
+                &live.id,
+                Author::FrontDesk,
+                live.reply_to.as_ref(),
+            )
+        {
+            item = item.child(quote);
+        }
+        return item.child(el().w_full().px(ui::chat::inset(t)).child(block));
     }
     let detail = match m.active_subagent_count() {
         0 => String::new(),

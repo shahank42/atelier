@@ -239,7 +239,13 @@ try {
       // has landed while any real animation (>150ms) is still in flight.
       const first = pixels(name, at + 5 / 60, base)
       await resetPins()
-      if (first !== pixels(name, at + 6 / 60, base)) found.push(`moves at ${at.toFixed(3)}s`)
+      if (first !== pixels(name, at + 6 / 60, base)) {
+        found.push(`moves at ${at.toFixed(3)}s`)
+        // Keep both frames so a failure can be looked at, not guessed at.
+        for (const t of [at + 5 / 60, at + 6 / 60]) {
+          copyFileSync(join(work, `motion-${name}-${t.toFixed(4)}.png`), join(artifacts, `motion-${name}-${t.toFixed(4)}.png`))
+        }
+      }
     }
     return found
   }

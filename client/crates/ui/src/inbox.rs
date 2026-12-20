@@ -51,7 +51,11 @@ pub fn inbox_row<H: Host>(t: &Theme, spec: InboxRow<'_>) -> El {
             .min_w(0.0),
     );
     if !spec.time.is_empty() && (needs || failed) {
-        head = head.child(styled(spec.time, font::LABEL, t.p.fainter).shrink_by(0.0));
+        head = head.child(
+            styled(spec.time, font::LABEL, t.p.fainter)
+                .shrink_by(0.0)
+                .min_w(28.0),
+        );
     }
     let mut text = col().grow(1.0).shrink().min_w(0.0).gap(2.0).child(head);
     if !spec.detail.is_empty() {
@@ -136,16 +140,15 @@ pub fn group_header<H: Host>(
         .hover(hover(t))
         .focus_ring(2.0, 1.0, t.p.accent)
         .label(format!("{} {name}", if open { "Hide" } else { "Show" }))
-        .child(glyph(
-            t,
-            if open {
-                &icons::CHEVRON_DOWN
-            } else {
-                &icons::CHEVRON_RIGHT
-            },
-            14.0,
-            Tone::Faint,
-        ))
+        .child(
+            glyph(t, &icons::CHEVRON_RIGHT, 14.0, Tone::Faint)
+                .rotate(if open {
+                    std::f32::consts::FRAC_PI_2
+                } else {
+                    0.0
+                })
+                .rotate_motion(crate::ease_out()),
+        )
         .child(styled(name, font::SECTION, t.p.secondary).grow(1.0))
         .child(styled(count.to_string(), font::LABEL, t.p.fainter))
         .on_press(move |h: &mut H| {

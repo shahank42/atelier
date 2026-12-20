@@ -107,7 +107,7 @@ export class FrontDesk extends Context.Service<FrontDesk, {
             : hold.pipe(
               Effect.andThen(Clock.currentTimeMillis),
               Effect.tap((now) => Effect.sync(() => { startedAt ??= now })),
-              Effect.andThen(bus.publish({ _tag: "MessageDelta", roomId, messageId: replyId, delta })))
+              Effect.andThen(bus.publish({ _tag: "MessageDelta", roomId, messageId: replyId, delta, ...(prompt ? { replyTo: prompt.id } : {}) })))
         }).pipe(Effect.onError(() => letGo))
         yield* publish(typeof answer === "string" ? { body: answer } : answer, false)
       }, Effect.catchTag("RoomNotFound", () => Effect.void))

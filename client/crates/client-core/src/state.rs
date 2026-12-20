@@ -28,6 +28,8 @@ pub enum Thread {
 pub struct StreamingMessage {
     pub id: MessageId,
     pub body: String,
+    /// The message this reply answers, known from the first delta so the quote never pops in later.
+    pub reply_to: Option<MessageId>,
 }
 
 // shortcut: the server posts a failed reply as an ordinary message, so its exact text is the only
@@ -1620,6 +1622,7 @@ impl Model {
                 room_id,
                 message_id,
                 delta,
+                reply_to,
             } => {
                 if self.room_exists(&room_id)
                     && !matches!(self.threads.get(&room_id),Some(Thread::Ready(ms)) if ms.iter().any(|m|m.id==message_id))
@@ -1631,6 +1634,7 @@ impl Model {
                         streams.push(StreamingMessage {
                             id: message_id,
                             body: delta,
+                            reply_to,
                         })
                     }
                 }
@@ -1867,6 +1871,24 @@ mod tests {
         m.apply(Msg::Event(0, status("ready")));
         assert_eq!(m.track_reply(), None);
         assert!(m.waiting.is_empty());
+    }
+
+    #[test]
+    fn a_streaming_reply_carries_its_quote_before_completion() {
+        let mut m = online();
+        let room = m.selected.clone().unwrap();
+        m.apply(Msg::ThreadLoaded(room, Ok(vec![])));
+        m.apply(Msg::Event(
+            0,
+            event(r#"{"_tag":"MessageDelta","roomId":"r1","messageId":"A","delta":"Hi","replyTo":"Q"}"#),
+        ));
+        m.apply(Msg::Event(
+            0,
+            event(r#"{"_tag":"MessageDelta","roomId":"r1","messageId":"A","delta":" there"}"#),
+        ));
+        let live = &m.selected_streaming()[0];
+        assert_eq!(live.body, "Hi there");
+        assert_eq!(live.reply_to.as_ref().map(|r| r.as_str()), Some("Q"));
     }
 
     #[test]

@@ -31,7 +31,9 @@ fn describe<H: Host>(t: &Theme, idea: &TextEdit, busy: bool, error: Option<&str>
         ButtonKind::Primary,
         !busy && !idea.text.trim().is_empty(),
         Action::Dispatch(Intent::DescribeRoom(idea.text.clone())),
-    );
+    )
+    // Wide enough for "Thinking…" so the label swap keeps the button's size.
+    .min_w(112.0);
     col()
         .key("new-room-describe")
         .w_full()

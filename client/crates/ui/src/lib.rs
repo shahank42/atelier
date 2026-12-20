@@ -6,12 +6,17 @@ use rune::{
     Anim, Color, El, Pixels, Shadow, Spring, SurfaceFit, TextEdit, TextStyle, col, el, row, text,
 };
 use rune_kit::{
-    Badge, BadgeVariant, Button, ButtonVariant, Dialog, Kit, Markdown, SegmentedControl, TextArea,
-    TextInput,
+    Badge, BadgeVariant, Button, ButtonVariant, Dialog, Kit, SegmentedControl, TextArea, TextInput,
 };
 
+pub mod chat;
 pub mod context;
 pub mod icons;
+pub mod inbox;
+pub mod rail;
+pub mod tokens;
+
+use tokens::Tokens;
 
 pub mod space {
     pub const XS: f32 = 4.0;
@@ -25,13 +30,19 @@ pub mod space {
 /// Shared heights so every column lines up: pane headers, list rows.
 pub mod size {
     /// Every pane header (sidebar, room, Agents, Settings) is this tall, so titles share a line.
-    pub const HEADER: f32 = 44.0;
+    pub const HEADER: f32 = 56.0;
     /// Sidebar and list rows.
     pub const ROW: f32 = 38.0;
+    /// Sidebar room rows: a 40 pt tile with a name and a one-line preview.
+    pub const ROOM_ROW: f32 = 56.0;
+    /// Default sidebar width.
+    pub const RAIL: f32 = 272.0;
+    /// Default agents panel width.
+    pub const AGENTS: f32 = 310.0;
     /// Width of the collapsed icon rail on desktop/medium windows.
-    pub const RAIL_COLLAPSED: f32 = 52.0;
+    pub const RAIL_COLLAPSED: f32 = 64.0;
     /// Width cap for the thread and composer, so long lines stay readable.
-    pub const READABLE: f32 = 720.0;
+    pub const READABLE: f32 = 680.0;
     /// The smallest touch target (Compact windows): rows, icon buttons and buttons grow to this.
     pub const TOUCH: f32 = 44.0;
     /// Phone header inset: a 44 pt icon button around a 16 pt icon puts the icon on the 16 pt
@@ -42,21 +53,26 @@ pub mod size {
 mod font {
     use rune::TextStyle;
 
-    pub const TITLE: TextStyle = TextStyle::new(17.0, 600.0);
-    pub const TIMESTAMP: TextStyle = TextStyle::new(11.0, 400.0);
-    pub const AUTHOR: TextStyle = TextStyle::new(15.0, 600.0);
+    pub const TITLE: TextStyle = TextStyle::new(16.0, 600.0);
+    pub const PHONE_TITLE: TextStyle = TextStyle::new(17.0, 600.0);
+    pub const DIALOG_TITLE: TextStyle = TextStyle::new(18.0, 600.0);
+    pub const TIMESTAMP: TextStyle = TextStyle::new(12.0, 400.0);
+    pub const AUTHOR: TextStyle = TextStyle::new(14.0, 600.0);
     pub const MESSAGE: TextStyle = TextStyle::new(15.0, 400.0);
+    pub const ROW: TextStyle = TextStyle::new(14.0, 600.0);
     pub const BODY: TextStyle = TextStyle::new(13.0, 400.0);
+    pub const LINK: TextStyle = TextStyle::new(13.0, 500.0);
     pub const LABEL: TextStyle = TextStyle::new(12.0, 500.0);
     pub const SECTION: TextStyle = TextStyle::new(12.0, 600.0);
 }
 
-const ROW_RADIUS: f32 = 8.0;
+const ROW_RADIUS: f32 = 12.0;
 const PANEL_RADIUS: f32 = 18.0;
-const CARD_RADIUS: f32 = 12.0;
+const CARD_RADIUS: f32 = 14.0;
 
 pub struct Theme {
     kit: Kit,
+    p: Tokens,
     dark: bool,
     size: SizeClass,
     /// System insets in points as [top, right, bottom, left]; only Compact windows pad for them.
@@ -66,29 +82,40 @@ pub struct Theme {
 impl Theme {
     pub fn new(dark: bool, size: SizeClass) -> Self {
         let mut kit = Kit::neutral(dark);
-        let (deep, base, layer, selected) = if dark {
-            (
-                Color::srgb(0x171513),
-                Color::srgb(0x211F1D),
-                Color::srgb(0x2D2A27),
-                Color::srgb(0x403830),
-            )
+        let p = if dark {
+            Tokens::dark()
         } else {
-            (
-                Color::srgb(0xE4E2DD),
-                Color::srgb(0xF6F5F2),
-                Color::srgb(0xFFFFFF),
-                Color::srgb(0xEAE8E3),
-            )
+            Tokens::light()
         };
-        kit.c.page = deep;
-        kit.c.bg_deep = deep;
-        kit.c.bg_base = base;
-        kit.c.layer_01 = layer;
-        kit.c.layer_02 = selected;
+        let c = &mut kit.c;
+        c.page = p.window;
+        c.bg_deep = p.window;
+        c.bg_base = p.panel;
+        c.layer_01 = p.card;
+        c.layer_02 = p.selected;
+        c.layer_03 = p.selected_strong;
+        c.hover = p.raised;
+        c.pressed = p.selected_strong;
+        c.text_base = p.text;
+        c.text_muted = p.muted;
+        c.text_faint = p.faint;
+        c.text_accent = p.accent;
+        c.icon_base = p.text;
+        c.icon_muted = p.muted;
+        c.icon_faint = p.faint;
+        c.border_muted = p.panel_edge;
+        c.border_focus = p.accent;
+        c.bg_accent = p.accent;
+        c.submit_fg = p.on_accent;
+        c.submit_icon = p.on_accent;
+        c.scrim = p.scrim_dark;
+        c.warning.fg = p.working;
+        c.danger.fg = p.failed;
+        c.success.fg = p.done;
         kit.motion = motion();
         Self {
             kit,
+            p,
             dark,
             size,
             safe: [0.0; 4],
@@ -120,24 +147,93 @@ impl Theme {
     }
 }
 
-/// Nothing animates: windows, menus, pages, tabs, rooms and hover or press colours all change
-/// in the frame they are asked for.
+/// Whether interface motion runs. The e2e motion gate sets `ATELIER_NO_MOTION` to judge layout
+/// alone; everyone else gets short hover fades and eased drawer and group changes.
+pub fn motion_on() -> bool {
+    std::env::var_os("ATELIER_NO_MOTION").is_none() && !REDUCED.with(std::cell::Cell::get)
+}
+
+thread_local! {
+    static REDUCED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The system's reduce-motion preference, set by the app each frame: on, every animation the
+/// app asks for lands at once.
+pub fn set_reduced_motion(on: bool) {
+    REDUCED.with(|cell| cell.set(on));
+}
+
+/// A short ease for hover and press colours.
+fn fade() -> Anim {
+    if motion_on() {
+        Anim::from(Spring::new(0.14, 0.0))
+    } else {
+        Anim::INSTANT
+    }
+}
+
+/// Strong ease-out tween for things arriving (0.18 s); instant when motion is off.
+pub fn enter_anim() -> Anim {
+    if motion_on() {
+        Anim::new(rune::Curve::tween(
+            0.18,
+            rune::Easing::cubic(0.23, 1.0, 0.32, 1.0),
+        ))
+    } else {
+        Anim::INSTANT
+    }
+}
+
+/// Quicker ease-in tween for things leaving (0.14 s); instant when motion is off.
+pub fn exit_anim() -> Anim {
+    if motion_on() {
+        Anim::new(rune::Curve::tween(0.14, rune::Easing::EXIT))
+    } else {
+        Anim::INSTANT
+    }
+}
+
+/// A short ease-out (≈180 ms) for strips appearing and leaving; none when motion is off.
+pub fn ease_out() -> Spring {
+    if motion_on() {
+        Spring::new(0.18, 0.0)
+    } else {
+        Spring::NONE
+    }
+}
+
+/// Snappy, no-bounce spring for drawers and folding groups; none when motion is off.
+pub fn ease() -> Spring {
+    if motion_on() {
+        Spring::new(0.26, 0.0)
+    } else {
+        Spring::NONE
+    }
+}
+
+/// Windows, menus, pages and tabs change in the frame they are asked for; hover and press
+/// colours fade briefly.
 fn motion() -> rune_kit::Motion {
     rune_kit::Motion {
         control: Spring::NONE,
         overlay: Spring::NONE,
         disclosure: Spring::NONE,
-        hover: Some((Anim::INSTANT, Anim::INSTANT)),
-        press: Some((Anim::INSTANT, Anim::INSTANT)),
+        hover: Some((fade(), fade())),
+        press: Some((Anim::INSTANT, fade())),
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tone {
     Strong,
+    Body,
+    Secondary,
     Muted,
     Faint,
+    Fainter,
     Danger,
+    Accent,
+    AccentStrong,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -231,10 +327,15 @@ fn hover(t: &Theme) -> Color {
 
 fn tone(t: &Theme, tone: Tone) -> Color {
     match tone {
-        Tone::Strong => t.kit.c.text_base,
-        Tone::Muted => t.kit.c.text_muted,
-        Tone::Faint => t.kit.c.text_faint,
-        Tone::Danger => t.kit.c.danger.fg,
+        Tone::Strong => t.p.text,
+        Tone::Body => t.p.body,
+        Tone::Secondary => t.p.secondary,
+        Tone::Muted => t.p.muted,
+        Tone::Faint => t.p.faint,
+        Tone::Fainter => t.p.fainter,
+        Tone::Danger => t.p.failed,
+        Tone::Accent => t.p.accent,
+        Tone::AccentStrong => t.p.accent_strong,
     }
 }
 
@@ -243,7 +344,7 @@ fn hairline(color: Color) -> Shadow {
         x: 0.0,
         y: 0.0,
         blur: 0.0,
-        spread: 0.5,
+        spread: 1.0,
         color,
         inset: false,
     }
@@ -254,11 +355,31 @@ fn styled(label: impl Into<String>, style: TextStyle, color: Color) -> El {
 }
 
 pub fn title(t: &Theme, label: impl Into<String>) -> El {
-    styled(label, font::TITLE, t.kit.c.text_base)
+    let style = if t.touch() {
+        font::PHONE_TITLE
+    } else {
+        font::TITLE
+    };
+    styled(label, style, t.p.text)
+}
+
+/// A dialog's heading.
+pub fn dialog_title(t: &Theme, label: impl Into<String>) -> El {
+    styled(label, font::DIALOG_TITLE, t.p.text)
+}
+
+/// A pane title that reads as not set yet ("New room").
+pub fn placeholder_title(t: &Theme, label: impl Into<String>) -> El {
+    let style = if t.touch() {
+        font::PHONE_TITLE
+    } else {
+        font::TITLE
+    };
+    styled(label, style, t.p.faint)
 }
 
 pub fn message(t: &Theme, label: impl Into<String>) -> El {
-    styled(label, font::MESSAGE, t.kit.c.text_base).wrap()
+    styled(label, font::MESSAGE, t.p.body).wrap()
 }
 
 pub fn body(t: &Theme, label: impl Into<String>, emphasis: Tone) -> El {
@@ -282,42 +403,37 @@ pub fn section(t: &Theme, label: impl Into<String>) -> El {
 }
 
 pub fn root(t: &Theme, shell: El, layer: Vec<El>) -> El {
-    rune_kit::root(
-        el().w_full()
-            .h_full()
-            .fill(if t.touch() {
-                t.kit.c.bg_base
-            } else {
-                t.kit.c.page
-            })
-            .child(shell),
-        layer,
-    )
-    .motion(Spring::NONE)
-    .instant_changes()
-    .instant_entrances()
-    .hover_motion_within(Anim::INSTANT, Anim::INSTANT)
+    rune_kit::root(el().w_full().h_full().fill(t.p.window).child(shell), layer)
+        .motion(Spring::NONE)
+        .instant_changes()
+        .instant_entrances()
+        .hover_motion_within(fade(), fade())
 }
 
 pub fn panel(t: &Theme, content: El) -> El {
-    let content = content.fill(t.kit.c.bg_base);
+    let content = content.fill(t.p.panel);
     // Phones run edge to edge: no inset card, no rounded corners against the screen edge.
     if t.touch() {
         content
     } else {
-        content
-            .radius(PANEL_RADIUS)
-            .box_shadow(hairline(t.kit.c.border_muted))
+        // The spec's 1 pt panel edge, rgba(255,255,255,0.05), as a real border.
+        content.radius(PANEL_RADIUS).border(1.0, t.p.panel_edge)
     }
 }
 
-/// A pane header: fixed height, centred content, a hairline under it. Callers set the inset.
-pub fn panel_header(t: &Theme, content: El) -> El {
+/// The phone chat panel, at rest or pushed aside by the sidebar: rounded on every corner with the
+/// panel edge, so it reads as a card whenever it moves.
+pub fn pushed_panel(t: &Theme, content: El) -> El {
     content
-        .w_full()
-        .h(size::HEADER)
-        .center_y()
-        .border_sides([0.0, 0.0, 1.0, 0.0], t.kit.c.border_muted)
+        .fill(t.p.panel)
+        .radius(PANEL_RADIUS)
+        .border(1.0, t.p.panel_edge)
+}
+
+/// A pane header: fixed height, centred content, no line. Callers set the inset.
+pub fn panel_header(t: &Theme, content: El) -> El {
+    let _ = t;
+    content.w_full().h(size::HEADER).center_y()
 }
 
 /// The sidebar header: same height as the pane headers, with no line.
@@ -347,11 +463,6 @@ pub fn collapsible_rail(open: bool, width: f32, content: El) -> El {
         .child(col().w_full().min_w(0.0).h_full().min_h(0.0).child(content))
 }
 
-/// Subtle centered divider used in place of section labels when the sidebar is collapsed to an icon rail.
-pub fn rail_divider(t: &Theme) -> El {
-    el().w(20.0).h(1.0).fill(t.kit.c.border_muted)
-}
-
 /// Center pane slot beside the collapsible sidebar: draws the panel surface directly on the
 /// animated frame so its background, border, and clip track the exact width between the left rail
 /// and right panel with zero gap or lag at every frame.
@@ -372,21 +483,22 @@ pub fn animated_main_slot(t: &Theme, content: El) -> El {
     )
 }
 
-/// Rows grouped in one quiet card, separated by hairlines.
+/// Rows grouped as one card: each row its own tile, 2 points apart, the outer corners round.
 pub fn group(t: &Theme, rows: Vec<El>) -> El {
     let last = rows.len().saturating_sub(1);
-    let mut card = col()
-        .w_full()
-        .radius(CARD_RADIUS)
-        .fill(t.kit.c.layer_01)
-        .box_shadow(hairline(t.kit.c.border_muted));
+    let mut card = col().w_full().gap(2.0);
     for (index, item) in rows.into_iter().enumerate() {
-        let item = item.w_full().px(space::LG).py(space::MD);
-        card = card.child(if index == last {
-            item
-        } else {
-            item.border_sides([0.0, 0.0, 1.0, 0.0], t.kit.c.border_muted)
-        });
+        let (top, bottom) = (
+            if index == 0 { CARD_RADIUS } else { 4.0 },
+            if index == last { CARD_RADIUS } else { 4.0 },
+        );
+        card = card.child(
+            item.w_full()
+                .px(space::LG)
+                .py(space::MD)
+                .fill(t.p.card)
+                .clip_corners([top, top, bottom, bottom]),
+        );
     }
     card
 }
@@ -424,69 +536,13 @@ pub fn card(t: &Theme, heading: &str, content: El) -> El {
         .child(content)
 }
 
-pub fn bubble(t: &Theme, content: El) -> El {
-    content
-        .px(space::MD)
-        .py(space::SM)
-        .radius(space::MD)
-        .fill(t.kit.c.layer_02)
-}
-
+/// Height changes (folding groups) ease instead of jumping.
 pub fn disclosure(t: &Theme, content: El) -> El {
-    if t.touch() {
-        content
-    } else {
-        content
-            .animated_changes()
-            .frame_motion(Spring::new(0.19, 0.0))
-    }
-}
-
-pub fn composer(t: &Theme, content: El) -> El {
+    let _ = t;
     content
-        .key("composer-surface")
-        .clip_rounded(16.0)
-        .radius(16.0)
-        .fill(t.kit.c.layer_01)
-        .box_shadow(hairline(t.kit.c.border_muted))
-}
-
-pub fn reply_card<H: Host>(t: &Theme, excerpt: String, clear: Intent) -> El {
-    row()
-        .w_full()
-        .min_w(0.0)
-        .center_y()
-        .gap(space::SM)
-        .pl(space::SM)
-        .pr(space::XS)
-        .py(space::XS)
-        .radius(10.0)
-        .fill(t.kit.c.layer_02)
-        .box_shadow(hairline(t.kit.c.border_muted))
-        .child(
-            el().w(2.5)
-                .h(26.0)
-                .radius(2.0)
-                .fill(t.kit.c.text_muted)
-                .shrink_by(0.0),
-        )
-        .child(
-            col()
-                .grow(1.0)
-                .shrink()
-                .min_w(0.0)
-                .gap(1.0)
-                .child(label(t, "Replying to", Tone::Muted))
-                .child(body(t, excerpt, Tone::Strong).truncate()),
-        )
-        .child(icon_button::<H>(
-            t,
-            "clear-reply",
-            &icons::CLOSE,
-            "Remove quote",
-            true,
-            Action::Dispatch(clear),
-        ))
+        .clip_rounded(0.0)
+        .animated_changes()
+        .frame_motion(ease())
 }
 
 pub fn status(t: &Theme, status: Status) -> El {
@@ -543,111 +599,16 @@ pub fn user_avatar(t: &Theme, name: &str, pixels: Option<&Pixels>, side: f32) ->
         .shrink_by(0.0)
         .center()
         .radius(radius)
-        .fill(t.kit.c.layer_02)
+        .fill(t.p.text)
         .box_shadow(hairline(t.kit.c.border_muted))
-        .child(styled(initial, font::AUTHOR, t.kit.c.text_base).pt(1.0))
-}
-
-/// Circular room/agent avatar: renders the room's icon inside a warm circular badge.
-pub fn room_avatar(t: &Theme, icon: &'static rune::Icon, side: f32) -> El {
-    let radius = side * 0.5;
-    row()
-        .size(side, side)
-        .shrink_by(0.0)
-        .center()
-        .radius(radius)
-        .fill(if t.dark() {
-            Color::srgb(0x60422E)
-        } else {
-            Color::srgb(0xF1DCC5)
-        })
-        .box_shadow(hairline(t.kit.c.border_muted))
-        .child(glyph(t, icon, side * 0.48, Tone::Strong))
-}
-
-/// Shared fields for rendering a Discord-style chat message row.
-pub struct ChatMessage<'a> {
-    pub key: String,
-    pub author_name: &'a str,
-    pub timestamp: &'a str,
-    pub body: String,
-    pub grouped: bool,
-    pub streaming: bool,
-}
-
-const AVATAR_SIZE: f32 = 38.0;
-const AVATAR_GAP: f32 = 14.0;
-
-fn discord_row(t: &Theme, key: String, grouped: bool, leading: El, content: El) -> El {
-    let inset = if t.touch() { space::LG } else { space::XL };
-    row()
-        .key(key)
-        .w_full()
-        .min_w(0.0)
-        .items_start()
-        .gap(AVATAR_GAP)
-        .px(inset)
-        .py(if grouped { 3.0 } else { space::SM })
-        .mt(if grouped { 0.0 } else { space::XS })
-        .child(leading)
-        .child(content)
-}
-
-fn author_header(t: &Theme, name: &str, timestamp: &str) -> El {
-    let mut header =
-        row()
-            .center_y()
-            .gap(space::SM)
-            .child(styled(name, font::AUTHOR, t.kit.c.text_base));
-    if !timestamp.is_empty() {
-        header = header.child(styled(timestamp, font::TIMESTAMP, t.kit.c.text_faint).pt(1.0));
-    }
-    header
-}
-
-fn feed_message(t: &Theme, spec: ChatMessage<'_>, leading: El, body_el: El) -> El {
-    if spec.grouped {
-        return discord_row(
-            t,
-            spec.key,
-            true,
-            el().w(AVATAR_SIZE).shrink_by(0.0),
-            body_el.grow(1.0).shrink().min_w(0.0),
-        );
-    }
-    let content = col()
-        .grow(1.0)
-        .shrink()
-        .min_w(0.0)
-        .gap(5.0)
-        .child(author_header(t, spec.author_name, spec.timestamp))
-        .child(body_el);
-    discord_row(t, spec.key, false, leading.mt(1.0), content)
-}
-
-/// User message in the Discord-style chat feed: circular user PFP, display name + timestamp,
-/// and clean message body (grouped consecutive messages omit the avatar & header).
-pub fn user_message(t: &Theme, spec: ChatMessage<'_>, avatar: Option<&Pixels>) -> El {
-    let body_el = message(t, spec.body.clone());
-    let leading = user_avatar(t, spec.author_name, avatar, AVATAR_SIZE);
-    feed_message(t, spec, leading, body_el)
-}
-
-/// Agent message in the Discord-style chat feed: circular room icon PFP, room name + timestamp,
-/// and full native GPU Markdown body.
-pub fn assistant_message(t: &Theme, spec: ChatMessage<'_>, room_icon: &'static rune::Icon) -> El {
-    let md = Markdown::new(spec.body.clone())
-        .key(format!("{}-md", spec.key))
-        .streaming(spec.streaming)
-        .streaming_motion(false)
-        .windowed(false)
-        .selectable(t.touch())
-        .scroll_wide(true)
-        .build(&t.kit)
-        .w_full()
-        .min_w(0.0);
-    let leading = room_avatar(t, room_icon, AVATAR_SIZE);
-    feed_message(t, spec, leading, md)
+        .child(
+            styled(
+                initial,
+                TextStyle::new((side * 0.4).round(), 700.0),
+                t.p.window,
+            )
+            .pt(1.0),
+        )
 }
 
 /// Attaches a native overlay scroll bar to a vertical scroll viewport.
@@ -710,130 +671,6 @@ pub fn toast_notice<H: Host>(t: &Theme, message: &str, dismiss: Intent, layer: &
             .px(space::LG)
             .child(card),
     );
-}
-
-/// Live working indicator in the chat feed before tokens arrive.
-pub fn thinking_row(t: &Theme, detail: String) -> El {
-    row()
-        .key("thread-thinking")
-        .pl(if t.touch() { space::LG } else { space::XL } + AVATAR_SIZE + AVATAR_GAP)
-        .pr(space::LG)
-        .w_full()
-        .center_y()
-        .gap(space::SM)
-        .py(space::XS)
-        .child(working_dot(t))
-        .child(body(t, detail, Tone::Faint))
-}
-
-pub enum TaskPlace {
-    Panel { show_status: bool },
-    Conversation(String),
-    Draft(String),
-}
-
-pub fn task_row<H: Host>(
-    t: &Theme,
-    task: &client_core::Subagent,
-    selected: bool,
-    place: TaskPlace,
-) -> El {
-    let panel = matches!(place, TaskPlace::Panel { .. });
-    use client_core::SubagentStatus::*;
-    let state = match task.status {
-        Failed | Unknown | NeedsInput => Status::Failed,
-        Working | Pending | Blocked => Status::Working,
-        Done => Status::Done,
-        Cancelled => Status::Idle,
-    };
-    let status = task.status.label();
-    let action = if selected { "Remove" } else { "Attach" };
-    let name = &task.name;
-    let draft = matches!(place, TaskPlace::Draft(_));
-    let compact = matches!(place, TaskPlace::Panel { show_status: false });
-    let mut line = row()
-        .w_full()
-        .min_w(0.0)
-        .center_y()
-        .gap(space::SM)
-        .min_h(if t.touch() { size::TOUCH } else { 34.0 })
-        .px(if panel || draft { space::MD } else { space::SM });
-    if !panel {
-        line = line.child(status_dot(t, state));
-    }
-    line = line.child(
-        styled(
-            name,
-            if draft || (panel && !selected) {
-                font::BODY
-            } else {
-                font::AUTHOR
-            },
-            t.kit.c.text_base,
-        )
-        .truncate()
-        .grow(1.0)
-        .min_w(0.0)
-        .shrink(),
-    );
-    if !compact {
-        line = line.child(label(t, status, Tone::Muted).shrink_by(0.0));
-    }
-    let key = match place {
-        TaskPlace::Panel { .. } => return line.child(status_dot(t, state)),
-        TaskPlace::Draft(key) | TaskPlace::Conversation(key) => key,
-    };
-    if draft {
-        line = line.child(glyph(t, &icons::CLOSE, 14.0, Tone::Muted));
-    }
-    let id = task.id.clone();
-    let row = line
-        .key(key)
-        .radius(if draft { 10.0 } else { ROW_RADIUS })
-        .fill(if draft || selected {
-            t.kit.c.layer_02
-        } else {
-            t.kit.c.layer_01
-        })
-        .hover(hover(t))
-        .press(t.kit.c.pressed)
-        .press_motion(Anim::INSTANT, Anim::INSTANT)
-        .label(format!("{action} {name}, {status}"))
-        .on_press(move |h: &mut H, tx: &mut rune::Tx| {
-            h.dispatch(Intent::ToggleTask(id.clone()));
-            if !h.model().agents_open {
-                tx.focus("composer", false)
-            }
-        });
-    if draft {
-        row.box_shadow(hairline(t.kit.c.border_muted))
-    } else {
-        row
-    }
-}
-
-pub fn message_details(t: &Theme) -> El {
-    let inset = if t.touch() { space::LG } else { space::XL };
-    col()
-        .w_full()
-        .min_w(0.0)
-        .items_start()
-        .gap(space::XS)
-        .pt(space::LG)
-        .pl(inset + AVATAR_SIZE * 0.5)
-        .pr(inset)
-}
-pub fn replyable<H: Host>(t: &Theme, content: El, key: &str, intent: Intent) -> El {
-    swipe_reply::<H>(
-        key,
-        row()
-            .w_full()
-            .min_w(0.0)
-            .items_start()
-            .hover(hover(t))
-            .child(content.shrink().min_w(0.0)),
-        intent,
-    )
 }
 
 #[derive(Clone)]
@@ -957,83 +794,6 @@ pub fn swipe_reply<H: Host>(key: &str, content: El, intent: Intent) -> El {
     el().w_full().min_w(0.0).clip_rounded(0.0).child(inner)
 }
 
-pub fn panel_task<H: Host>(
-    t: &Theme,
-    a: &client_core::Subagent,
-    header: El,
-    body: Option<El>,
-    selected: bool,
-) -> El {
-    let id = a.id.clone();
-    let body_key = format!("subagent-body-{}", id.as_str());
-    let slot = col().key(body_key).w_full().min_w(0.0).clip_rounded(0.0);
-    let slot = if let Some(body) = body {
-        slot.child(body)
-    } else {
-        slot.h(0.0)
-    };
-    col()
-        .key(format!("subagent-{}", id.as_str()))
-        .w_full()
-        .min_w(0.0)
-        .label(format!(
-            "{} {}, {}",
-            if selected { "Remove" } else { "Attach" },
-            a.name,
-            a.status.label()
-        ))
-        .hover(hover(t))
-        .press(t.kit.c.pressed)
-        .on_press(move |h: &mut H| {
-            h.dispatch(Intent::ToggleTask(id.clone()));
-        })
-        .radius(CARD_RADIUS)
-        .clip_rounded(CARD_RADIUS)
-        .fill(t.kit.c.layer_01)
-        .box_shadow(hairline(if selected {
-            t.kit.c.border_strong
-        } else {
-            t.kit.c.border_muted
-        }))
-        .child(header)
-        .child(disclosure(t, slot))
-}
-
-pub fn quote_link<H: Host>(
-    t: &Theme,
-    key: String,
-    author: &str,
-    text: String,
-    target: String,
-) -> El {
-    row()
-        .key(key)
-        .w_full()
-        .min_w(0.0)
-        .gap(space::SM)
-        .center_y()
-        .radius(ROW_RADIUS)
-        .child(
-            el().w(AVATAR_SIZE * 0.5 + AVATAR_GAP - space::SM)
-                .h(11.0)
-                .mt(7.0)
-                .border_sides([1.5, 0.0, 0.0, 1.5], t.kit.c.text_faint),
-        )
-        .hover(hover(t))
-        .press(t.kit.c.pressed)
-        .press_motion(Anim::INSTANT, Anim::INSTANT)
-        .label(format!("Show original: {author} · {text}"))
-        .child(
-            styled(author, font::LABEL, t.kit.c.text_base)
-                .truncate()
-                .shrink(),
-        )
-        .child(label(t, text, Tone::Muted).truncate().shrink())
-        .on_press(move |_: &mut H, tx: &mut rune::Tx| {
-            tx.scroll_center_in("thread", target.clone());
-            tx.live_only();
-        })
-}
 /// Selectable chip for choosing a preset free AI model in Settings.
 pub fn model_chip<H: Host>(
     t: &Theme,
@@ -1075,20 +835,6 @@ pub fn model_chip<H: Host>(
     } else {
         chip
     }
-}
-
-pub fn count_row(t: &Theme, key: &str, name: &str, count: usize) -> El {
-    row()
-        .key(key.to_owned())
-        .w_full()
-        .h(t.row_height())
-        .px(space::SM)
-        .center_y()
-        .justify_between()
-        .radius(ROW_RADIUS)
-        .fill(t.kit.c.layer_02)
-        .child(styled(name, font::BODY, t.kit.c.text_base))
-        .child(styled(count.to_string(), font::LABEL, t.kit.c.text_faint))
 }
 
 pub struct NavRow<'a> {
@@ -1503,6 +1249,10 @@ pub struct SheetSpec<'a> {
     pub edge: SheetEdge,
     /// A fixed panel height in points; `None` fits the content.
     pub height: Option<f32>,
+    /// Bottom sheets: pulled up to nearly the whole screen, over a darker scrim.
+    pub expanded: bool,
+    /// Bottom sheets: what a tap or a drag on the grabber asks for (the other detent).
+    pub grab: Option<Intent>,
 }
 
 /// Width of a right-edge sheet.
@@ -1527,37 +1277,59 @@ pub fn sheet<H: Host>(t: &Theme, spec: SheetSpec<'_>, body: El, layer: &mut Vec<
     let (layer_box, panel) = match spec.edge {
         SheetEdge::Bottom => {
             // Rune has no per-corner radius, so the sheet floats a little above the bottom edge.
-            let [_, _, bottom, _] = t.safe;
-            let grabber = row()
+            let [top, _, bottom, _] = t.safe;
+            let mut grabber = row()
+                .key(format!("{}-grabber", spec.key))
                 .w_full()
+                .h(24.0)
                 .justify_center()
-                .pt(space::SM)
-                .pb(space::XS)
-                .child(el().w(36.0).h(4.0).radius(2.0).fill(t.kit.c.border_strong));
+                .center_y()
+                .child(el().w(36.0).h(4.0).radius(2.0).fill(t.p.selected_strong));
+            if let Some(intent) = spec.grab.clone() {
+                let drag = intent.clone();
+                grabber = grabber
+                    .label("Resize")
+                    .on_press(move |host: &mut H| {
+                        host.dispatch(intent.clone());
+                    })
+                    .on_drag::<H>(move |host, d, _| {
+                        let up = matches!(drag, Intent::SetDetent(client_core::Detent::Full));
+                        if d.phase == rune::Phase::Up
+                            && !d.cancelled()
+                            && (if up { d.dy < -40.0 } else { d.dy > 40.0 })
+                        {
+                            host.dispatch(drag.clone());
+                        }
+                    });
+            }
             let mut card = col()
                 .w_full()
-                .radius(PANEL_RADIUS)
-                .fill(t.kit.c.layer_01)
+                .clip_corners([PANEL_RADIUS, PANEL_RADIUS, 0.0, 0.0])
+                .fill(t.p.panel)
                 .child(grabber)
                 .child(head.pb(space::SM))
-                .child(body.pb(space::LG));
-            if let Some(height) = spec.height {
-                card = card.h(height);
+                .child(body.pb(space::SM + bottom));
+            card = card
+                .key(format!("{}-card", spec.key))
+                .animated_changes()
+                .frame_motion(ease());
+            if spec.expanded {
+                card = card.grow(1.0).min_h(0.0);
+            } else if let Some(height) = spec.height {
+                card = card.h(height + bottom);
             }
             let layer_box = col()
                 .w_full()
                 .h_full()
                 .justify_end()
-                .px(space::SM)
-                .pb(space::SM + bottom);
+                .pt(top + space::XXL + space::LG);
             (layer_box, card)
         }
         SheetEdge::Right => {
             let panel = col()
                 .h_full()
                 .w(SIDE_SHEET_W)
-                .fill(t.kit.c.layer_01)
-                .border_sides([0.0, 0.0, 0.0, 1.0], t.kit.c.border_muted)
+                .fill(t.p.panel)
                 .child(head.pt(space::LG).pb(space::SM))
                 .child(body);
             (row().w_full().h_full().justify_end(), panel)
@@ -1572,13 +1344,123 @@ pub fn sheet<H: Host>(t: &Theme, spec: SheetSpec<'_>, body: El, layer: &mut Vec<
         } else {
             heading
         })
-        .scrim(el().fill(t.kit.c.scrim))
+        .scrim(
+            el().fill(if spec.expanded || spec.edge == SheetEdge::Right {
+                t.p.scrim_dark
+            } else {
+                t.p.scrim_light
+            }),
+        )
         .layer_box(layer_box)
         .content(panel);
     dialog = dialog.on_close(move |host: &mut H| {
         host.dispatch(close.clone());
     });
     dialog.build(layer);
+}
+
+/// − value + in one recessed pill.
+pub fn stepper(t: &Theme, minus: El, value: El, plus: El) -> El {
+    row()
+        .key("stepper")
+        .gap(2.0)
+        .padding(2.0)
+        .center_y()
+        .radius(10.0)
+        .fill(t.p.recessed)
+        .child(minus)
+        .child(value)
+        .child(plus)
+}
+
+/// A two-column dialog (Settings): a recessed nav on the left, a titled page with × on the
+/// right. 760×540, radius 20. Phones get the bottom sheet instead.
+pub fn split_dialog<H: Host>(
+    t: &Theme,
+    spec: DialogSpec<'_>,
+    nav: El,
+    heading: &str,
+    page: El,
+    layer: &mut Vec<El>,
+) {
+    if !spec.open {
+        return;
+    }
+    let close = spec.close.clone();
+    let nav = col()
+        .w(196.0)
+        .shrink_by(0.0)
+        .h_full()
+        .px(space::SM)
+        .pt(space::LG)
+        .gap(2.0)
+        .fill(t.p.nav)
+        .child(
+            styled(spec.title, font::SECTION, t.p.secondary)
+                .px(space::SM)
+                .pb(space::SM),
+        )
+        .child(nav);
+    let head = row()
+        .w_full()
+        .h(size::HEADER)
+        .px(space::XL)
+        .center_y()
+        .child(dialog_title(t, heading).grow(1.0))
+        .child(icon_button::<H>(
+            t,
+            "settings-close",
+            &icons::CLOSE,
+            "Close",
+            true,
+            Action::Dispatch(spec.close.clone()),
+        ));
+    let card = t
+        .kit
+        .elevation
+        .overlay
+        .iter()
+        .rev()
+        .copied()
+        .fold(
+            row()
+                .w(760.0)
+                .h(540.0)
+                .radius(20.0)
+                .clip_rounded(20.0)
+                .fill(t.p.panel)
+                .box_shadow(hairline(t.p.panel_edge)),
+            El::box_shadow,
+        )
+        .child(nav)
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .h_full()
+                .min_h(0.0)
+                .child(head)
+                .child(
+                    col()
+                        .w_full()
+                        .grow(1.0)
+                        .min_h(0.0)
+                        .px(space::XL)
+                        .child(page),
+                ),
+        );
+    rune_kit::headless::Dialog::new(spec.key.to_owned())
+        .open(true)
+        .modal(true)
+        .click_outside(true)
+        .label(spec.title.to_owned())
+        .scrim(el().fill(t.p.scrim_dark))
+        .layer_box(row().w_full().h_full().center())
+        .content(card)
+        .on_close(move |host: &mut H| {
+            host.dispatch(close.clone());
+        })
+        .build(layer);
 }
 
 pub fn dialog<H: Host>(t: &Theme, spec: DialogSpec<'_>, body: El, layer: &mut Vec<El>) {
@@ -1603,6 +1485,8 @@ pub fn dialog_sized<H: Host>(
             close: spec.close,
             edge: SheetEdge::Bottom,
             height,
+            expanded: false,
+            grab: None,
         };
         sheet::<H>(t, sheet_spec, body.px(space::LG), layer);
         return;

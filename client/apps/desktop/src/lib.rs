@@ -4,19 +4,19 @@ use std::cell::Cell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use client_core::{
     Api, Appearance, CloudClient, CloudState, Cmd, Computer, Intent, Link, Model, Msg, NewRoom,
-    Notification, Page, Profile, Screen, Session, SizeClass, ZOOM_LEVELS, configured_url,
-    fetch_bytes, size_class,
+    Notification, Page, Patience, Profile, Screen, Session, SizeClass, Wait, ZOOM_LEVELS,
+    configured_url, fetch_bytes, size_class,
 };
 use rune::prefs::Prefs;
 use rune::{
-    AppSpec, Cx, El, Image, ImageCache, Key, KeyEvent, Pixels, TextEdit, Tx, Waker, col, row,
+    AppSpec, Cx, El, Image, ImageCache, Key, KeyEvent, Pixels, TextEdit, Tx, Waker, col, el, row,
 };
 use ui::{
-    Draft, Host, Theme, animated_main_slot, collapsible_rail, panel, resize_handle, size, space,
+    Draft, Host, Theme, animated_main_slot, collapsible_rail, resize_handle, size, space,
     toast_notice,
 };
 
@@ -57,6 +57,12 @@ pub struct State {
     generation: Arc<AtomicU64>,
     /// The size class the last frame laid out at, read by Escape handling (which gets no `Cx`).
     size: Cell<SizeClass>,
+    /// Phone: how far the chat is pushed right to show the sidebar, live under the finger.
+    push: rune::Live<[f32; 2]>,
+    /// The resting push the last frame asked for, so a frame only springs when it changes.
+    push_rest: Cell<f32>,
+    /// The phone drag's last move (dx, when) and its speed in points per millisecond.
+    push_track: std::rc::Rc<Cell<(f32, std::time::Instant, f32)>>,
 }
 
 impl Default for State {
@@ -113,6 +119,9 @@ impl Default for State {
             prefs,
             generation: Arc::new(AtomicU64::new(0)),
             size: Cell::new(SizeClass::Expanded),
+            push: rune::Live::new([0.0, 0.0]),
+            push_rest: Cell::new(f32::NAN),
+            push_track: std::rc::Rc::new(Cell::new((0.0, std::time::Instant::now(), 0.0))),
         }
     }
 }
@@ -151,6 +160,9 @@ impl State {
             && (self.size.get() == SizeClass::Expanded || self.model.agents_open)
         {
             self.model.mark_seen();
+        }
+        if let Some(wait) = self.model.track_reply() {
+            self.time_reply(wait);
         }
         for cmd in cmds {
             let Some(cmd) = self.local(cmd) else {
@@ -202,6 +214,25 @@ impl State {
                 );
             });
         }
+    }
+
+    /// Reports when an awaited reply has become slow. The model ignores reports for old waits.
+    fn time_reply(&self, wait: Wait) {
+        // "slow,very slow" in milliseconds; the screenshot gallery shortens them.
+        let after = std::env::var("ATELIER_REPLY_WAIT_MS").ok();
+        let (slow, very_slow) = after
+            .as_deref()
+            .and_then(|v| v.split_once(','))
+            .and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))
+            .unwrap_or((8_000, 30_000));
+        let (outbox, waker) = (self.outbox.clone(), self.waker.clone());
+        std::thread::spawn(move || {
+            let start = Instant::now();
+            for (ms, patience) in [(slow, Patience::Slow), (very_slow, Patience::VerySlow)] {
+                std::thread::sleep(Duration::from_millis(ms).saturating_sub(start.elapsed()));
+                Self::deliver(&outbox, waker.as_ref(), Msg::Waited(wait.clone(), patience));
+            }
+        });
     }
 
     /// Cmds this app answers itself, leaving the ones that need the server.
@@ -375,7 +406,7 @@ fn rail_column(state: &State, t: &Theme, width: f32, layer: &mut Vec<El>) -> El 
     collapsible_rail(
         state.model.rail_open,
         width,
-        feature_rooms::rail::<State>(t, &state.model, layer),
+        feature_rooms::rail::<State>(t, &state.model, state.user_avatar(), layer),
     )
 }
 
@@ -420,6 +451,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         Appearance::System => cx.system_dark(),
     };
     cx.zoom(state.model.zoom);
+    ui::set_reduced_motion(cx.system_reduced_motion());
     let (width, _) = cx.window_size();
     let size = size_class(width);
     state.size.set(size);
@@ -430,18 +462,10 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     let page = full_page(state, &t, size);
     let rooms = state.model.page == Page::Rooms;
     let shell = if size == SizeClass::Compact {
-        // Phones show one screen at a time; the rooms list and the room swap in place.
-        let page = match page {
-            Some(page) => page,
-            None if state.model.screen == Screen::Rooms => {
-                feature_rooms::rooms_screen::<State>(&t, &state.model, &mut layer)
-            }
-            None => panel(
-                &t,
-                feature_front_desk::front_desk::<State>(&t, &state.model, &state.composer, size),
-            ),
-        };
-        col().w_full().h_full().min_h(0.0).child(page)
+        match page {
+            Some(page) => col().w_full().h_full().min_h(0.0).child(page),
+            None => phone_shell(state, &t, width, &mut layer),
+        }
     } else {
         let eff_rail_w = state.model.rail_width.min((width - 420.0).max(180.0));
         let rail_taken = if state.model.rail_open {
@@ -511,6 +535,131 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         toast_notice::<State>(&t, notice, Intent::DismissNotice, &mut layer);
     }
     ui::root(&t, shell, layer)
+}
+
+/// Phones: the chat is home. Swiping right (or the room tile) pushes it aside to reveal the
+/// sidebar beneath, old Discord style; the chat keeps a rounded sliver at the right edge.
+fn phone_shell(state: &State, t: &Theme, width: f32, layer: &mut Vec<El>) -> El {
+    let chat = feature_front_desk::front_desk::<State>(
+        t,
+        &state.model,
+        &state.composer,
+        SizeClass::Compact,
+    );
+    let sidebar_w = (width - 56.0).max(240.0);
+    let pushed = state.model.screen == Screen::Rooms;
+    let rest = if pushed { sidebar_w } else { 0.0 };
+    // Spring to the new resting place only when it changes; drags move it directly.
+    if state.push_rest.get() != rest {
+        if state.push_rest.get().is_nan() {
+            state.push.snap([rest, 0.0]);
+        } else {
+            state.push.set([rest, 0.0]);
+        }
+        state.push_rest.set(rest);
+    }
+    let live = state.push.clone();
+    let track = state.push_track.clone();
+    let back = state.model.selected.clone();
+    // The chat is a rounded card on phones whenever it can move, so no square edge shows mid-drag.
+    let content = col().w_full().h_full().min_h(0.0);
+    let surface = ui::pushed_panel(
+        t,
+        if pushed { content.inert() } else { content }.child(chat),
+    );
+    let mut front = col()
+        .key("pushed-chat")
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .live_offset(state.push.smooth_with(ui::ease()))
+        .touch_drag_axis(true)
+        .claims_drag_axis(true)
+        .drag_threshold(10.0)
+        .on_drag::<State>(move |host, d, tx| {
+            let from = if host.model.screen == Screen::Rooms {
+                sidebar_w
+            } else {
+                0.0
+            };
+            let raw = from + d.dx;
+            // Past either end it resists, as swipe-to-reply does, instead of stopping dead.
+            let x = if raw < 0.0 {
+                -24.0 * (1.0 - (raw / 24.0).exp())
+            } else if raw > sidebar_w {
+                sidebar_w + 24.0 * (1.0 - (-(raw - sidebar_w) / 24.0).exp())
+            } else {
+                raw
+            };
+            // Release speed in points per millisecond, from the last two moves.
+            let now = std::time::Instant::now();
+            let (last_x, last_t, speed) = track.get();
+            let ms = now.duration_since(last_t).as_secs_f32() * 1000.0;
+            let speed = if d.phase == rune::Phase::Down || ms <= 0.0 || ms > 80.0 {
+                if d.phase == rune::Phase::Down {
+                    0.0
+                } else {
+                    speed
+                }
+            } else {
+                (d.dx - last_x) / ms
+            };
+            track.set((d.dx, now, speed));
+            if d.phase != rune::Phase::Up {
+                live.snap([x, 0.0]);
+                tx.live_only();
+                return;
+            }
+            // A flick (over 0.11 pt/ms) wins; otherwise past a third of the width opens.
+            let open = !d.cancelled()
+                && if speed.abs() > 0.11 {
+                    speed > 0.0
+                } else {
+                    x > sidebar_w / 3.0
+                };
+            live.set_with_velocity(
+                [if open { sidebar_w } else { 0.0 }, 0.0],
+                [speed * 1000.0, 0.0],
+            );
+            match (open, host.model.selected.clone()) {
+                (true, _) if host.model.screen == Screen::Room => {
+                    host.dispatch(Intent::ShowRooms);
+                }
+                (false, Some(room)) if host.model.screen == Screen::Rooms => {
+                    host.dispatch(Intent::SelectRoom(room));
+                }
+                _ => tx.live_only(),
+            }
+        })
+        .child(surface);
+    if pushed {
+        front = front
+            .label("Back to the chat")
+            .py(space::SM)
+            .on_press(move |host: &mut State| {
+                if let Some(room) = back.clone() {
+                    host.dispatch(Intent::SelectRoom(room));
+                }
+            });
+    }
+    el().w_full()
+        .h_full()
+        .min_h(0.0)
+        .clip_rounded(0.0)
+        .child(
+            col()
+                .absolute(0.0, 0.0)
+                .w(sidebar_w)
+                .h_full()
+                .min_h(0.0)
+                .child(feature_rooms::rooms_screen::<State>(
+                    t,
+                    &state.model,
+                    state.user_avatar(),
+                    layer,
+                )),
+        )
+        .child(front)
 }
 
 /// What Escape closes first. Android Back reaches the app as Escape, so this is also the Back order:
@@ -589,6 +738,14 @@ pub fn spec() -> AppSpec<State> {
         }),
         ("phone-room", |state| {
             state.model.appearance = Appearance::Light;
+            state.model.screen = Screen::Room;
+        }),
+        ("dark-phone-rooms", |state| {
+            state.model.appearance = Appearance::Dark;
+            state.model.screen = Screen::Rooms;
+        }),
+        ("dark-phone-room", |state| {
+            state.model.appearance = Appearance::Dark;
             state.model.screen = Screen::Room;
         }),
         ("account", |state| {

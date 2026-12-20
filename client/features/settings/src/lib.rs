@@ -8,8 +8,7 @@ use rune::{El, Pixels, ScrollSpec, TextEdit, col, row};
 use ui::{
     Action, ButtonKind, DialogSpec, Draft, Host, NavRow, Status, Theme, Tone, body, button,
     dialog_sized, error_line, form_field, group, icon_button, icons, label, model_chip, nav_row,
-    password_field, scroll_area, section, segmented, setting_row, space, status, title,
-    user_avatar,
+    password_field, scroll_area, segmented, setting_row, space, status, title, user_avatar,
 };
 
 const APPEARANCE: &[(Appearance, &str)] = &[
@@ -186,7 +185,6 @@ fn ai_section<H: Host>(
     col()
         .w_full()
         .gap(space::SM)
-        .child(section(t, "Assistant"))
         .child(group(t, vec![status_row, key_row, model_row]))
 }
 
@@ -195,7 +193,7 @@ fn general_section<H: Host>(t: &Theme, model: &Model, size: SizeClass) -> El {
         t,
         size,
         "Appearance",
-        "Choose light or dark colors, or let Atelier match this computer.",
+        "Light, dark, or match this computer",
         segmented::<H, Appearance>(
             t,
             "appearance",
@@ -225,42 +223,21 @@ fn general_section<H: Host>(t: &Theme, model: &Model, size: SizeClass) -> El {
         model.zoom < ZOOM_LEVELS[ZOOM_LEVELS.len() - 1],
         Action::Dispatch(Intent::Zoom(1)),
     );
-    let reset = button::<H>(
-        t,
-        "zoom-reset",
-        "Reset",
-        ButtonKind::Quiet,
-        (model.zoom - 1.0).abs() > f32::EPSILON,
-        Action::Dispatch(Intent::Zoom(0)),
-    );
-    let zoom = if size == SizeClass::Compact {
-        row().w_full().center_y().children(
-            [minus, level, plus, reset].map(|cell| row().grow(1.0).justify_center().child(cell)),
-        )
-    } else {
-        row()
-            .gap(space::XS)
-            .center_y()
-            .child(minus)
-            .child(level)
-            .child(plus)
-            .child(reset)
-    };
+    let zoom = ui::stepper(t, minus, level, plus);
     let zoom_row = setting(
         t,
         size,
-        "Text and display size",
+        "Text size",
         if size == SizeClass::Compact {
-            "Make words and buttons bigger or smaller."
+            "Make words and buttons bigger or smaller"
         } else {
-            "Make words and buttons bigger or smaller. Shortcut: Ctrl and + or −, Ctrl 0 resets."
+            "Ctrl + and Ctrl − also work"
         },
         zoom,
     );
     col()
         .w_full()
         .gap(space::SM)
-        .child(section(t, "Look and feel"))
         .child(group(t, vec![appearance, zoom_row]))
 }
 
@@ -359,7 +336,6 @@ fn profile_section<H: Host>(
     col()
         .w_full()
         .gap(space::SM)
-        .child(section(t, "Your profile"))
         .child(group(t, vec![preview, name_row, avatar_row]))
 }
 
@@ -388,6 +364,20 @@ fn cloud_section<H: Host>(t: &Theme, model: &Model, size: SizeClass) -> El {
                 Action::Dispatch(Intent::OpenAccount),
             ),
         ),
+        CloudState::Error(err) => setting(
+            t,
+            size,
+            "Cloud sync",
+            err,
+            button::<H>(
+                t,
+                "cloud-open",
+                "Try again",
+                ButtonKind::Quiet,
+                true,
+                Action::Dispatch(Intent::OpenAccount),
+            ),
+        ),
         _ => setting(
             t,
             size,
@@ -403,11 +393,7 @@ fn cloud_section<H: Host>(t: &Theme, model: &Model, size: SizeClass) -> El {
             ),
         ),
     };
-    col()
-        .w_full()
-        .gap(space::SM)
-        .child(section(t, "Atelier Cloud"))
-        .child(group(t, vec![row_el]))
+    col().w_full().gap(space::SM).child(group(t, vec![row_el]))
 }
 
 pub struct SettingsDrafts<'a> {
@@ -469,14 +455,7 @@ pub fn mount<H: Host>(
             ))
             .child(col().w_full().grow(1.0).min_h(0.0).child(pane))
     } else {
-        let mut nav = col()
-            .w(196.0)
-            .gap(space::XS)
-            .child(
-                col()
-                    .pb(space::SM)
-                    .child(body(t, "Pick a topic to change.", Tone::Faint)),
-            );
+        let mut nav = col().w_full().gap(2.0);
         let entries = [
             (SettingsTab::General, "General", &icons::SLIDERS),
             (SettingsTab::Profile, "Profile", &icons::USER),
@@ -484,6 +463,8 @@ pub fn mount<H: Host>(
             (SettingsTab::Cloud, "Cloud", &icons::CLOUD),
         ];
         for (value, name, icon) in entries {
+            let errored =
+                value == SettingsTab::Cloud && matches!(model.cloud, CloudState::Error(_));
             nav = nav.child(nav_row::<H>(
                 t,
                 NavRow {
@@ -492,7 +473,7 @@ pub fn mount<H: Host>(
                     name,
                     selected: tab == value,
                     compact: false,
-                    trailing: None,
+                    trailing: errored.then(|| ui::rail::problem_dot(t)),
                     action: Action::Dispatch(Intent::SetSettingsTab(value)),
                 },
             ));
@@ -503,15 +484,15 @@ pub fn mount<H: Host>(
             SettingsTab::Assistant => "Assistant",
             SettingsTab::Cloud => "Cloud",
         };
-        row().w_full().h(540.0).gap(space::LG).child(nav).child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .h_full()
-                .gap(space::MD)
-                .child(title(t, heading))
-                .child(col().w_full().grow(1.0).min_h(0.0).child(pane)),
-        )
+        let spec = DialogSpec {
+            key: "settings-dialog",
+            title: "Settings",
+            description: "",
+            open: model.page == Page::Settings,
+            close: Intent::CloseSettings,
+        };
+        ui::split_dialog::<H>(t, spec, nav, heading, pane, layer);
+        return;
     };
 
     let spec = DialogSpec {

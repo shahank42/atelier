@@ -64,6 +64,13 @@ pub struct Room {
     pub created_at: i64,
 }
 
+impl Room {
+    /// A room the Front Desk has not named yet (made by New room, before the first answer).
+    pub fn unnamed(&self) -> bool {
+        self.purpose.is_empty() && self.name == "New room"
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RoomDraft {

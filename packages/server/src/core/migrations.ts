@@ -5,6 +5,7 @@ import { aiRequestsMigration, aiSettingsMigration, subagentsMigration, tasksMigr
 import { cloudLinkMigration } from "../cloud/table.ts"
 import { skillsMigration } from "../skills/skills.ts"
 import { messagesMigration, repliesMigration } from "../front-desk/table.ts"
+import { preferencesMigration } from "../front-desk/preferences.ts"
 import { roomPinnedMigration, roomPurposeMigration, roomsMigration } from "../rooms/table.ts"
 
 /** Every schema change, in order. The server and the model tests both build their database from it. */
@@ -22,5 +23,6 @@ export const migrations = {
   "0011_dependencies": dependencyMigration,
   "0012_task_briefs": briefMigration,
   "0013_ai_requests": aiRequestsMigration,
-  "0014_skills": skillsMigration
+  "0014_skills": skillsMigration,
+  "0015_preferences": preferencesMigration
 }

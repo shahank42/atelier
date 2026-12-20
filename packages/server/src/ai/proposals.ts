@@ -1,5 +1,6 @@
 import { Schema } from "effect"
 import { Skill, Tool, Toolkit } from "effect/ai"
+import { Style } from "../front-desk/preferences.ts"
 
 const text = (length: number) => Schema.Trimmed.check(Schema.isMinLength(1), Schema.isMaxLength(length))
 const target = { id: text(256), revision: Schema.Int }
@@ -40,6 +41,7 @@ const { tools } = Toolkit.make(
   tool("propose_room_name", Schema.Struct({ name: text(60), purpose: text(280) })),
   tool("clarify", Schema.Struct({ question: text(1000) })),
   tool("needs_input", Schema.Struct({ question: text(1000) })),
+  tool("remember_style", Schema.Struct({ ...Style.fields, forget: Schema.optionalKey(Schema.Boolean) })),
   tool("save_skill", Schema.Struct({ name: skill.name, description: skill.description, instructions: text(12000) })),
   tool("delete_skill", Schema.Struct({ name: skill.name })),
   ReadSkill

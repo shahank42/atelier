@@ -193,13 +193,27 @@ fn readable(content: El) -> El {
 
 fn grouped(messages: &[Message], index: usize) -> bool {
     let entry = &messages[index];
-    entry.reply_to.is_none()
+    (entry.reply_to.is_none() || follows_on(messages, index, entry.author, entry.reply_to.as_ref()))
         && index > 0
         && messages[index - 1].author == entry.author
         && entry
             .created_at
             .saturating_sub(messages[index - 1].created_at)
             <= 300_000
+}
+
+/// The next message of a reply sent as several: same author, answering the same message.
+fn follows_on(
+    messages: &[Message],
+    index: usize,
+    author: Author,
+    reply_to: Option<&MessageId>,
+) -> bool {
+    author == Author::FrontDesk
+        && reply_to.is_some()
+        && index > 0
+        && messages[index - 1].author == author
+        && messages[index - 1].reply_to.as_ref() == reply_to
 }
 
 /// The "replying to" block above the message at `index`. A streaming reply is passed with
@@ -216,6 +230,9 @@ fn quote_row<H: Host>(
     reply_to: Option<&MessageId>,
 ) -> Option<El> {
     let target = reply_to?;
+    if follows_on(messages, index, author, reply_to) {
+        return None;
+    }
     // A reply right under the message it answers needs no quote.
     if author == Author::FrontDesk
         && index > 0

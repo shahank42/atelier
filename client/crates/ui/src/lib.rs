@@ -486,7 +486,9 @@ pub fn animated_main_slot(t: &Theme, content: El) -> El {
             .min_h(0.0)
             .clip_rounded(PANEL_RADIUS)
             .animated_changes()
-            .frame_motion(RAIL_SPRING)
+            // Reflow, not just frame: the chat re-wraps to the width drawn each frame, so it
+            // slides with the rail instead of snapping to its final width first.
+            .reflow_motion(RAIL_SPRING)
             .child(content),
     )
 }

@@ -263,6 +263,8 @@ pub fn rail_brand<H: Host>(t: &Theme, compact: bool) -> El {
         .min_w(0.0)
         .h(size::HEADER)
         .center_y()
+        // Keeps the wordmark past the collapsed width, so none of it peeks out.
+        .gap(space::SM)
         .child(icon_slot(toggle));
     // The wordmark and "+" stay mounted so the slide clips them; inert while collapsed.
     header

@@ -93,6 +93,8 @@ fn agent_row<H: Host>(t: &Theme, model: &Model, a: &Subagent, now: i64) -> El {
     let signal = Signal::of(a.status);
     let detail = match signal {
         Signal::Failed => "Couldn't finish",
+        // The Working group and the spinner already say it.
+        Signal::Working => "",
         // Anything the user needs to read comes from the room, not here.
         _ => a.status.label(),
     };
@@ -170,9 +172,27 @@ fn threads_tab<H: Host>(t: &Theme, model: &Model, folded: bool) -> El {
             open,
             Intent::ToggleGroup(group),
         ));
-        if open {
-            groups.extend(entries.iter().map(|a| agent_row::<H>(t, model, a, now)));
+        // Rows stay mounted when closed: the wrapper's height springs to 0 under a clip, rows
+        // stay anchored at the top, and the header below rides the same spring.
+        let mut rows = col()
+            .key(format!("group-rows-{}", name.to_lowercase()))
+            .w_full()
+            .min_w(0.0)
+            .clip_rounded(0.0)
+            .animated_changes()
+            .frame_motion(ui::ease())
+            .child(
+                col()
+                    .w_full()
+                    .min_w(0.0)
+                    .shrink_by(0.0)
+                    .gap(2.0)
+                    .children(entries.iter().map(|a| agent_row::<H>(t, model, a, now))),
+            );
+        if !open {
+            rows = rows.h(0.0).min_h(0.0).inert();
         }
+        groups.push(rows);
     }
     let pane = pane.child(scroll_area(t, "agents-needs-area", "agents-needs-you", top));
     if groups.is_empty() {
@@ -185,12 +205,18 @@ fn threads_tab<H: Host>(t: &Theme, model: &Model, folded: bool) -> El {
             .px(space::SM)
             .pb(space::SM)
             .pt(space::SM)
+            // The section is pinned to the bottom, so its top edge rides the fold's spring too.
+            .key("agents-groups-area")
+            .animated_changes()
+            .frame_motion(ui::ease())
             .child(
                 col()
                     .key("agents-groups-scroll")
                     .w_full()
                     .min_w(0.0)
                     .max_h(460.0)
+                    .animated_changes()
+                    .frame_motion(ui::ease())
                     .scroll(ScrollSpec::default())
                     .child(ui::disclosure(t, recessed_group(t, groups))),
             ),

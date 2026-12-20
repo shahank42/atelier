@@ -174,6 +174,8 @@ pub enum ServerEvent {
         room_id: RoomId,
         message_id: MessageId,
         delta: String,
+        #[serde(default)]
+        reply_to: Option<MessageId>,
     },
     SubagentUpdated {
         subagent: Subagent,

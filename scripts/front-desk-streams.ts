@@ -54,6 +54,10 @@ export async function captureStreams(api: string, artifacts: string, work: strin
     await shot("first", "quote-b", [a, second], [b, first])
     events.push(message("a", first, 4, "meal"), { _tag: "RoomStatusChanged", roomId, status: "ready" })
     await shot("done", "quote-a", [first, second], [a, b])
+    // One reply sent as two messages: the second follows on, with no quote of its own.
+    events.push(message("eggs", "eggs rice vegetables", 5), message("fried", "Fried rice, easily.", 6, "eggs"),
+      message("leftover", "Especially if that's leftover rice.", 7, "eggs"))
+    await shot("several", "msg-leftover", ["Fried rice, easily.", "Especially if that's leftover rice."], ["quote-leftover"])
   } finally {
     await proxy.stop(true)
   }

@@ -11,7 +11,9 @@ import { migrations } from "../src/core/migrations.ts"
 import { Subagents } from "../src/ai/subagents.ts"
 import { EventBus } from "../src/events/bus.ts"
 import { FrontDesk } from "../src/front-desk/front-desk.ts"
+import { readStyle, rememberStyle, type Style } from "../src/front-desk/preferences.ts"
 import { ReplyWriter } from "../src/front-desk/reply-writer.ts"
+import { SqlClient } from "effect/sql"
 import { Rooms } from "../src/rooms/rooms.ts"
 
 const roomNames = ["Travel", "Home"] as const
@@ -23,7 +25,8 @@ type Act =
   | { op: "pin"; room: RoomName; pinned: boolean }
   | { op: "delete"; room: RoomName }
   | { op: "restart" }
-type Reply = "sent" | "busy" | "gone" | "answered" | "nothing-pending" | "pinned" | "deleted" | "restarted"
+  | { op: "style"; style: Style & { forget?: boolean } }
+type Reply = "sent" | "busy" | "gone" | "answered" | "nothing-pending" | "pinned" | "deleted" | "restarted" | "saved"
 interface Snap {
   rooms: Record<string, { status: Room["status"]; purpose: string; thread: { body: string; id: string; parent: string | null }[]; workingSubagents: number }>
   /** Rooms whose reply is still being written. */
@@ -34,12 +37,13 @@ interface Snap {
   orphanSubagents: number
   /** Front Desk messages that landed while another reply in the same room was mid-stream. */
   interleaved: number
+  style: Style
 }
 
 // The reply writer waits until the test answers, so "working" lasts as long as the test wants.
 class App {
   pending = new Map<string, Deferred.Deferred<void>[]>()
-  runtime!: ManagedRuntime.ManagedRuntime<Rooms | FrontDesk | Subagents | EventBus, never>
+  runtime!: ManagedRuntime.ManagedRuntime<Rooms | FrontDesk | Subagents | EventBus | SqlClient.SqlClient, never>
   ids = new Map<string, RoomId>()
   interleaved = 0
 
@@ -61,6 +65,7 @@ class App {
               if (prompt?.body !== "No") yield* onDelta("…")
               yield* Deferred.await(gate)
               yield* subagents.finish(spawned.id, "done", "Done", `reply from ${room.name}`)
+              if (prompt?.body.startsWith("m")) return "one[[next]]two[[next]]three"
               return { body: "Proposal", setup: new RoomDraft({ name: room.name, purpose: "Accepted" }) }
             })
         })
@@ -74,7 +79,7 @@ class App {
     const layer = FrontDesk.layer.pipe(
       Layer.provide(writer),
       Layer.provideMerge(core),
-      Layer.provide(ConfigProvider.layer(ConfigProvider.fromEnvRecord({ ATELIER_DB: this.db }))),
+      Layer.provide(ConfigProvider.layer(ConfigProvider.fromEnvRecord({ ATELIER_DB: this.db, ATELIER_REPLY_PACE_MS: "0" }))),
       Layer.orDie
     )
     this.runtime = ManagedRuntime.make(layer)
@@ -90,7 +95,8 @@ class App {
         if (event._tag === "MessageAdded" && event.message.author === "front_desk") {
           const streams = open.get(event.message.roomId) ?? new Set()
           streams.delete(event.message.id)
-          if (streams.size) this.interleaved++
+          // Ids of one reply share their first 36 characters; anything else still open is another reply.
+          if ([...streams].some((id) => id.slice(0, 36) !== event.message.id.slice(0, 36))) this.interleaved++
         }
       }
     })))
@@ -105,7 +111,7 @@ class App {
     for (const room of rooms) this.ids.set(room.name, room.id)
   }
 
-  run<A, E>(effect: Effect.Effect<A, E, Rooms | FrontDesk | Subagents | EventBus>) {
+  run<A, E>(effect: Effect.Effect<A, E, Rooms | FrontDesk | Subagents | EventBus | SqlClient.SqlClient>) {
     return this.runtime.runPromise(effect)
   }
 
@@ -116,6 +122,8 @@ class App {
 
 async function actOn(app: App, a: Act): Promise<Reply> {
   switch (a.op) {
+      case "style":
+        return app.run(rememberStyle(a.style).pipe(Effect.as("saved" as const)))
       case "send":
         return app.run(FrontDesk.use((f) => f.send(app.id(a.room), { body: a.body })).pipe(
           Effect.as("sent" as const),
@@ -187,7 +195,7 @@ const atelier = host<App, Act, Reply, Snap>({
     const orphans = (db.query("SELECT count(*) AS n FROM messages WHERE room_id NOT IN (SELECT id FROM rooms)").get() as { n: number }).n
     const orphanSubagents = (db.query("SELECT count(*) AS n FROM subagents WHERE room_id NOT IN (SELECT id FROM rooms)").get() as { n: number }).n
     db.close()
-    return { rooms, pending: [...app.pending.keys()], orphans, orphanSubagents, interleaved: app.interleaved }
+    return { rooms, pending: [...app.pending.keys()], orphans, orphanSubagents, interleaved: app.interleaved, style: await app.run(readStyle) }
   },
   close: (app) => app.runtime.dispose()
 })
@@ -207,7 +215,9 @@ export default test<Act, { sent: number }, { atelier: typeof atelier }>({
       ...roomNames.map((room) => choice<Act>({ op: "pin", room, pinned: true })),
       ...roomNames.map((room) => choice<Act>({ op: "pin", room, pinned: false })),
       ...roomNames.map((room) => choice<Act>({ op: "delete", room })),
-      choice<Act>({ op: "restart" })
+      choice<Act>({ op: "restart" }),
+      choice<Act>({ op: "style", style: { forget: true, length: "short" } }),
+      choice<Act>({ op: "style", style: { forget: true, humor: "none" } })
     ]
   },
   act(w, a) {
@@ -219,14 +229,26 @@ export default test<Act, { sent: number }, { atelier: typeof atelier }>({
     expect(snap.orphans, "no-orphan-messages").toEqual(0)
     expect(snap.orphanSubagents, "no-orphan-subagents").toEqual(0)
     expect(snap.interleaved, "one-reply-speaks-at-a-time").toEqual(0)
+    assert(Object.keys(snap.style).length <= 1, "forgetting-and-saving-is-one-step", JSON.stringify(snap.style))
     for (const name of snap.pending) {
       assert(name in snap.rooms, "working-room-survives", `${name} was deleted while its reply was being written`)
     }
     for (const [name, room] of Object.entries(w.snapshots.atelier.rooms)) {
       const open = new Set<string>()
-      for (const { id, parent } of room.thread) {
+      const bodies = new Map(room.thread.map((m) => [m.id, m.body]))
+      const replies = new Map<string, string[]>()
+      for (const [i, { id, parent, body }] of room.thread.entries()) {
         if (parent === null) open.add(id)
-        else assert(open.delete(parent), "reply-has-unanswered-parent", name)
+        else {
+          // Messages in a row answering the same prompt are one reply.
+          if (room.thread[i - 1]?.parent !== parent) assert(open.delete(parent), "reply-has-unanswered-parent", name)
+          replies.set(parent, [...replies.get(parent) ?? [], body])
+        }
+      }
+      for (const [parent, said] of replies) {
+        if (bodies.get(parent)?.startsWith("m") && said[0] !== "I left the room unchanged because a newer message arrived.") {
+          expect(said, "reply-lands-whole-and-once").toEqual(["one", "two", "three"])
+        }
       }
       const confirmed = room.thread.some((m, i) => m.body === "Yes" && room.thread[i - 1]?.body === "Proposal" &&
         room.thread[i + 1]?.parent === m.id)

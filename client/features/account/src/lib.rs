@@ -102,9 +102,12 @@ fn signed_out<H: Host>(t: &Theme, model: &Model, email: &TextEdit, password: &Te
             Draft::Password,
             Action::Form(|email, password| Intent::SignIn { email, password }),
         ));
-    if let CloudState::Error(reason) = &model.cloud {
-        form = form.child(error_line(t, reason.clone()));
-    }
+    // The error line always holds its row, so a failure pushes the buttons nowhere.
+    let reason = match &model.cloud {
+        CloudState::Error(reason) => reason.as_str(),
+        _ => " ",
+    };
+    form = form.child(error_line(t, reason));
     form = form.child(
         row()
             .gap(space::SM)
@@ -125,7 +128,11 @@ fn signed_out<H: Host>(t: &Theme, model: &Model, email: &TextEdit, password: &Te
                 !busy,
                 Action::Form(|email, password| Intent::SignUp { email, password }),
             ))
-            .child(label(t, if busy { "Signing in…" } else { "" }, Tone::Faint)),
+            .child(label(
+                t,
+                if busy { "Signing in…" } else { " " },
+                Tone::Faint,
+            )),
     );
     card(t, "Sign in", form)
 }
@@ -220,7 +227,7 @@ fn signed_in<H: Host>(t: &Theme, model: &Model, email: &str) -> El {
     col()
         .w_full()
         .gap(space::LG)
+        .child(account)
         .child(computers)
         .child(notifications)
-        .child(account)
 }

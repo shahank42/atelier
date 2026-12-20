@@ -44,9 +44,8 @@ export function captureFrontDesk(work: string, artifacts: string, room: string, 
     seed(tasks, answer, quoted)
     const base = join(dir,id)
     const events: object[] = ["room-0", ...taps].map((key,i) => ({ t: 0.1+i*0.4, type:"tap", key, wait_s:8 }))
-    if (["swipe-reply","escape-reply","short-drag","left-drag","draft-quote","reply-all","remove-quote"].includes(id)) {
-      const dx = id === "short-drag" ? 24 : id === "left-drag" ? -80 : 80
-      events.push({t:0.3,type:"drag",dx,dy:1,dur:0.2,key:"msg-1",wait_s:8})
+    if (["reply","escape-reply","draft-quote","reply-all","remove-quote"].includes(id)) {
+      events.push({t:0.3,type:"tap",key:"reply-answer-button",wait_s:8})
       if (id === "remove-quote") events.push({t:1.0,type:"tap",key:"clear-reply",wait_s:8})
       if (id === "escape-reply") events.push({t:0.9,type:"key",name:"Escape"})
     }
@@ -61,7 +60,6 @@ export function captureFrontDesk(work: string, artifacts: string, room: string, 
     if (tree.warnings.length || readFileSync(base+".png").length<1000) throw Error(id+" invalid capture "+JSON.stringify(tree.warnings))
     for (const text of expected) if (!raw.includes(text)) throw Error(id+" missing "+text)
     if (!quoted && raw.includes("quote-answer")) throw Error(id+" echoed the adjacent prompt")
-    if (id.endsWith("-drag") && raw.includes("clear-reply")) throw Error(id+" selected a reply")
     if (id === "escape-reply" && raw.includes("clear-reply")) throw Error("Escape left the quote open")
     if (id === "needs_input-selected" && (raw.includes("Confirm-t0") || raw.includes("Decline-t0"))) throw Error("A freeform question offered approval")
     cases.push({id,expected})
@@ -85,9 +83,7 @@ export function captureFrontDesk(work: string, artifacts: string, room: string, 
     shot("draft-quote",[meal],["composer-context","Make it vegetarian"])
     shot("reference",[meal],["To Weekly meal plan"],["reference-answer-t0"])
     shot("reply-all",[meal,shopping],["composer-context"])
-    shot("short-drag",[meal],["msg-1"])
-    shot("left-drag",[meal],["msg-1"])
-    shot("swipe-reply",[meal],["clear-reply"])
+    shot("reply",[meal],["clear-reply"])
     shot("escape-reply",[meal],["msg-1"])
     shot("remove-quote",[meal],["msg-1"])
     shot("jump-to-original",[meal],["Show original"],["quote-answer"],"The plan is ready.",true)

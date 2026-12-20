@@ -7,12 +7,6 @@
       "wait_s": 15
     },
     {
-      "t": 0.5,
-      "type": "tap",
-      "key": "msg-0",
-      "wait_s": 10
-    },
-    {
       "t": 0.6,
       "focus_key": "composer",
       "wait_s": 10
@@ -38,7 +32,7 @@
     {
       "t": 2.4,
       "type": "tap",
-      "key": "msg-4",
+      "key": "msg-3",
       "wait_s": 15
     }
   ]

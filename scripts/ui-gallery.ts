@@ -120,7 +120,7 @@ export async function captureRedesign(
     {
       id: "desktop-room-name",
       events: [
-        tap("new-room", 0.4), tap("msg-0", 0.6),
+        tap("new-room", 0.4),
         { t: 0.7, focus_key: "composer", wait_s: 10 },
         { t: 0.8, type: "type", text: "Weekly meal planning and grocery lists for two", every: 0.01 },
         tap("send", 1.4),
@@ -169,10 +169,12 @@ export async function captureRedesign(
     })
     if (run.exitCode !== 0) throw Error(`ui gallery: ${shot.id} exited with ${run.exitCode}`)
     const raw = readFileSync(path + ".json", "utf8")
-    const tree = JSON.parse(raw) as { warnings: Array<unknown> }
+    const tree = JSON.parse(raw) as { warnings: Array<unknown>; elements: Array<{ inert?: boolean }> }
+    // Inert elements are folded away (a closed group keeps its rows mounted so it can animate shut).
+    const shown = JSON.stringify(tree.elements.filter((e) => !e.inert))
     if (tree.warnings.length) throw Error(`ui gallery: ${shot.id} layout warnings ${JSON.stringify(tree.warnings).slice(0, 400)}`)
     for (const text of shot.expected) if (!raw.includes(text)) throw Error(`ui gallery: ${shot.id} is missing "${text}"`)
-    for (const text of shot.absent ?? []) if (raw.includes(text)) throw Error(`ui gallery: ${shot.id} still shows "${text}"`)
+    for (const text of shot.absent ?? []) if (shown.includes(text)) throw Error(`ui gallery: ${shot.id} still shows "${text}"`)
     if (shot.motion) {
       const moving = [0, 1].some((i) => (JSON.parse(readFileSync(`${path}.${i}.json`, "utf8")) as { animating: boolean }).animating)
       if (moving !== shot.motion.moving) throw Error(`ui gallery: ${shot.id} expected ${shot.motion.moving ? "motion" : "no motion"}`)

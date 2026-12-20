@@ -2,7 +2,7 @@
 //! status tiles and icons the chat and agents panel share.
 
 use client_core::Intent;
-use rune::{Anim, Color, El, Pixels, TextStyle, col, el, row};
+use rune::{Color, El, Pixels, TextStyle, col, el, row};
 
 use crate::{
     Action, Host, ROW_RADIUS, Theme, Tone, font, hover, icon_button, icons, size, space, styled,
@@ -128,7 +128,7 @@ pub struct RoomRow<'a> {
     pub working: bool,
     /// The room has no name yet.
     pub unnamed: bool,
-    /// The collapsed rail: the tile alone.
+    /// The collapsed rail: everything but the tile stays laid out, but inert under the slide.
     pub compact: bool,
     pub action: Action,
 }
@@ -142,6 +142,29 @@ pub fn room_row<H: Host>(t: &Theme, spec: RoomRow<'_>) -> El {
         room_tile(t, spec.name, spec.seed, tile_side)
     };
     let action = spec.action;
+    // The highlight is its own layer so it can shrink to a rounded square around the tile when
+    // collapsed, sliding with the rail instead of being cut square by the rail's clip.
+    let fill = if spec.selected {
+        t.p.selected
+    } else {
+        Color::TRANSPARENT
+    };
+    let highlight = el().absolute(0.0, 0.0);
+    let highlight = if spec.compact {
+        highlight.w(size::ROOM_ROW)
+    } else {
+        highlight.w_full()
+    }
+    .h(size::ROOM_ROW)
+    .radius(ROW_RADIUS)
+    .fill(fill)
+    .group_fill(if spec.selected {
+        t.p.selected
+    } else {
+        hover(t)
+    })
+    .animated_changes()
+    .frame_motion(crate::RAIL_SPRING);
     let mut item = row()
         .key(spec.key)
         .w_full()
@@ -151,31 +174,17 @@ pub fn room_row<H: Host>(t: &Theme, spec: RoomRow<'_>) -> El {
         .gap(space::MD)
         .center_y()
         .radius(ROW_RADIUS)
-        .clip_rounded(ROW_RADIUS)
         .label(spec.name.to_owned())
-        .fill(if spec.selected {
-            t.p.selected
-        } else {
-            Color::TRANSPARENT
-        })
-        .hover(if spec.selected {
-            t.p.selected
-        } else {
-            hover(t)
-        })
-        .press(t.p.selected_strong)
-        .press_motion(Anim::INSTANT, Anim::INSTANT)
+        .hover_group_pointer()
         .focus_ring(2.0, 1.0, t.p.accent)
+        .child(highlight)
         .child(tile)
         .on_press(move |host: &mut H| host.perform(&action));
-    if spec.compact {
-        if !t.touch() {
-            item = item
-                .help(spec.name)
-                .help_side(rune::Side::Right)
-                .help_delay(0.08);
-        }
-        return item;
+    if spec.compact && !t.touch() {
+        item = item
+            .help(spec.name)
+            .help_side(rune::Side::Right)
+            .help_delay(0.08);
     }
     let name_ink = if spec.unnamed { t.p.faint } else { t.p.text };
     let mut text = col()
@@ -192,13 +201,21 @@ pub fn room_row<H: Host>(t: &Theme, spec: RoomRow<'_>) -> El {
         };
         text = text.child(styled(first_line(spec.preview), font::BODY, ink).truncate());
     }
-    item = item.child(text);
+    // Always mounted so the slide only clips it; inert while collapsed.
+    item = item.child(inert_if(text, spec.compact));
     if spec.working {
-        item = item.child(crate::rail::status_icon(t, Signal::Working, 14.0));
+        item = item.child(inert_if(
+            status_icon(t, Signal::Working, 14.0),
+            spec.compact,
+        ));
     } else if spec.unread {
-        item = item.child(unread_dot(t));
+        item = item.child(inert_if(unread_dot(t), spec.compact));
     }
     item
+}
+
+fn inert_if(el: El, inert: bool) -> El {
+    if inert { el.inert() } else { el }
 }
 
 /// The accent dot for something new.
@@ -240,66 +257,92 @@ pub fn rail_brand<H: Host>(t: &Theme, compact: bool) -> El {
         true,
         Action::Dispatch(Intent::ToggleRail),
     );
-    let mut header = row()
+    let header = row()
         .key("rail-header")
         .w_full()
         .min_w(0.0)
         .h(size::HEADER)
         .center_y()
-        .gap(2.0)
-        .px(space::XS)
-        .child(toggle);
-    if compact {
-        return header.justify_center();
-    }
-    header = header
-        .child(
+        // Keeps the wordmark past the collapsed width, so none of it peeks out.
+        .gap(space::SM)
+        .child(icon_slot(toggle));
+    // The wordmark and "+" stay mounted so the slide clips them; inert while collapsed.
+    header
+        .child(inert_if(
             styled("Atelier", font::TITLE, t.p.text)
                 .grow(1.0)
                 .shrink()
                 .min_w(0.0),
-        )
-        .child(icon_button::<H>(
-            t,
-            "new-room",
-            &icons::PLUS,
-            "New room",
-            true,
-            Action::Dispatch(Intent::OpenNewRoom),
-        ));
-    header
+            compact,
+        ))
+        .child(inert_if(
+            icon_button::<H>(
+                t,
+                "new-room",
+                &icons::PLUS,
+                "New room",
+                true,
+                Action::Dispatch(Intent::OpenNewRoom),
+            ),
+            compact,
+        ))
 }
 
 /// The sidebar foot: the user's picture and name, and the settings gear.
 pub fn rail_footer<H: Host>(t: &Theme, name: &str, avatar: Option<&Pixels>, compact: bool) -> El {
-    let gear = icon_button::<H>(
-        t,
-        "open-settings",
-        &icons::SETTINGS,
-        "Settings",
-        true,
-        Action::Dispatch(Intent::OpenSettings),
-    );
-    if compact {
-        return col().w_full().center_y().gap(space::SM).child(gear);
-    }
+    // The avatar holds the icon slot in both states; collapsed, it stands in for the gear.
+    let picture = icon_slot(user_avatar(t, name, avatar, 28.0));
+    let picture = if compact {
+        picture
+            .key("avatar-settings")
+            .label("Settings")
+            .on_press(move |h: &mut H| {
+                h.dispatch(Intent::OpenSettings);
+            })
+    } else {
+        picture
+    };
+    // The name and gear stay mounted so the slide clips them; inert while collapsed, and only the
+    // gear keeps one key in both states.
     row()
         .key("rail-footer")
         .w_full()
         .min_w(0.0)
         .h(if t.touch() { size::TOUCH + 8.0 } else { 48.0 })
-        .px(space::SM)
-        .gap(space::SM)
         .center_y()
-        .child(user_avatar(t, name, avatar, 28.0))
-        .child(
+        .gap(space::SM)
+        .pr(space::SM)
+        .child(picture)
+        .child(inert_if(
             styled(name, font::LINK, t.p.secondary)
                 .truncate()
                 .grow(1.0)
                 .shrink()
                 .min_w(0.0),
-        )
-        .child(gear)
+            compact,
+        ))
+        .child(inert_if(
+            icon_button::<H>(
+                t,
+                // A stable key: a changing one remounts the gear and it flies in mid-slide.
+                "open-settings",
+                &icons::SETTINGS,
+                "Settings",
+                true,
+                Action::Dispatch(Intent::OpenSettings),
+            ),
+            compact,
+        ))
+}
+
+/// The rail's icon column: a fixed 56 pt slot (the collapsed rail less its 4 pt insets) that
+/// centres its icon on x = 32 in both states, so the width animation only reveals what is right.
+fn icon_slot(icon: El) -> El {
+    row()
+        .w(size::RAIL_COLLAPSED - 2.0 * space::XS)
+        .shrink_by(0.0)
+        .center()
+        .child(icon)
 }
 
 /// A muted inline label in a tone, for features that need one word beside a tile.

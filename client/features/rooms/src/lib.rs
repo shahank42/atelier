@@ -10,10 +10,59 @@ use rune::{El, GrowthSpec, Pixels, PointerEvent, PointerPress, ScrollSpec, Sprin
 use ui::rail::{RoomRow, rail_brand, rail_footer, room_row};
 use ui::{Action, Host, Theme, scroll_area, size, space};
 
-fn preview(message: &client_core::Message) -> &str {
-    message
-        .room_proposal()
-        .map_or(&message.body, |draft| &draft.name)
+fn preview(message: &client_core::Message) -> String {
+    plain_line(
+        message
+            .room_proposal()
+            .map_or(&message.body, |draft| &draft.name),
+    )
+}
+
+/// The first non-blank line with markdown syntax removed: heading and list markers, emphasis,
+/// backticks, and `[text](url)` links keep only their text.
+fn plain_line(text: &str) -> String {
+    let line = text
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("");
+    let line = line.trim_start_matches(['#', '>']).trim_start();
+    let line = ["- ", "* ", "+ "]
+        .iter()
+        .find_map(|m| line.strip_prefix(m))
+        .unwrap_or(line);
+    let digits = line.chars().take_while(char::is_ascii_digit).count();
+    let line = match line[digits..].strip_prefix(". ") {
+        Some(rest) if digits > 0 => rest,
+        _ => line,
+    };
+    let chars: Vec<char> = line.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        match chars[i] {
+            '`' | '*' | '~' => {}
+            '_' if chars.get(i + 1) == Some(&'_')
+                || i == 0
+                || !chars[i - 1].is_alphanumeric()
+                || chars.get(i + 1).is_none_or(|c| !c.is_alphanumeric()) => {}
+            '!' if chars.get(i + 1) == Some(&'[') => {}
+            '[' => {
+                let rest: String = chars[i + 1..].iter().collect();
+                if let Some(close) = rest.find("](")
+                    && let Some(end) = rest[close..].find(')')
+                {
+                    out.push_str(&rest[..close]);
+                    i += 1 + rest[..close + end].chars().count() + 1;
+                    continue;
+                }
+                out.push('[');
+            }
+            c => out.push(c),
+        }
+        i += 1;
+    }
+    out
 }
 
 /// Virtualized room list with overlay scroll bar.
@@ -38,7 +87,7 @@ fn room_rows<H: Host>(t: &Theme, model: &Model, layer: &mut Vec<El>, compact: bo
                 model.unread.contains(&room.id),
                 model
                     .last_message(&room.id)
-                    .map_or_else(|| room.purpose.clone(), |m| preview(m).to_owned()),
+                    .map_or_else(|| room.purpose.clone(), preview),
             )
         })
         .collect();
@@ -78,7 +127,7 @@ fn room_rows<H: Host>(t: &Theme, model: &Model, layer: &mut Vec<El>, compact: bo
                 };
                 let preview = m
                     .last_message(&room.id)
-                    .map_or(room.purpose.as_str(), preview);
+                    .map_or_else(|| plain_line(&room.purpose), preview);
                 let secondary_id = room.id.clone();
                 let hold_id = room.id.clone();
                 room_row::<H>(
@@ -87,7 +136,7 @@ fn room_rows<H: Host>(t: &Theme, model: &Model, layer: &mut Vec<El>, compact: bo
                         key: format!("room-{index}"),
                         name: &room.name,
                         seed: room.id.as_str(),
-                        preview,
+                        preview: &preview,
                         selected: m.selected.as_ref() == Some(&room.id),
                         unread: m.unread.contains(&room.id),
                         working: room.status == RoomStatus::Working,
@@ -154,4 +203,26 @@ pub fn rooms_screen<H: Host>(
         .child(rail_brand::<H>(t, false))
         .child(room_rows::<H>(t, model, layer, false))
         .child(rail_footer::<H>(t, model.display_name(), avatar, false))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::plain_line;
+
+    #[test]
+    fn strips_markdown() {
+        assert_eq!(
+            plain_line("**Bottom line up front:** use `x`"),
+            "Bottom line up front: use x"
+        );
+        assert_eq!(plain_line("\n## Title"), "Title");
+        assert_eq!(
+            plain_line("- see [the docs](https://a.b/c_d) now"),
+            "see the docs now"
+        );
+        assert_eq!(
+            plain_line("2. __bold__ and snake_case"),
+            "bold and snake_case"
+        );
+    }
 }

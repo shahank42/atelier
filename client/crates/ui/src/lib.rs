@@ -457,10 +457,18 @@ pub fn collapsible_rail(open: bool, width: f32, content: El) -> El {
         .shrink_by(0.0)
         .h_full()
         .min_h(0.0)
-        .clip_rounded(0.0)
+        .clip_x()
         .animated_changes()
         .frame_motion(RAIL_SPRING)
-        .child(col().w_full().min_w(0.0).h_full().min_h(0.0).child(content))
+        // Laid out at the full width always, so the slide only clips; text never reflows.
+        .child(
+            col()
+                .w(width)
+                .shrink_by(0.0)
+                .h_full()
+                .min_h(0.0)
+                .child(content),
+        )
 }
 
 /// Center pane slot beside the collapsible sidebar: draws the panel surface directly on the
@@ -478,7 +486,9 @@ pub fn animated_main_slot(t: &Theme, content: El) -> El {
             .min_h(0.0)
             .clip_rounded(PANEL_RADIUS)
             .animated_changes()
-            .frame_motion(RAIL_SPRING)
+            // Reflow, not just frame: the chat re-wraps to the width drawn each frame, so it
+            // slides with the rail instead of snapping to its final width first.
+            .reflow_motion(RAIL_SPRING)
             .child(content),
     )
 }
@@ -671,127 +681,6 @@ pub fn toast_notice<H: Host>(t: &Theme, message: &str, dismiss: Intent, layer: &
             .px(space::LG)
             .child(card),
     );
-}
-
-#[derive(Clone)]
-struct SwipeState {
-    offset: rune::Live<[f32; 2]>,
-    accum: std::rc::Rc<std::cell::Cell<f32>>,
-    fired: std::rc::Rc<std::cell::Cell<bool>>,
-}
-
-fn swipe_state(key: &str) -> SwipeState {
-    use std::cell::{Cell, RefCell};
-    use std::collections::HashMap;
-    use std::rc::Rc;
-    thread_local! {
-        static STATES: RefCell<HashMap<String, SwipeState>> = RefCell::new(HashMap::new());
-    }
-    STATES.with(|map| {
-        let mut map = map.borrow_mut();
-        if map.len() > 256 {
-            map.clear();
-        }
-        map.entry(key.to_owned())
-            .or_insert_with(|| SwipeState {
-                offset: rune::Live::new([0.0_f32, 0.0]),
-                accum: Rc::new(Cell::new(0.0)),
-                fired: Rc::new(Cell::new(false)),
-            })
-            .clone()
-    })
-}
-
-pub fn swipe_reply<H: Host>(key: &str, content: El, intent: Intent) -> El {
-    let st = swipe_state(key);
-    let offset = st.offset.clone();
-    let wheel_offset = st.offset;
-    let wheel_intent = intent.clone();
-    let wheel_accum = st.accum;
-    let wheel_fired = st.fired;
-    let inner = content
-        .live_offset(offset.smooth_with(Spring::new(0.18, 0.0)))
-        .touch_drag_axis(true)
-        .claims_drag_axis(true)
-        .drag_threshold(8.0)
-        .on_drag::<H>(move |host, d, tx| {
-            let right = d.dx > d.dy.abs();
-            if d.phase == rune::Phase::Up {
-                offset.set([0.0, 0.0]);
-                if !d.cancelled() && right && d.dx >= 56.0 {
-                    host.dispatch(intent.clone());
-                    tx.focus("composer", false);
-                } else {
-                    tx.live_only();
-                }
-            } else {
-                let x = if right {
-                    96.0 * (1.0 - (-d.dx.max(0.0) / 96.0).exp())
-                } else {
-                    0.0
-                };
-                offset.snap([x, 0.0]);
-                tx.live_only();
-            }
-        })
-        .on_wheel::<H>(move |host, ev, tx| {
-            if ev.momentum {
-                if wheel_accum.get() > 0.0 || wheel_fired.get() {
-                    wheel_accum.set(0.0);
-                    wheel_fired.set(false);
-                    wheel_offset.set([0.0, 0.0]);
-                    tx.live_only();
-                }
-                return false;
-            }
-            if ev.phase == rune::GesturePhase::Began {
-                wheel_accum.set(0.0);
-                wheel_fired.set(false);
-            }
-            if ev.phase == rune::GesturePhase::Ended || ev.cancelled {
-                let acc = wheel_accum.replace(0.0);
-                let fired = wheel_fired.replace(false);
-                if acc > 0.0 || fired {
-                    wheel_offset.set([0.0, 0.0]);
-                    if !ev.cancelled && !fired && acc >= 44.0 {
-                        host.dispatch(wheel_intent.clone());
-                        tx.focus("composer", false);
-                    } else {
-                        tx.live_only();
-                    }
-                    return true;
-                }
-                return false;
-            }
-            // Once this gesture has already triggered a reply, ignore remaining movement
-            // so the row springs smoothly back to 0 without snapping back out.
-            if wheel_fired.get() {
-                tx.live_only();
-                return true;
-            }
-            // Horizontal trackpad swipe (ignore vertical scrolls so the thread scrolls normally).
-            if ev.dx.abs() <= ev.dy.abs() && wheel_accum.get() == 0.0 {
-                return false;
-            }
-            let next = (wheel_accum.get() + ev.dx).max(0.0);
-            wheel_accum.set(next);
-            if next >= 56.0 {
-                wheel_fired.set(true);
-                wheel_accum.set(0.0);
-                wheel_offset.set([0.0, 0.0]);
-                host.dispatch(wheel_intent.clone());
-                tx.focus("composer", false);
-            } else if next == 0.0 {
-                wheel_offset.set([0.0, 0.0]);
-                tx.live_only();
-            } else {
-                let x = 96.0 * (1.0 - (-next / 96.0).exp());
-                wheel_offset.snap([x, 0.0]);
-                tx.live_only();
-            }
-            true
-        });
-    el().w_full().min_w(0.0).clip_rounded(0.0).child(inner)
 }
 
 /// Selectable chip for choosing a preset free AI model in Settings.

@@ -11,7 +11,7 @@ export const ServerEvent = Schema.Union([
   Schema.TaggedStruct("RoomDeleted", { roomId: RoomId }),
   Schema.TaggedStruct("RoomStatusChanged", { roomId: RoomId, status: RoomStatus }),
   Schema.TaggedStruct("MessageAdded", { message: Message }),
-  Schema.TaggedStruct("MessageDelta", { roomId: RoomId, messageId: MessageId, delta: Schema.String }),
+  Schema.TaggedStruct("MessageDelta", { roomId: RoomId, messageId: MessageId, delta: Schema.String, replyTo: Schema.optionalKey(MessageId) }),
   Schema.TaggedStruct("SubagentUpdated", { subagent: Subagent }),
   Schema.TaggedStruct("AiSettingsUpdated", { settings: AiSettings })
 ])

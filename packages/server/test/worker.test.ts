@@ -25,7 +25,7 @@ test("workers only publish independently accepted answers and revise at most onc
         const names = tools.map((t) => (t as { function: { name: string } }).function.name)
         expect(JSON.stringify(messages)).not.toContain("Private calendar")
         if (names[0] === "needs_input") {
-          expect(names).toEqual(["needs_input"])
+          expect(names).toEqual(["needs_input", "web_search"])
           if (attempts++) expect(messages.at(-1)?.content).toContain("Remove cheese")
           if (failure === "timeout") throw new DOMException("private details", "TimeoutError")
           return { content: attempts === 1 ? "Cheese" : "Beans", calls: [] }

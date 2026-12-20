@@ -4,7 +4,8 @@ use std::borrow::Cow;
 use std::rc::Rc;
 
 use client_core::{
-    Author, ConnectionState, Intent, Message, Model, ReplyState, RoomStatus, SizeClass, Thread,
+    Author, ConnectionState, Intent, Message, MessageId, Model, ReplyState, RoomStatus, SizeClass,
+    Thread,
 };
 use rune::{El, GrowthSpec, ScrollSpec, Spring, TextEdit, col, el, row};
 use ui::chat::{
@@ -173,22 +174,91 @@ pub(crate) fn room_speaker(model: &Model) -> (&str, Speaker<'_>) {
 
 /// A centred column no wider than the readable width.
 fn readable(content: El) -> El {
-    row()
+    // A column, not a row: rune snaps the frames of a row's children, so the spring below would not run.
+    col()
         .w_full()
         .min_w(0.0)
-        .justify_center()
-        .child(content.w_full().max_w(size::READABLE).min_w(0.0))
+        // align-items: centre, so in a column this centres the list across.
+        .center_y()
+        .child(
+            content
+                .w_full()
+                .max_w(size::READABLE)
+                .min_w(0.0)
+                // Centring uses the pane's target width, so spring the column with the rail.
+                .animated_changes()
+                .frame_motion(ui::RAIL_SPRING),
+        )
 }
 
 fn grouped(messages: &[Message], index: usize) -> bool {
     let entry = &messages[index];
-    entry.reply_to.is_none()
+    (entry.reply_to.is_none() || follows_on(messages, index, entry.author, entry.reply_to.as_ref()))
         && index > 0
         && messages[index - 1].author == entry.author
         && entry
             .created_at
             .saturating_sub(messages[index - 1].created_at)
             <= 300_000
+}
+
+/// The next message of a reply sent as several: same author, answering the same message.
+fn follows_on(
+    messages: &[Message],
+    index: usize,
+    author: Author,
+    reply_to: Option<&MessageId>,
+) -> bool {
+    author == Author::FrontDesk
+        && reply_to.is_some()
+        && index > 0
+        && messages[index - 1].author == author
+        && messages[index - 1].reply_to.as_ref() == reply_to
+}
+
+/// The "replying to" block above the message at `index`. A streaming reply is passed with
+/// `index == messages.len()` so it quotes exactly as its final message will.
+#[allow(clippy::too_many_arguments)]
+fn quote_row<H: Host>(
+    t: &Theme,
+    m: &Model,
+    messages: &[Message],
+    index: usize,
+    avatar: Option<&rune::Pixels>,
+    id: &MessageId,
+    author: Author,
+    reply_to: Option<&MessageId>,
+) -> Option<El> {
+    let target = reply_to?;
+    if follows_on(messages, index, author, reply_to) {
+        return None;
+    }
+    // A reply right under the message it answers needs no quote.
+    if author == Author::FrontDesk
+        && index > 0
+        && &messages[index - 1].id == target
+        && (index < 2 || messages[index - 2].author != Author::You)
+    {
+        return None;
+    }
+    let (room_name, room) = room_speaker(m);
+    Some(match messages.iter().find(|x| &x.id == target) {
+        Some(source) => {
+            let (name, who) = match source.author {
+                Author::You => (m.display_name(), Speaker::You(avatar)),
+                Author::FrontDesk => (room_name, room),
+            };
+            reply_quote::<H>(
+                t,
+                format!("quote-{}", id.as_str()),
+                name,
+                who,
+                excerpt(m, source),
+                format!("msg-{}", target.as_str()),
+            )
+        }
+        None => thread_note(t, "Original message unavailable"),
+    })
 }
 
 fn message_row<H: Host>(
@@ -233,30 +303,17 @@ fn message_row<H: Host>(
     );
     let id = entry.id.as_str();
     let mut item = col().w_full().min_w(0.0).key(format!("msg-{id}"));
-    // A reply right under the message it answers needs no quote.
-    if let Some(target) = &entry.reply_to
-        && !(entry.author == Author::FrontDesk
-            && index > 0
-            && &messages[index - 1].id == target
-            && (index < 2 || messages[index - 2].author != Author::You))
-    {
-        item = item.child(match messages.iter().find(|x| &x.id == target) {
-            Some(source) => {
-                let (name, who) = match source.author {
-                    Author::You => (m.display_name(), Speaker::You(avatar)),
-                    Author::FrontDesk => (room_name, room),
-                };
-                reply_quote::<H>(
-                    t,
-                    format!("quote-{id}"),
-                    name,
-                    who,
-                    excerpt(m, source),
-                    format!("msg-{}", target.as_str()),
-                )
-            }
-            None => thread_note(t, "Original message unavailable"),
-        });
+    if let Some(quote) = quote_row::<H>(
+        t,
+        m,
+        messages,
+        index,
+        avatar,
+        &entry.id,
+        entry.author,
+        entry.reply_to.as_ref(),
+    ) {
+        item = item.child(quote);
     }
     item = item.child(hover_reply::<H>(
         t,
@@ -389,7 +446,13 @@ fn thread_area<H: Host>(t: &Theme, model: &Model, class: SizeClass) -> El {
     let list = col()
         .key("thread-column")
         .w_full()
+        .max_w(size::READABLE)
         .min_w(0.0)
+        // Rows of a virtual list always snap, so the list itself springs to its centre with the rail.
+        // Its presence stays instant, so switching rooms swaps the list at once.
+        .animated_changes()
+        .transition(rune::Transition::none())
+        .frame_motion(ui::RAIL_SPRING)
         .pt(space::MD)
         .pb(space::XL)
         .gap(0.0)
@@ -439,12 +502,11 @@ fn thread_area<H: Host>(t: &Theme, model: &Model, class: SizeClass) -> El {
                     Some(Thread::Ready(msgs)) => msgs,
                     _ => &[],
                 };
-                let row = if index < msgs.len() {
+                if index < msgs.len() {
                     message_row::<H>(t, m, msgs, index, host.user_avatar())
                 } else {
                     tail_row::<H>(t, m, index - msgs.len(), host.user_avatar())
-                };
-                readable(row)
+                }
             },
         )
         .virtual_rows_version(version)
@@ -455,6 +517,8 @@ fn thread_area<H: Host>(t: &Theme, model: &Model, class: SizeClass) -> El {
         .w_full()
         .min_w(0.0)
         .instant_changes()
+        // align-items: centre, so in a column this centres the list across.
+        .center_y()
         .scroll(ScrollSpec::stick_bottom())
         .scroll_anchor()
         .scroll_edge_fade(16.0)
@@ -526,7 +590,25 @@ fn tail_row<H: Host>(t: &Theme, m: &Model, index: usize, avatar: Option<&rune::P
                 speaker: room,
             },
         );
-        return el().w_full().px(ui::chat::inset(t)).child(block);
+        let mut item = col()
+            .w_full()
+            .min_w(0.0)
+            .key(format!("msg-{}", live.id.as_str()));
+        if let Some(Thread::Ready(msgs)) = m.selected_thread()
+            && let Some(quote) = quote_row::<H>(
+                t,
+                m,
+                msgs,
+                msgs.len(),
+                avatar,
+                &live.id,
+                Author::FrontDesk,
+                live.reply_to.as_ref(),
+            )
+        {
+            item = item.child(quote);
+        }
+        return item.child(el().w_full().px(ui::chat::inset(t)).child(block));
     }
     let detail = match m.active_subagent_count() {
         0 => String::new(),

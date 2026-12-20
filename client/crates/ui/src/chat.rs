@@ -115,27 +115,29 @@ pub fn message_block(t: &Theme, spec: ChatMessage<'_>) -> El {
 
 /// The hover area of a message: only the block (not its handoff links) lights up, and a Reply
 /// button floats on its own raised surface just above the block's top-right corner. Touch
-/// screens reply by swiping instead.
+/// screens have no hover, so tapping the block focuses it and focus lights the group instead.
 pub fn hover_reply<H: Host>(t: &Theme, block: El, key: &str, reply: Intent, replying: bool) -> El {
     let inset = inset(t);
     let lit = row()
+        .key(format!("{key}-block"))
+        .focusable(t.touch())
         .w_full()
         .min_w(0.0)
-        .radius(8.0)
-        .hover(if t.touch() {
-            Color::TRANSPARENT
-        } else {
-            t.p.card
-        })
+        // The fill is its own layer behind the text, not `.hover`, so it moves in the same pass
+        // as the text when the column slides; a `.hover` fill trailed it by a frame.
+        .child(
+            el().absolute(0.0, 0.0)
+                .w_full()
+                .h_full()
+                .radius(8.0)
+                .group_fill(if t.touch() {
+                    Color::TRANSPARENT
+                } else {
+                    t.p.card
+                }),
+        )
         .child(block.shrink().min_w(0.0));
-    let swipe = crate::swipe_reply::<H>(
-        key,
-        el().w_full().min_w(0.0).px(inset).child(lit),
-        reply.clone(),
-    );
-    if t.touch() {
-        return swipe;
-    }
+    let lit = el().w_full().min_w(0.0).px(inset).child(lit);
     let button = t
         .kit
         .elevation
@@ -168,8 +170,8 @@ pub fn hover_reply<H: Host>(t: &Theme, block: El, key: &str, reply: Intent, repl
             h.dispatch(reply.clone());
             tx.focus("composer", false);
         });
-    // The hover group spans the block and the floating button, outside the swipe's clip.
-    el().w_full().min_w(0.0).hover_group().child(swipe).child(
+    // The hover group spans the block and the floating button.
+    el().w_full().min_w(0.0).hover_group().child(lit).child(
         row()
             .absolute(0.0, -14.0)
             .w_full()
@@ -207,7 +209,8 @@ pub fn handoff_link<H: Host>(
                 .max_w(260.0),
         )
         .child(status_icon(t, signal, 13.0));
-    if !detail.is_empty() {
+    // The spinner already says it's working; live progress text beside it only churns.
+    if !detail.is_empty() && !matches!(signal, Signal::Working) {
         line = line.child(
             styled(detail, font::BODY, t.p.faint)
                 .truncate()
@@ -293,6 +296,7 @@ pub fn reply_quote<H: Host>(
     target: String,
 ) -> El {
     let curve_left = inset(t) + BLOCK_PAD + AVATAR * 0.5;
+    let spacer = AVATAR * 0.5 + AVATAR_GAP - 6.0;
     row()
         .key(key)
         .w_full()
@@ -305,11 +309,12 @@ pub fn reply_quote<H: Host>(
         .center_y()
         .hover_group()
         .label(format!("Show original: {author} · {snippet}"))
+        // Spacer keeps the tile where it was; the elbow itself is drawn absolutely.
+        .child(el().w(spacer).shrink_by(0.0))
         .child(
-            el().w(AVATAR * 0.5 + AVATAR_GAP - 6.0)
-                .h(10.0)
-                .mt(10.0)
-                .shrink_by(0.0)
+            el().absolute(curve_left - 0.75, 10.25)
+                .w(spacer + 6.0 - 4.0 + 0.75)
+                .h(19.0)
                 .radius(6.0)
                 .border_sides([1.5, 0.0, 0.0, 1.5], t.p.selected_strong),
         )
@@ -664,13 +669,17 @@ pub fn composer_pill(t: &Theme, input: El, send: El) -> El {
 
 /// The composer. Strips (reply, agent, offline) sit on a shelf over the end of the
 /// conversation, so the text box and the message list never move. The shelf keeps its laid-out
-/// size; only its contents fade and slide 6 points inside a clip: a strong ease-out in
+/// size; only its contents fade inside a clip: a strong ease-out in
 /// (0.18 s), a quicker ease-in out (0.14 s). `shown` false keeps the last strips mounted,
 /// invisible and inert, so they can leave.
 pub fn composer_shelf(t: &Theme, strips: Vec<El>, shown: bool, pill: El) -> El {
     const STRIP: f32 = 34.0;
+    // Room for every strip at once; the clip's bottom edge is the composer's top, so a strip that
+    // leaves slides down behind the composer instead of vanishing.
+    const ROOM: f32 = 3.0 * STRIP;
+    let strips = if shown { strips } else { Vec::new() };
     let lift = strips.len() as f32 * STRIP;
-    let has = shown && !strips.is_empty();
+    let has = lift > 0.0;
     let base = col()
         .key("composer-surface")
         .w_full()
@@ -678,36 +687,49 @@ pub fn composer_shelf(t: &Theme, strips: Vec<El>, shown: bool, pill: El) -> El {
         .padding(4.0)
         .clip_corners([0.0, 0.0, 26.0, 26.0])
         .fill(if has { t.p.shelf } else { Color::TRANSPARENT })
-        .child(pill);
-    // Always mounted (empty and hidden when there are no strips) so the first entrance animates.
-    let motion = if has {
-        crate::enter_anim()
-    } else {
-        crate::exit_anim()
-    };
-    let mut inner = col()
-        .key("composer-strips-inner")
-        .w_full()
-        .h_full()
-        .px(4.0)
-        .pt(4.0)
-        .fill(t.p.shelf)
         .animated_changes()
-        .opacity(if has { 1.0 } else { 0.0 })
-        .opacity_motion(motion)
-        .offset(0.0, if has { 0.0 } else { 6.0 })
-        .offset_motion(motion)
-        .children(strips.into_iter().map(|s| s.h(STRIP - 4.0)));
-    if !has {
-        inner = inner.inert();
-    }
-    let shelf = el()
-        .key("composer-strips")
-        .absolute(0.0, -lift)
+        .child(pill);
+    let backdrop = el()
+        .key("composer-strips-backdrop")
+        .absolute(0.0, ROOM - lift)
         .w_full()
         .h(lift)
         .clip_corners([26.0, 26.0, 0.0, 0.0])
-        .child(inner);
+        .fill(t.p.shelf)
+        .animated_changes()
+        .frame_motion(crate::ease());
+    // The strips' column springs up from behind the composer and back down behind it, with the
+    // backdrop; a strip that leaves rides it down, opaque, instead of vanishing. Fixed height, so
+    // only its position moves.
+    let rows = col()
+        .key("composer-strips-inner")
+        .absolute(0.0, ROOM - lift)
+        .w_full()
+        .h(ROOM)
+        .px(4.0)
+        .pt(4.0)
+        .animated_changes()
+        .frame_motion(crate::ease())
+        .children(strips.into_iter().enumerate().map(|(i, s)| {
+            el().key(format!("composer-strip-{i}"))
+                .w_full()
+                .min_w(0.0)
+                .h(STRIP)
+                .pb(4.0)
+                .transition(rune::Transition::asymmetric(
+                    rune::Transition::none(),
+                    rune::Transition::offset(0.0, 0.0).fade_last(0.01),
+                ))
+                .child(s.h(STRIP - 4.0))
+        }));
+    let shelf = el()
+        .key("composer-strips")
+        .absolute(0.0, -ROOM)
+        .w_full()
+        .h(ROOM)
+        .clip_rounded(0.0)
+        .child(backdrop)
+        .child(rows);
     el().w_full().min_w(0.0).child(base).child(shelf)
 }
 

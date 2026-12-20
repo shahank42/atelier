@@ -80,11 +80,11 @@ fn ai_section<H: Host>(
     let gemini = current_model.starts_with("gemini-");
     let key_detail = match &model.ai_settings {
         Some(s) if gemini && s.api_key_configured => "Connected to Google".to_owned(),
-        Some(_) if gemini => "Google isn't set up on your Atelier server yet.".to_owned(),
+        Some(_) if gemini => "Google isn't set up yet".to_owned(),
         Some(s) if s.api_key_configured => {
             format!("Connected to OpenRouter (key ending {})", s.api_key_preview)
         }
-        _ => "Not connected yet. Add an access key below so the assistant can reply.".to_owned(),
+        _ => "Not connected yet".to_owned(),
     };
 
     let status_row = setting(
@@ -106,18 +106,22 @@ fn ai_section<H: Host>(
         && !model.ai_settings_saving
         && (!api_key.text.trim().is_empty() || !ai_model.text.trim().is_empty());
 
-    let mut key_actions = row().gap(space::SM).center_y().child(button::<H>(
-        t,
-        "ai-settings-save",
-        if model.ai_settings_saving {
-            "Saving…"
-        } else {
-            "Save"
-        },
-        ButtonKind::Primary,
-        can_save,
-        Action::AiSettings,
-    ));
+    let mut key_actions = row().gap(space::SM).center_y().child(
+        button::<H>(
+            t,
+            "ai-settings-save",
+            if model.ai_settings_saving {
+                "Saving…"
+            } else {
+                "Save"
+            },
+            ButtonKind::Primary,
+            can_save,
+            Action::AiSettings,
+        )
+        // Wide enough for "Saving…" so Disconnect stays put.
+        .min_w(96.0),
+    );
     if configured && !gemini {
         key_actions = key_actions.child(button::<H>(
             t,
@@ -178,7 +182,7 @@ fn ai_section<H: Host>(
                 .child(body(t, "Choose a brain", Tone::Strong))
                 .child(body(
                     t,
-                    format!("Options that work well. In use now: {current_model}"),
+                    "Options that work well. The highlighted one is in use.",
                     Tone::Faint,
                 )),
         )
@@ -191,9 +195,14 @@ fn ai_section<H: Host>(
             Draft::AiModel,
             Action::AiSettings,
         ));
-    if let Some(err) = &model.ai_settings_notice {
-        model_row = model_row.child(error_line(t, err.clone()));
-    }
+    // Always one line, so a notice never grows the group.
+    model_row = model_row.child(error_line(
+        t,
+        model
+            .ai_settings_notice
+            .clone()
+            .unwrap_or_else(|| " ".to_owned()),
+    ));
 
     col()
         .w_full()
@@ -272,29 +281,31 @@ fn profile_section<H: Host>(
         }
         _ => "Saved on this computer. Sign in to Atelier Cloud to sync across devices.".to_owned(),
     };
-    let mut preview_col = col()
+    let preview_col = col()
         .grow(1.0)
         .shrink()
         .min_w(0.0)
         .gap(space::XS)
         .child(title(t, preview_name))
         .child(body(t, sync_note, Tone::Faint));
+    let mut preview = row()
+        .w_full()
+        .min_h(52.0)
+        .center_y()
+        .gap(space::MD)
+        .child(user_avatar(t, preview_name, avatar, 52.0))
+        .child(preview_col);
+    // Beside the text, not under it, so signing in or out never changes the row's height.
     if matches!(model.cloud, CloudState::SignedOut) {
-        preview_col = preview_col.child(row().pt(space::XS).child(button::<H>(
+        preview = preview.child(button::<H>(
             t,
             "profile-sign-in",
             "Sign in to Atelier Cloud",
             ButtonKind::Quiet,
             true,
             Action::Dispatch(Intent::OpenAccount),
-        )));
+        ));
     }
-    let preview = row()
-        .w_full()
-        .center_y()
-        .gap(space::MD)
-        .child(user_avatar(t, preview_name, avatar, 52.0))
-        .child(preview_col);
     let name_row = col()
         .w_full()
         .gap(space::SM)
@@ -353,59 +364,44 @@ fn profile_section<H: Host>(
 }
 
 fn cloud_section<H: Host>(t: &Theme, model: &Model, size: SizeClass) -> El {
-    let row_el = match &model.cloud {
-        CloudState::Unavailable => col()
-            .w_full()
-            .gap(space::XS)
-            .child(body(t, "Not connected in this run", Tone::Strong))
-            .child(body(
-                t,
-                "Set CONVEX_URL or ATELIER_CLOUD_URL in packages/convex/.env.local and restart Atelier to sign in and sync your profile and computers.",
-                Tone::Faint,
-            )),
-        CloudState::SignedIn { email } => setting(
-            t,
-            size,
-            "Signed in",
-            email,
-            button::<H>(
-                t,
-                "cloud-open",
-                "Manage account",
-                ButtonKind::Quiet,
-                true,
-                Action::Dispatch(Intent::OpenAccount),
-            ),
+    // One frame for every state: same name, one-line detail, one button. Only text and button change.
+    let (detail, label, kind, enabled) = match &model.cloud {
+        CloudState::Unavailable => (
+            "Not set up on this computer",
+            "Sign in",
+            ButtonKind::Primary,
+            false,
         ),
-        CloudState::Error(err) => setting(
-            t,
-            size,
-            "Cloud sync",
-            err,
-            button::<H>(
-                t,
-                "cloud-open",
-                "Try again",
-                ButtonKind::Quiet,
-                true,
-                Action::Dispatch(Intent::OpenAccount),
-            ),
+        CloudState::SignedIn { email } => {
+            (email.as_str(), "Manage account", ButtonKind::Quiet, true)
+        }
+        CloudState::Error(_) => (
+            "Couldn't reach Atelier Cloud",
+            "Try again",
+            ButtonKind::Quiet,
+            true,
         ),
-        _ => setting(
-            t,
-            size,
-            "Atelier Cloud account",
-            "Sign in or create an account to sync your profile and reach your rooms from other devices.",
-            button::<H>(
-                t,
-                "cloud-open",
-                "Sign in",
-                ButtonKind::Primary,
-                true,
-                Action::Dispatch(Intent::OpenAccount),
-            ),
+        _ => (
+            "Sync your profile across devices",
+            "Sign in",
+            ButtonKind::Primary,
+            true,
         ),
     };
+    let row_el = setting(
+        t,
+        size,
+        "Atelier Cloud",
+        detail,
+        button::<H>(
+            t,
+            "cloud-open",
+            label,
+            kind,
+            enabled,
+            Action::Dispatch(Intent::OpenAccount),
+        ),
+    );
     col().w_full().gap(space::SM).child(group(t, vec![row_el]))
 }
 

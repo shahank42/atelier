@@ -32,8 +32,8 @@ const draftName = (idea: string) =>
     .trim() || "New room"
 
 const draftPurpose = (idea: string) => {
-  const trimmed = cap(idea.trim(), 280)
-  return trimmed.charAt(0).toUpperCase() + trimmed.slice(1)
+  const trimmed = idea.trim()
+  return cap(trimmed.charAt(0).toUpperCase() + trimmed.slice(1), 280).trimEnd()
 }
 
 export class RoomDrafter extends Context.Service<RoomDrafter, {

@@ -111,3 +111,46 @@ pub static USER: Icon = lucide(
         r#"<path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>"#
     ),
 );
+pub static SPINNER: Icon = lucide(
+    "atelier-spinner",
+    stroke!(r#"<path d="M21 12a9 9 0 1 1-6.22-8.56"/>"#),
+);
+pub static CHECK: Icon = lucide("atelier-check", stroke!(r#"<path d="M20 6L9 17l-5-5"/>"#));
+pub static ALERT: Icon = lucide(
+    "atelier-alert",
+    stroke!(r#"<path d="M12 6v7M12 17.5h.01"/>"#),
+);
+pub static QUESTION: Icon = lucide(
+    "atelier-question",
+    stroke!(r#"<path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3M12 17h.01"/>"#),
+);
+pub static REPLY: Icon = lucide(
+    "atelier-reply",
+    stroke!(r#"<path d="M9 17l-5-5 5-5"/><path d="M20 18v-2a4 4 0 0 0-4-4H4"/>"#),
+);
+pub static HANDOFF: Icon = lucide(
+    "atelier-handoff",
+    stroke!(r#"<path d="M15 10l5 5-5 5"/><path d="M4 4v7a4 4 0 0 0 4 4h12"/>"#),
+);
+pub static WIFI_OFF: Icon = lucide(
+    "atelier-wifi-off",
+    stroke!(
+        r#"<path d="M12 20h.01M8.5 16.43a5 5 0 0 1 7 0M5 12.86a10 10 0 0 1 5.17-2.69M19 12.86a10 10 0 0 0-2.01-1.52M2 8.82a15 15 0 0 1 4.18-2.65M22 8.82a15 15 0 0 0-11.29-3.76M2 2l20 20"/>"#
+    ),
+);
+pub static CLOCK: Icon = lucide(
+    "atelier-clock",
+    stroke!(r#"<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>"#),
+);
+pub static RETRY: Icon = lucide(
+    "atelier-retry",
+    stroke!(r#"<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/>"#),
+);
+pub static CHEVRON_DOWN: Icon = lucide(
+    "atelier-chevron-down",
+    stroke!(r#"<path d="M6 9l6 6 6-6"/>"#),
+);
+pub static CHEVRON_RIGHT: Icon = lucide(
+    "atelier-chevron-right",
+    stroke!(r#"<path d="M9 6l6 6-6 6"/>"#),
+);

@@ -1,8 +1,13 @@
-import { mkdirSync, mkdtempSync, readFileSync, copyFileSync, writeFileSync } from "node:fs"
+import { captureStreams } from "./front-desk-streams.ts"
+import { captureFrontDesk } from "./front-desk-gallery.ts"
+import { captureRedesign } from "./ui-gallery.ts"
+import { mkdirSync, mkdtempSync, readFileSync, copyFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 const root = join(import.meta.dir, "..")
+// Hover fades and drawer eases are off here: the motion gate judges layout, and pictures stay exact.
+process.env.ATELIER_NO_MOTION = "1"
 const work = mkdtempSync(join(tmpdir(), "atelier-desktop-e2e-"))
 const artifacts = join(root, ".artifacts")
 const port = 4300 + Math.floor(Math.random() * 600)
@@ -13,7 +18,7 @@ const fail = (message: string): never => {
 }
 
 type Room = { id: string; name: string; purpose: string; status: string; pinned: boolean; createdAt: number }
-type Message = { author: string; body: string }
+type Message = { id: string; author: string; body: string; replyTo?: string; setup?: "purpose" | Pick<Room, "name" | "purpose"> }
 
 const listRooms = async (): Promise<Array<Room>> => (await fetch(`${api}/rooms`)).json() as Promise<Array<Room>>
 // The rail's order: pinned rooms first, then the rest, each by creation time.
@@ -57,7 +62,7 @@ try {
   const prefs = join(work, "prefs.json")
   const desktop = (label: string, args: string[]): void => {
     const run = Bun.spawnSync([join(root, "client/target/debug/atelier-desktop"), ...args], {
-      env: { ...process.env, ATELIER_API: api, ATELIER_PREFS: prefs },
+      env: { ...process.env, ATELIER_API: api, ATELIER_PREFS: args.includes("--snap") && args.some(path => path.includes("/front-desk/")) ? join(work,"gallery-prefs.json") : prefs },
       stdio: ["ignore", "inherit", "inherit"]
     })
     if (run.exitCode !== 0) fail(`${label} run exited with ${run.exitCode}`)
@@ -67,7 +72,7 @@ try {
   // Fresh server starts completely empty (no sample/seed rooms).
   if ((await listRooms()).length !== 0) fail("fresh server should start with 0 rooms")
 
-  // New room creates an onboarding room and opens chat; replying configures and names it.
+  // New room creates an onboarding room and opens chat; confirming the proposal names it.
   const shot = join(work, "round-trip.png")
   const tree = join(work, "tree.json")
   desktop("round-trip", ["--script", script("round-trip.json"), "--snap", shot, "--tree", tree])
@@ -77,22 +82,26 @@ try {
   if (garden.status !== "ready") fail(`${garden.name} is ${garden.status}, expected ready`)
   const thread = (await (await fetch(`${api}/rooms/${garden.id}/messages`)).json()) as Array<Message>
   const authors = thread.map((message) => message.author).join(",")
-  if (authors !== "front_desk,you,front_desk" || thread[1]?.body !== "Keep track of the garden") fail(`unexpected thread ${JSON.stringify(thread)}`)
+  const proposal = thread[2]?.setup
+  if (authors !== "front_desk,you,front_desk,you,front_desk" || thread[1]?.body !== garden.purpose ||
+      !proposal || proposal === "purpose" || proposal.name !== garden.name || proposal.purpose !== garden.purpose ||
+      thread[3]?.body !== "Yes" || thread[3].replyTo !== thread[2]?.id) fail(`unexpected thread ${JSON.stringify(thread)}`)
 
-  const greeting = "OpenRouter isn't connected yet. Open Settings (Ctrl+,) to add your OpenRouter API key."
+  const greeting = "What would you like to use this room for?"
   const roundTrip = rendered(tree)
   for (const expected of [
     garden.name,
     "New room",
     "Settings",
-    "Threads",
+    "Agents",
     "Widgets",
-    "No agents running",
+    "Nothing yet",
     greeting,
     "Keep track of the garden"
   ]) {
     if (!roundTrip.texts.has(expected)) fail(`tree is missing "${expected}"`)
   }
+  if (roundTrip.texts.has("Use this")) fail("accepted name still has an active proposal")
   if (roundTrip.warnings.length > 0) fail(`layout warnings: ${JSON.stringify(roundTrip.warnings)}`)
 
   // Create two test rooms for multi-room E2E checks (pin, delete, context menu, phone).
@@ -179,8 +188,8 @@ try {
   phoneStep("phone-room-menu", [...phoneRooms, "--script", script("phone-long-press.json")], [/Delete/])
   phoneStep("phone-settings", [...phoneRooms, "--script", script("phone-settings.json")], ["Settings"])
   phoneStep("phone-settings-back", [...phoneRooms, "--script", script("phone-settings-back.json")], ["New room", "Settings"])
-  phoneStep("phone-agents", [...phoneRooms, "--script", script("phone-agents.json")], ["Threads", "Widgets", "No agents running"])
-  phoneStep("phone-medium-agents", ["--size", "800x900", "--script", script("phone-agents.json")], ["New room", "Threads", "No agents running"])
+  phoneStep("phone-agents", [...phoneRooms, "--script", script("phone-agents.json")], ["Agents", "Widgets", "Nothing yet"])
+  phoneStep("phone-medium-agents", ["--size", "800x900", "--script", script("phone-agents.json")], ["New room", "Agents", "Nothing yet"])
 
   // Motion gate: nothing may move. rune flags the frame a menu, dialog or panel lands in as
   // "animating" even when it lands whole, and its tree reports targets rather than what is drawn,
@@ -290,7 +299,19 @@ try {
   for (const name of ["phone-rooms", "phone-back", "phone-room", "phone-new-room", "phone-room-menu", "phone-settings", "phone-settings-back", "phone-agents", "phone-medium-agents"]) {
     copyFileSync(join(work, `${name}.png`), join(artifacts, `${name}.png`))
   }
+  await captureStreams(api, artifacts, work)
+  const fixture = await fetch(api + "/rooms", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ name: "Home", purpose: "Plan my week" })
+  })
+  if (!fixture.ok) fail("Could not create gallery room")
+  captureFrontDesk(work, artifacts, (await fixture.json() as Room).id, desktop)
+  const screens = await captureRedesign(api, work, artifacts, join(root, "client/target/debug/atelier-desktop"))
+  process.stdout.write(`desktop e2e: ${screens.length} redesign screens at .artifacts/ui/\n`)
   process.stdout.write("desktop e2e: ok (screenshots at .artifacts/desktop-*.png)\n")
 } finally {
   server.kill()
+  await server.exited
+  // Each run writes ~250 MB of frames; keeping them filled /tmp.
+  rmSync(work, { recursive: true, force: true })
 }

@@ -2,12 +2,12 @@ import { Schema } from "effect"
 import { HttpApiEndpoint, HttpApiGroup } from "effect/http-api"
 import { RoomId, RoomNotFound } from "./rooms.ts"
 
-export const DEFAULT_FREE_MODEL = "z-ai/glm-5.3:free"
+export const DEFAULT_MODEL = "meta/muse-ember-1.1"
 
 export const SubagentId = Schema.String.pipe(Schema.brand("SubagentId"))
 export type SubagentId = typeof SubagentId.Type
 
-export const SubagentStatus = Schema.Literals(["working", "done", "failed"])
+export const SubagentStatus = Schema.Literals(["pending", "working", "done", "failed", "blocked", "needs_input", "cancelled", "unknown"])
 export type SubagentStatus = typeof SubagentStatus.Type
 
 export class Subagent extends Schema.Class<Subagent, { readonly brand: unique symbol }>("Subagent")({
@@ -17,6 +17,9 @@ export class Subagent extends Schema.Class<Subagent, { readonly brand: unique sy
   role: Schema.String,
   task: Schema.String,
   status: SubagentStatus,
+  inputKind: Schema.optional(Schema.NullOr(Schema.Literal("approval"))),
+  revision: Schema.optional(Schema.Int),
+  sourceId: Schema.optional(Schema.NullOr(Schema.String)),
   summary: Schema.String,
   output: Schema.String,
   createdAt: Schema.Int,

@@ -1,4 +1,5 @@
-use std::collections::HashMap;
+use crate::{Decision, DecisionAction, References, SubagentId, Submission};
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -29,6 +30,35 @@ pub struct StreamingMessage {
     pub body: String,
 }
 
+// shortcut: the server posts a failed reply as an ordinary message, so its exact text is the only
+// signal; switch to a message status when the protocol has one.
+const UNREACHABLE: &str = "I couldn’t reach the assistant. Check your connection and try again.";
+
+/// Where the selected room's reply stands, as the chat shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReplyState {
+    /// Nothing to wait for, or the reply is already arriving.
+    Idle,
+    Pending,
+    Slow,
+    VerySlow,
+    Failed,
+}
+
+/// How long a reply has been awaited, reported by the app's timer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Patience {
+    Slow,
+    VerySlow,
+}
+
+/// One awaited reply: the room and the message it answers (none for a greeting).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Wait {
+    pub room: RoomId,
+    pub prompt: Option<MessageId>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum NewRoom {
     #[default]
@@ -40,6 +70,16 @@ pub enum NewRoom {
     Drafting,
     /// The room is being created with the draft; the dialog closes on success.
     Saving,
+}
+
+/// How far the phone's agents drawer is pulled up.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Detent {
+    /// About half the screen: what needs the user, the groups folded.
+    #[default]
+    Half,
+    /// Nearly the whole screen, the groups open.
+    Full,
 }
 
 /// Which full page the window shows. Rooms is the normal shell.
@@ -158,6 +198,26 @@ pub enum Intent {
     CloseNewRoom,
     DescribeRoom(String),
     Send(String),
+    AcceptRoomName(MessageId),
+    ToggleTask(SubagentId),
+    Reply(MessageId, Option<SubagentId>),
+    ClearReply,
+    Retry(String),
+    Decide(Decision),
+    ToggleHistory,
+    SetDismissed(SubagentId, bool),
+    /// Makes one agent the composer's target (replacing any reply). Its results reach the user
+    /// through the room's own messages; there is no separate thread screen.
+    TargetTask(SubagentId),
+    /// Clears the composer's agent target.
+    ClearTarget,
+    /// Sends the last message again, after the reply to it failed.
+    ResendLast,
+    /// Folds or unfolds the Working or Settled group in the agents panel.
+    ToggleGroup(TaskGroup),
+    /// Pulls the phone's agents drawer to a detent.
+    SetDetent(Detent),
+
     /// Shows or hides the rooms rail.
     ToggleRail,
     OpenSettings,
@@ -238,7 +298,8 @@ pub enum Msg {
     AiSettingsSaved(Result<AiSettings, ApiError>),
     RoomDrafted(Result<RoomDraft, ApiError>),
     RoomCreated(Result<Room, ApiError>),
-    Sent(Result<Message, ApiError>),
+    Sent(String, Result<Message, ApiError>),
+    Waited(Wait, Patience),
     RoomPinned(Result<Room, ApiError>),
     RoomDeleted(RoomId, Result<(), ApiError>),
     Cloud(CloudMsg),
@@ -261,9 +322,10 @@ pub enum Cmd {
     },
     CreateOnboardingRoom,
     ResetNewRoom,
-    Send(RoomId, String),
+    Send(RoomId, Submission),
     SaveAppearance(Appearance),
     SaveZoom(f32),
+    SaveDismissals,
     /// Rail width and right panel width, in points.
     SaveLayout(f32, f32),
     SaveProfile(Profile),
@@ -279,6 +341,13 @@ pub enum Cmd {
     Relink(Link),
 }
 
+/// The two foldable groups at the foot of the agents panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TaskGroup {
+    Working,
+    Settled,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Model {
     pub connection: ConnectionState,
@@ -287,8 +356,22 @@ pub struct Model {
     pub threads: HashMap<RoomId, Thread>,
     /// Live and completed subagents per room, newest first.
     pub subagents: HashMap<RoomId, Vec<Subagent>>,
+    // Live events can populate a room before its first complete snapshot is requested.
+    pub task_snapshots_requested: HashSet<RoomId>,
     /// In-flight streaming Front Desk reply per room.
-    pub streaming: HashMap<RoomId, StreamingMessage>,
+    pub streaming: HashMap<RoomId, Vec<StreamingMessage>>,
+    /// Your messages that arrived while a reply was still streaming; they join the thread after it.
+    pub held: HashMap<RoomId, Vec<Message>>,
+    /// Replies being timed, at most one per room.
+    pub waiting: HashMap<RoomId, (Option<MessageId>, Option<Patience>)>,
+    pub drafts: HashMap<RoomId, References>,
+    pub sending: HashMap<String, (RoomId, Submission)>,
+    pub failed: Vec<(RoomId, Submission)>,
+    pub history_open: bool,
+    pub dismissed: HashMap<RoomId, HashMap<SubagentId, (Option<u64>, i64)>>,
+    pub seen: HashMap<(RoomId, SubagentId), (Option<u64>, SubagentStatus, i64)>,
+    pub arriving: HashMap<RoomId, Vec<Message>>,
+
     /// Server-persisted OpenRouter settings.
     pub ai_settings: Option<AiSettings>,
     pub ai_settings_saving: bool,
@@ -322,6 +405,12 @@ pub struct Model {
     pub screen: Screen,
     /// Whether the agents panel (or sheet, when narrow) is open.
     pub agents_open: bool,
+    /// How far the phone's agents drawer is pulled up while open.
+    pub detent: Detent,
+    /// Folded state of the agents panel groups: [Working, Settled]; `true` is open.
+    pub groups_open: [bool; 2],
+    /// Rooms with a reply the user has not opened yet.
+    pub unread: HashSet<RoomId>,
     pub cloud: CloudState,
     /// The account's computers, while signed in.
     pub computers: Vec<Computer>,
@@ -339,7 +428,17 @@ impl Default for Model {
             selected: None,
             threads: HashMap::new(),
             subagents: HashMap::new(),
+            task_snapshots_requested: HashSet::new(),
             streaming: HashMap::new(),
+            held: HashMap::new(),
+            waiting: HashMap::new(),
+            drafts: HashMap::new(),
+            sending: HashMap::new(),
+            failed: Vec::new(),
+            history_open: false,
+            dismissed: HashMap::new(),
+            seen: HashMap::new(),
+            arriving: HashMap::new(),
             ai_settings: None,
             ai_settings_saving: false,
             ai_settings_notice: None,
@@ -347,8 +446,8 @@ impl Default for Model {
             appearance: Appearance::System,
             page: Page::Rooms,
             zoom: 1.0,
-            rail_width: 232.0,
-            panel_width: 300.0,
+            rail_width: 272.0,
+            panel_width: 310.0,
             new_room: NewRoom::Closed,
             menu: None,
             menu_section: None,
@@ -360,6 +459,9 @@ impl Default for Model {
             profile: Profile::default(),
             screen: Screen::Room,
             agents_open: false,
+            detent: Detent::Half,
+            groups_open: [true, false],
+            unread: HashSet::new(),
             cloud: CloudState::Unavailable,
             computers: Vec::new(),
             notifications: Vec::new(),
@@ -384,6 +486,18 @@ impl Model {
         self.rooms.iter().find(|room| &room.id == id)
     }
 
+    pub fn room_proposal(&self, id: &MessageId) -> Option<&RoomDraft> {
+        let room = self.selected.as_ref()?;
+        let last = self.last_message(room)?;
+        if last.author != Author::FrontDesk
+            || &last.id != id
+            || self.sending.values().any(|(target, _)| target == room)
+        {
+            return None;
+        }
+        last.room_proposal()
+    }
+
     pub fn selected_thread(&self) -> Option<&Thread> {
         self.threads.get(self.selected.as_ref()?)
     }
@@ -395,10 +509,215 @@ impl Model {
             .map_or(&[], Vec::as_slice)
     }
 
-    pub fn selected_streaming(&self) -> Option<&StreamingMessage> {
-        self.streaming.get(self.selected.as_ref()?)
+    pub fn selected_streaming(&self) -> &[StreamingMessage] {
+        self.selected
+            .as_ref()
+            .and_then(|r| self.streaming.get(r))
+            .map_or(&[], Vec::as_slice)
+    }
+    pub fn selected_held(&self) -> &[Message] {
+        self.selected
+            .as_ref()
+            .and_then(|r| self.held.get(r))
+            .map_or(&[], Vec::as_slice)
+    }
+    pub fn is_failed_reply(&self, message: &Message) -> bool {
+        message.author == Author::FrontDesk && message.body == UNREACHABLE
     }
 
+    pub fn reply_state(&self) -> ReplyState {
+        let Some(room) = self.selected_room() else {
+            return ReplyState::Idle;
+        };
+        let Some(Thread::Ready(messages)) = self.selected_thread() else {
+            return ReplyState::Idle;
+        };
+        let last = messages.last();
+        if last.is_some_and(|m| self.is_failed_reply(m)) {
+            return ReplyState::Failed;
+        }
+        // Offline, the room's status is stale: the reply may never be heard of on this stream.
+        if self.connection != ConnectionState::Online
+            || room.status != RoomStatus::Working
+            || !self.selected_streaming().is_empty()
+            || last.is_some_and(|m| m.author != Author::You)
+        {
+            return ReplyState::Idle;
+        }
+        match self.waiting.get(&room.id) {
+            Some((prompt, patience)) if prompt.as_ref() == last.map(|m| &m.id) => match patience {
+                None => ReplyState::Pending,
+                Some(Patience::Slow) => ReplyState::Slow,
+                Some(Patience::VerySlow) => ReplyState::VerySlow,
+            },
+            _ => ReplyState::Pending,
+        }
+    }
+
+    /// Call after every change. Returns a wait the first time a reply is awaited, to be timed.
+    pub fn track_reply(&mut self) -> Option<Wait> {
+        let room = self.selected.clone()?;
+        match self.reply_state() {
+            ReplyState::Idle | ReplyState::Failed => {
+                self.waiting.remove(&room);
+                None
+            }
+            ReplyState::Pending | ReplyState::Slow | ReplyState::VerySlow => {
+                let prompt = match self.selected_thread() {
+                    Some(Thread::Ready(messages)) => messages.last().map(|m| m.id.clone()),
+                    _ => None,
+                };
+                if self.waiting.get(&room).is_some_and(|w| w.0 == prompt) {
+                    return None;
+                }
+                self.waiting.insert(room.clone(), (prompt.clone(), None));
+                Some(Wait { room, prompt })
+            }
+        }
+    }
+
+    pub fn references(&self) -> Option<&References> {
+        self.selected.as_ref().and_then(|r| self.drafts.get(r))
+    }
+    pub fn task_selected(&self, id: &SubagentId) -> bool {
+        self.references().is_some_and(|d| d.task_ids.contains(id))
+    }
+    pub fn task_groups(&self) -> [Vec<&Subagent>; 4] {
+        use SubagentStatus::*;
+        let mut tasks: Vec<_> = self.selected_subagents().iter().collect();
+        tasks.sort_by_key(|task| std::cmp::Reverse(task.updated_at));
+        let (mut attention, mut working, mut completed, mut history) =
+            (vec![], vec![], vec![], vec![]);
+        for task in tasks {
+            match task.status {
+                _ if self.dismissed(task) => history.push(task),
+                Failed | NeedsInput | Unknown => attention.push(task),
+                Working | Pending | Blocked => working.push(task),
+                Done | Cancelled if completed.len() < 5 => completed.push(task),
+                Done | Cancelled => history.push(task),
+            }
+        }
+        [attention, working, completed, history]
+    }
+
+    /// The agents inbox: what needs the user, what is working, what has settled; newest first.
+    pub fn inbox(&self) -> [Vec<&Subagent>; 3] {
+        use SubagentStatus::*;
+        let mut tasks: Vec<_> = self.selected_subagents().iter().collect();
+        tasks.sort_by_key(|task| std::cmp::Reverse(task.updated_at));
+        let (mut needs, mut working, mut settled) = (vec![], vec![], vec![]);
+        for task in tasks {
+            match task.status {
+                Failed | NeedsInput | Unknown => needs.push(task),
+                Working | Pending | Blocked => working.push(task),
+                Done | Cancelled => settled.push(task),
+            }
+        }
+        [needs, working, settled]
+    }
+
+    /// The agent the composer is talking to, when there is no reply.
+    pub fn target(&self) -> Option<&Subagent> {
+        let d = self.references().filter(|d| d.reply_to.is_none())?;
+        let id = d.task_ids.first()?;
+        self.selected_subagents().iter().find(|a| &a.id == id)
+    }
+
+    /// The tasks `entry` handed off: links show where the Front Desk first delegates, not on
+    /// every later message about the same task.
+    pub fn handoffs<'a>(&self, entry: &'a Message) -> Vec<&'a SubagentId> {
+        if entry.author != Author::FrontDesk {
+            return vec![];
+        }
+        let earlier = match self.threads.get(&entry.room_id) {
+            Some(Thread::Ready(messages)) => messages.as_slice(),
+            _ => &[],
+        };
+        let earlier = earlier
+            .iter()
+            .take_while(|m| m.id != entry.id)
+            .filter(|m| m.author == Author::FrontDesk);
+        entry
+            .task_ids
+            .iter()
+            .filter(|task| !earlier.clone().any(|m| m.task_ids.contains(task)))
+            .collect()
+    }
+
+    /// The room message that reported this agent's work.
+    pub fn report(&self, task: &SubagentId) -> Option<&Message> {
+        match self.selected_thread()? {
+            Thread::Ready(messages) => messages.iter().rev().find(|m| m.task_ids.contains(task)),
+            Thread::Loading => None,
+        }
+    }
+
+    /// The room's newest message, for the sidebar preview.
+    pub fn last_message(&self, room: &RoomId) -> Option<&Message> {
+        match self.threads.get(room)? {
+            Thread::Ready(messages) => messages.last(),
+            Thread::Loading => None,
+        }
+    }
+
+    pub fn dismissed(&self, task: &Subagent) -> bool {
+        matches!(
+            task.status,
+            SubagentStatus::Failed | SubagentStatus::Done | SubagentStatus::Cancelled
+        ) && self
+            .dismissed
+            .get(&task.room_id)
+            .and_then(|rows| rows.get(&task.id))
+            == Some(&(task.revision, task.updated_at))
+    }
+
+    fn attention_stamp(&self, task: &Subagent) -> Option<(Option<u64>, SubagentStatus, i64)> {
+        (task.status.attention() && !self.dismissed(task)).then_some((
+            task.revision,
+            task.status,
+            task.updated_at,
+        ))
+    }
+
+    pub fn unseen(&self) -> bool {
+        self.selected_subagents().iter().any(|a| {
+            self.attention_stamp(a).is_some_and(|stamp| {
+                self.seen.get(&(a.room_id.clone(), a.id.clone())) != Some(&stamp)
+            })
+        })
+    }
+    pub fn mark_seen(&mut self) {
+        if self.right_panel_tab == RightPanelTab::Threads
+            && let Some(room) = &self.selected
+            && let Some(tasks) = self.subagents.get(room)
+        {
+            for a in tasks {
+                if let Some(stamp) = self.attention_stamp(a) {
+                    self.seen.insert((room.clone(), a.id.clone()), stamp);
+                }
+            }
+        }
+    }
+    fn submit(&mut self, room: RoomId, submission: Submission) -> Vec<Cmd> {
+        self.sending.insert(
+            submission.request_id.clone(),
+            (room.clone(), submission.clone()),
+        );
+        vec![Cmd::Send(room, submission)]
+    }
+    fn accepted(&mut self, msg: &Message) {
+        if msg.author == Author::You
+            && let Some(id) = &msg.request_id
+        {
+            self.sending.remove(id);
+            self.failed.retain(|(_, s)| &s.request_id != id);
+        }
+        if let Some(streams) = self.streaming.get_mut(&msg.room_id) {
+            // A reply's "-partial" message takes over the words streamed so far under the reply's id.
+            let early = msg.id.as_str().strip_suffix("-partial");
+            streams.retain(|m| m.id != msg.id && Some(m.id.as_str()) != early);
+        }
+    }
     pub fn active_subagent_count(&self) -> usize {
         self.selected_subagents()
             .iter()
@@ -407,12 +726,8 @@ impl Model {
     }
 
     pub fn can_send(&self) -> bool {
-        self.connection == ConnectionState::Online
-            && self
-                .selected_room()
-                .is_some_and(|room| room.status == RoomStatus::Ready)
+        self.connection == ConnectionState::Online && self.selected_room().is_some()
     }
-
     /// The user's display name in chat: saved profile name, or email local part when signed in,
     /// falling back to "You".
     pub fn display_name(&self) -> &str {
@@ -470,12 +785,219 @@ impl Model {
                 self.new_room = NewRoom::Drafting;
                 vec![Cmd::DraftRoom(idea.to_owned())]
             }
+
+            Intent::SetDismissed(id, dismiss) => {
+                let Some(task) = self.selected_subagents().iter().find(|a| {
+                    a.id == id
+                        && matches!(
+                            a.status,
+                            SubagentStatus::Failed
+                                | SubagentStatus::Done
+                                | SubagentStatus::Cancelled
+                        )
+                }) else {
+                    return Vec::new();
+                };
+                let room = task.room_id.clone();
+                let stamp = (task.revision, task.updated_at);
+                if dismiss {
+                    self.dismissed
+                        .entry(room.clone())
+                        .or_default()
+                        .insert(id.clone(), stamp);
+                } else if let Some(rows) = self.dismissed.get_mut(&room) {
+                    rows.remove(&id);
+                }
+                vec![Cmd::SaveDismissals]
+            }
+            Intent::ToggleHistory => {
+                self.history_open = !self.history_open;
+                Vec::new()
+            }
+            // The reply's own tasks go with it: clearing a reply never leaves an agent target.
+            Intent::ClearReply => {
+                if let Some(d) = self.selected.as_ref().and_then(|r| self.drafts.get_mut(r))
+                    && d.reply_to.take().is_some()
+                {
+                    d.task_ids.clear();
+                }
+                Vec::new()
+            }
+            // The composer talks to one agent at a time, and a target replaces a reply.
+            Intent::ToggleTask(id) => {
+                if let Some(room) = self.selected.clone() {
+                    let valid = self.selected_subagents().iter().any(|t| t.id == id);
+                    let d = self.drafts.entry(room).or_default();
+                    if d.reply_to.is_none() && d.task_ids == [id.clone()] {
+                        d.task_ids.clear()
+                    } else if valid {
+                        d.reply_to = None;
+                        d.task_ids = vec![id]
+                    }
+                }
+                Vec::new()
+            }
+            Intent::TargetTask(id) => {
+                let Some(room) = self.selected.clone() else {
+                    return Vec::new();
+                };
+                if !self.selected_subagents().iter().any(|t| t.id == id) {
+                    return Vec::new();
+                }
+                let d = self.drafts.entry(room).or_default();
+                d.reply_to = None;
+                d.task_ids = vec![id];
+                Vec::new()
+            }
+            Intent::ClearTarget => {
+                if let Some(d) = self.selected.as_ref().and_then(|r| self.drafts.get_mut(r))
+                    && d.reply_to.is_none()
+                {
+                    d.task_ids.clear();
+                }
+                Vec::new()
+            }
+            Intent::ToggleGroup(group) => {
+                let i = match group {
+                    TaskGroup::Working => 0,
+                    TaskGroup::Settled => 1,
+                };
+                self.groups_open[i] = !self.groups_open[i];
+                Vec::new()
+            }
+            Intent::SetDetent(detent) => {
+                self.detent = detent;
+                Vec::new()
+            }
+            Intent::Reply(id, section) => {
+                if let Some(room) = self.selected.clone()
+                    && let Some(Thread::Ready(messages)) = self.selected_thread()
+                    && let Some(msg) = messages.iter().find(|m| m.id == id)
+                {
+                    let tasks = msg.task_ids.clone();
+                    let d = self.drafts.entry(room).or_default();
+                    // A reply replaces any agent target; it carries only the message's own tasks.
+                    d.task_ids.clear();
+                    d.reply_to = Some(id);
+                    for task in tasks {
+                        if section.as_ref().is_none_or(|s| s == &task)
+                            && !d.task_ids.contains(&task)
+                        {
+                            d.task_ids.push(task)
+                        }
+                    }
+                }
+                Vec::new()
+            }
+            Intent::Retry(id) => {
+                if self.can_send()
+                    && let Some(i) = self
+                        .failed
+                        .iter()
+                        .position(|(r, s)| Some(r) == self.selected.as_ref() && s.request_id == id)
+                {
+                    let (room, s) = self.failed.remove(i);
+                    return self.submit(room, s);
+                }
+                Vec::new()
+            }
+            Intent::ResendLast => {
+                if self.can_send()
+                    && self.reply_state() == ReplyState::Failed
+                    && let Some(room) = self.selected.clone()
+                    && !self.sending.values().any(|(r, _)| r == &room)
+                    && let Some(Thread::Ready(messages)) = self.threads.get(&room)
+                    && let Some(last) = messages.iter().rev().find(|m| m.author == Author::You)
+                {
+                    let submission = Submission {
+                        body: last.body.clone(),
+                        request_id: uuid::Uuid::new_v4().to_string(),
+                        references: References {
+                            reply_to: last.reply_to.clone(),
+                            task_ids: last.task_ids.clone(),
+                        },
+                        decision: None,
+                    };
+                    return self.submit(room, submission);
+                }
+                Vec::new()
+            }
+            Intent::Decide(decision) => {
+                if self.can_send()
+                    && let Some(room) = self.selected.clone()
+                    && self.selected_subagents().iter().any(|a| {
+                        a.id == decision.task_id
+                            && a.revision == Some(decision.revision)
+                            && match decision.action {
+                                DecisionAction::Cancel => matches!(
+                                    a.status,
+                                    SubagentStatus::Working
+                                        | SubagentStatus::Pending
+                                        | SubagentStatus::Blocked
+                                ),
+                                _ => a.needs_approval(),
+                            }
+                    })
+                    && !self
+                        .sending
+                        .values()
+                        .chain(&self.failed)
+                        .any(|(r, s)| r == &room && s.decision.as_ref() == Some(&decision))
+                {
+                    return self.submit(
+                        room,
+                        Submission {
+                            body: decision.action.label().into(),
+                            request_id: uuid::Uuid::new_v4().to_string(),
+                            references: References {
+                                task_ids: vec![decision.task_id.clone()],
+                                reply_to: None,
+                            },
+                            decision: Some(decision),
+                        },
+                    );
+                }
+                Vec::new()
+            }
+            Intent::AcceptRoomName(id) => {
+                if self.can_send()
+                    && self.room_proposal(&id).is_some()
+                    && let Some(room) = self.selected.clone()
+                {
+                    return self.submit(
+                        room,
+                        Submission {
+                            body: "Yes".into(),
+                            request_id: uuid::Uuid::new_v4().to_string(),
+                            references: References {
+                                reply_to: Some(id),
+                                task_ids: Vec::new(),
+                            },
+                            decision: None,
+                        },
+                    );
+                }
+                Vec::new()
+            }
             Intent::Send(body) => {
                 let body = body.trim();
-                match (&self.selected, self.can_send() && !body.is_empty()) {
-                    (Some(room), true) => vec![Cmd::Send(room.clone(), body.to_owned())],
-                    _ => Vec::new(),
+                if self.can_send()
+                    && let Some(room) = self.selected.clone()
+                    && (!body.is_empty()
+                        || self.references().is_some_and(|d| !d.task_ids.is_empty()))
+                {
+                    let references = self.drafts.remove(&room).unwrap_or_default();
+                    return self.submit(
+                        room,
+                        Submission {
+                            body: body.to_owned(),
+                            request_id: uuid::Uuid::new_v4().to_string(),
+                            references,
+                            decision: None,
+                        },
+                    );
                 }
+                Vec::new()
             }
             Intent::OpenSettings => {
                 self.page = Page::Settings;
@@ -548,6 +1070,7 @@ impl Model {
             }
             Intent::ToggleAgents => {
                 self.agents_open = !self.agents_open;
+                self.detent = Detent::Half;
                 Vec::new()
             }
             Intent::OpenAccount => {
@@ -620,6 +1143,7 @@ impl Model {
             }
             Intent::SetRightPanelTab(tab) => {
                 self.right_panel_tab = tab;
+                self.mark_seen();
                 Vec::new()
             }
             Intent::SetSettingsTab(tab) => {
@@ -734,19 +1258,44 @@ impl Model {
                 Vec::new()
             }
             Msg::ThreadLoaded(room, Ok(messages)) => {
-                self.threads.insert(room, Thread::Ready(messages));
+                if self.room_exists(&room)
+                    || matches!(self.connection, ConnectionState::Connecting { .. })
+                {
+                    for m in &messages {
+                        self.accepted(m);
+                    }
+                    if let Some(Thread::Ready(previous)) =
+                        self.threads.insert(room.clone(), Thread::Ready(messages))
+                    {
+                        for msg in previous {
+                            self.append(msg);
+                        }
+                    }
+                    for msg in self.arriving.remove(&room).unwrap_or_default() {
+                        self.append(msg);
+                    }
+                }
                 Vec::new()
             }
-            Msg::ThreadLoaded(room, Err(err)) => {
-                self.threads.remove(&room);
-                self.notice = Some(err.to_string());
+            Msg::ThreadLoaded(room, Err(_)) => {
+                if matches!(self.threads.get(&room), Some(Thread::Loading)) {
+                    self.threads.remove(&room);
+                    self.notice = Some("Couldn’t load messages. Reopen the room to retry.".into());
+                }
                 Vec::new()
             }
             Msg::SubagentsLoaded(room, Ok(subagents)) => {
-                self.subagents.insert(room, subagents);
+                if self.room_exists(&room) {
+                    for a in subagents.into_iter().rev() {
+                        self.upsert_subagent(a)
+                    }
+                }
                 Vec::new()
             }
-            Msg::SubagentsLoaded(_, Err(_)) => Vec::new(),
+            Msg::SubagentsLoaded(room, Err(_)) => {
+                self.task_snapshots_requested.remove(&room);
+                Vec::new()
+            }
             Msg::AiSettingsLoaded(Ok(settings)) => {
                 self.ai_settings = Some(settings);
                 Vec::new()
@@ -763,13 +1312,24 @@ impl Model {
                 self.ai_settings_notice = Some(err.to_string());
                 Vec::new()
             }
-            Msg::Sent(Ok(message)) => {
-                self.notice = None;
+            Msg::Sent(id, Ok(message)) => {
+                self.sending.remove(&id);
+                self.accepted(&message);
                 self.push_message(message);
                 Vec::new()
             }
-            Msg::Sent(Err(err)) => {
-                self.notice = Some(err.to_string());
+            Msg::Sent(id, Err(_)) => {
+                if let Some(copy) = self.sending.remove(&id) {
+                    self.failed.push(copy)
+                }
+                Vec::new()
+            }
+            Msg::Waited(wait, patience) => {
+                if let Some(current) = self.waiting.get_mut(&wait.room)
+                    && current.0 == wait.prompt
+                {
+                    current.1 = Some(patience);
+                }
                 Vec::new()
             }
             Msg::RoomPinned(Ok(room)) => {
@@ -920,7 +1480,14 @@ impl Model {
         self.rooms.clear();
         self.threads.clear();
         self.subagents.clear();
+        self.task_snapshots_requested.clear();
         self.streaming.clear();
+        self.held.clear();
+        self.drafts.clear();
+        self.sending.clear();
+        self.failed.clear();
+        self.seen.clear();
+        self.arriving.clear();
         self.ai_settings = None;
         self.ai_settings_saving = false;
         self.ai_settings_notice = None;
@@ -989,11 +1556,27 @@ impl Model {
                 self.drop_stale_room_ui();
                 self.threads.clear();
                 self.subagents.clear();
-                self.streaming.clear();
+                self.task_snapshots_requested.clear();
+                // Threads reload from the server, which already has these in order.
+                self.held.clear();
+                self.streaming.retain(|id, _| {
+                    self.rooms
+                        .iter()
+                        .any(|r| &r.id == id && r.status == RoomStatus::Working)
+                });
+                self.arriving.clear();
+                self.drafts
+                    .retain(|id, _| self.rooms.iter().any(|r| &r.id == id));
+                self.failed
+                    .retain(|(id, _)| self.rooms.iter().any(|r| &r.id == id));
+                self.sending
+                    .retain(|_, (id, _)| self.rooms.iter().any(|r| r.id == *id));
+                self.seen
+                    .retain(|(id, _), _| self.rooms.iter().any(|r| &r.id == id));
                 let mut cmds = vec![Cmd::LoadAiSettings];
                 let keep = self
                     .selected
-                    .clone()
+                    .take()
                     .filter(|id| self.rooms.iter().any(|room| &room.id == id));
                 if let Some(id) =
                     keep.or_else(|| self.ordered_rooms().first().map(|room| room.id.clone()))
@@ -1019,13 +1602,17 @@ impl Model {
                 }
                 if status == RoomStatus::Ready {
                     self.streaming.remove(&room_id);
+                    self.release_held(&room_id);
                 }
                 Vec::new()
             }
             ServerEvent::MessageAdded { message } => {
-                if message.author == Author::FrontDesk {
-                    self.streaming.remove(&message.room_id);
+                if message.author == Author::FrontDesk
+                    && self.selected.as_ref() != Some(&message.room_id)
+                {
+                    self.unread.insert(message.room_id.clone());
                 }
+                self.accepted(&message);
                 self.push_message(message);
                 Vec::new()
             }
@@ -1034,18 +1621,19 @@ impl Model {
                 message_id,
                 delta,
             } => {
-                let entry = self
-                    .streaming
-                    .entry(room_id)
-                    .or_insert_with(|| StreamingMessage {
-                        id: message_id.clone(),
-                        body: String::new(),
-                    });
-                if entry.id != message_id {
-                    entry.id = message_id;
-                    entry.body.clear();
+                if self.room_exists(&room_id)
+                    && !matches!(self.threads.get(&room_id),Some(Thread::Ready(ms)) if ms.iter().any(|m|m.id==message_id))
+                {
+                    let streams = self.streaming.entry(room_id).or_default();
+                    if let Some(s) = streams.iter_mut().find(|s| s.id == message_id) {
+                        s.body.push_str(&delta)
+                    } else {
+                        streams.push(StreamingMessage {
+                            id: message_id,
+                            body: delta,
+                        })
+                    }
                 }
-                entry.body.push_str(&delta);
                 Vec::new()
             }
             ServerEvent::SubagentUpdated { subagent } => {
@@ -1087,7 +1675,15 @@ impl Model {
         self.rooms.retain(|room| &room.id != id);
         self.threads.remove(id);
         self.subagents.remove(id);
+        self.task_snapshots_requested.remove(id);
         self.streaming.remove(id);
+        self.held.remove(id);
+        self.drafts.remove(id);
+        self.failed.retain(|(r, _)| r != id);
+        self.sending.retain(|_, (r, _)| r != id);
+        self.seen.retain(|(r, _), _| r != id);
+        self.arriving.remove(id);
+        self.unread.remove(id);
         if self.confirm_delete.as_ref() == Some(id) {
             self.confirm_delete = None;
         }
@@ -1106,22 +1702,44 @@ impl Model {
     }
 
     fn select(&mut self, id: RoomId) -> Vec<Cmd> {
+        self.unread.remove(&id);
         self.selected = Some(id.clone());
         let mut cmds = Vec::new();
         if !self.threads.contains_key(&id) {
             self.threads.insert(id.clone(), Thread::Loading);
             cmds.push(Cmd::LoadThread(id.clone()));
         }
-        if !self.subagents.contains_key(&id) {
-            self.subagents.insert(id.clone(), Vec::new());
+        if self.task_snapshots_requested.insert(id.clone()) {
             cmds.push(Cmd::LoadSubagents(id));
         }
         cmds
     }
 
     fn upsert_subagent(&mut self, subagent: Subagent) {
+        fn settled(status: SubagentStatus) -> bool {
+            use SubagentStatus::*;
+            match status {
+                Pending | Working | Blocked => false,
+                Done | Failed | Cancelled | NeedsInput | Unknown => true,
+            }
+        }
+        if !self.room_exists(&subagent.room_id) {
+            return;
+        }
         let list = self.subagents.entry(subagent.room_id.clone()).or_default();
         match list.iter_mut().find(|existing| existing.id == subagent.id) {
+            // A snapshot and a live event can share a millisecond. A finished
+            // revision can only start running again under a new revision.
+            Some(existing)
+                if (
+                    existing.revision,
+                    existing.updated_at,
+                    settled(existing.status),
+                ) > (
+                    subagent.revision,
+                    subagent.updated_at,
+                    settled(subagent.status),
+                ) => {}
             Some(existing) => *existing = subagent,
             None => list.insert(0, subagent),
         }
@@ -1139,6 +1757,33 @@ impl Model {
     }
 
     fn push_message(&mut self, message: Message) {
+        let room = message.room_id.clone();
+        let streaming = self.streaming.get(&room).is_some_and(|s| !s.is_empty());
+        if message.author == Author::You && streaming {
+            let held = self.held.entry(room).or_default();
+            if !held.iter().any(|m| m.id == message.id) {
+                held.push(message);
+            }
+            return;
+        }
+        self.append(message);
+        if !streaming {
+            self.release_held(&room);
+        }
+    }
+    fn release_held(&mut self, room: &RoomId) {
+        for message in self.held.remove(room).unwrap_or_default() {
+            self.append(message);
+        }
+    }
+    fn append(&mut self, message: Message) {
+        if matches!(self.threads.get(&message.room_id), Some(Thread::Loading)) {
+            self.arriving
+                .entry(message.room_id.clone())
+                .or_default()
+                .push(message);
+            return;
+        }
         if let Some(Thread::Ready(messages)) = self.threads.get_mut(&message.room_id)
             && !messages.iter().any(|existing| existing.id == message.id)
         {
@@ -1175,6 +1820,289 @@ mod tests {
     }
 
     #[test]
+    fn a_reply_goes_pending_slow_failed_and_cleared() {
+        let mut m = online();
+        let room = m.selected.clone().unwrap();
+        let message = |id: &str, author: &str, body: &str| {
+            event(&format!(
+                r#"{{"_tag":"MessageAdded","message":{{"id":"{id}","roomId":"r1","author":"{author}","body":"{body}","createdAt":1}}}}"#
+            ))
+        };
+        let status = |s: &str| {
+            event(&format!(
+                r#"{{"_tag":"RoomStatusChanged","roomId":"r1","status":"{s}"}}"#
+            ))
+        };
+        m.apply(Msg::ThreadLoaded(room.clone(), Ok(vec![])));
+        assert_eq!(m.reply_state(), ReplyState::Idle);
+
+        m.apply(Msg::Event(0, message("u1", "you", "Hi")));
+        m.apply(Msg::Event(0, status("working")));
+        let wait = m.track_reply().expect("a new wait");
+        assert_eq!(m.track_reply(), None);
+        assert_eq!(m.reply_state(), ReplyState::Pending);
+        m.apply(Msg::Waited(wait.clone(), Patience::Slow));
+        assert_eq!(m.reply_state(), ReplyState::Slow);
+        m.apply(Msg::Waited(wait.clone(), Patience::VerySlow));
+        assert_eq!(m.reply_state(), ReplyState::VerySlow);
+
+        m.apply(Msg::StreamDown(0, ApiError::Unreachable("gone".into())));
+        assert_eq!(m.reply_state(), ReplyState::Idle);
+        m.connection = ConnectionState::Online;
+
+        m.apply(Msg::Event(0, message("f1", "front_desk", UNREACHABLE)));
+        assert_eq!(m.reply_state(), ReplyState::Failed);
+        assert_eq!(m.track_reply(), None);
+        let sent = m.intent(Intent::ResendLast);
+        assert!(matches!(sent.as_slice(), [Cmd::Send(_, s)] if s.body == "Hi"));
+        assert!(m.intent(Intent::ResendLast).is_empty());
+
+        // A late timer for an answered prompt changes nothing.
+        m.apply(Msg::Event(0, message("u2", "you", "Hi")));
+        assert!(m.track_reply().is_some());
+        m.apply(Msg::Waited(wait, Patience::VerySlow));
+        assert_eq!(m.reply_state(), ReplyState::Pending);
+        m.apply(Msg::Event(0, message("f2", "front_desk", "Done")));
+        assert_eq!(m.reply_state(), ReplyState::Idle);
+        m.apply(Msg::Event(0, status("ready")));
+        assert_eq!(m.track_reply(), None);
+        assert!(m.waiting.is_empty());
+    }
+
+    #[test]
+    fn a_message_sent_during_a_stream_waits_below_it() {
+        let mut m = online();
+        let room = m.selected.clone().unwrap();
+        m.apply(Msg::ThreadLoaded(room.clone(), Ok(vec![])));
+        m.apply(Msg::Event(
+            0,
+            event(r#"{"_tag":"MessageDelta","roomId":"r1","messageId":"A","delta":"Here"}"#),
+        ));
+        m.apply(Msg::Event(0, event(
+            r#"{"_tag":"MessageAdded","message":{"id":"B","roomId":"r1","author":"you","body":"And?","createdAt":3}}"#,
+        )));
+        assert!(matches!(m.selected_thread(), Some(Thread::Ready(rows)) if rows.is_empty()));
+        assert_eq!(m.selected_held().len(), 1);
+        m.apply(Msg::Event(0, event(
+            r#"{"_tag":"MessageAdded","message":{"id":"A","roomId":"r1","author":"front_desk","body":"Here it is","createdAt":2}}"#,
+        )));
+        assert!(m.selected_held().is_empty());
+        let order: Vec<_> = match m.selected_thread() {
+            Some(Thread::Ready(rows)) => rows.iter().map(|r| r.id.as_str().to_owned()).collect(),
+            _ => vec![],
+        };
+        assert_eq!(order, ["A", "B"]);
+    }
+
+    #[test]
+    fn a_partial_message_takes_over_its_replys_stream() {
+        let mut m = online();
+        let room = m.selected.clone().unwrap();
+        m.apply(Msg::ThreadLoaded(room, Ok(vec![])));
+        m.apply(Msg::Event(
+            0,
+            event(r#"{"_tag":"MessageDelta","roomId":"r1","messageId":"A","delta":"On it"}"#),
+        ));
+        m.apply(Msg::Event(
+            0,
+            event(r#"{"_tag":"MessageDelta","roomId":"r1","messageId":"B","delta":"Hi"}"#),
+        ));
+        m.apply(Msg::Event(0, event(
+            r#"{"_tag":"MessageAdded","message":{"id":"A-partial","roomId":"r1","author":"front_desk","body":"On it","createdAt":2}}"#,
+        )));
+        assert_eq!(m.selected_streaming().len(), 1);
+        assert_eq!(m.selected_streaming()[0].body, "Hi");
+    }
+
+    #[test]
+    fn interleaved_streams_close_independently_across_reconnect() {
+        let mut m = online();
+        let rooms = r#"{"_tag":"Connected","rooms":[{"id":"r0","name":"First","status":"ready","createdAt":0},{"id":"r1","name":"Travel","status":"working","createdAt":1}]}"#;
+        let room = m.selected.clone().unwrap();
+        m.apply(Msg::ThreadLoaded(room.clone(), Ok(vec![])));
+        let delta = |id: &str| {
+            event(&format!(
+                r#"{{"_tag":"MessageDelta","roomId":"r1","messageId":"{id}","delta":"{id}"}}"#
+            ))
+        };
+        for id in ["A", "B", "A"] {
+            m.apply(Msg::Event(0, delta(id)));
+        }
+        assert_eq!(m.selected_streaming().len(), 2);
+        let b = event(
+            r#"{"_tag":"MessageAdded","message":{"id":"B","roomId":"r1","author":"front_desk","body":"B","createdAt":2}}"#,
+        );
+        m.apply(Msg::Event(0, b.clone()));
+        m.apply(Msg::Event(0, delta("B")));
+        assert_eq!(m.selected_streaming().len(), 1);
+        m.apply(Msg::Event(0, event(rooms)));
+        m.apply(Msg::Event(0, b));
+        m.apply(Msg::ThreadLoaded(room.clone(), Ok(vec![])));
+        assert_eq!(m.selected, Some(room));
+        assert_eq!(m.selected_streaming()[0].body, "AA");
+        assert!(matches!(m.selected_thread(),Some(Thread::Ready(rows)) if rows.len()==1));
+    }
+
+    #[test]
+    fn reply_and_agent_target_replace_each_other() {
+        let mut m = online();
+        let room = m.selected.clone().unwrap();
+        let msg: Message = serde_json::from_str(
+            r#"{"id":"m","roomId":"r1","author":"front_desk","body":"Places","createdAt":2}"#,
+        )
+        .unwrap();
+        let task: Subagent = serde_json::from_str(r#"{"id":"a","roomId":"r1","name":"Prices","revision":1,"role":"","task":"","status":"working","inputKind":null,"summary":"","output":"","createdAt":1,"updatedAt":1}"#).unwrap();
+        m.apply(Msg::ThreadLoaded(room.clone(), Ok(vec![msg.clone()])));
+        m.apply(Msg::SubagentsLoaded(room, Ok(vec![task.clone()])));
+        m.intent(Intent::ToggleTask(task.id.clone()));
+        assert_eq!(m.references().unwrap().task_ids, vec![task.id.clone()]);
+        m.intent(Intent::Reply(msg.id.clone(), None));
+        let d = m.references().unwrap();
+        assert!(
+            d.reply_to.is_some() && d.task_ids.is_empty(),
+            "reply replaces target"
+        );
+        m.intent(Intent::TargetTask(task.id.clone()));
+        let d = m.references().unwrap();
+        assert!(
+            d.reply_to.is_none() && d.task_ids == [task.id.clone()],
+            "target replaces reply"
+        );
+        assert_eq!(m.target().map(|a| &a.id), Some(&task.id));
+        m.intent(Intent::ClearTarget);
+        assert!(m.target().is_none(), "× clears the target");
+    }
+
+    #[test]
+    fn a_task_links_only_where_the_front_desk_first_hands_it_off() {
+        let mut m = online();
+        let room = m.selected.clone().unwrap();
+        let rows: Vec<Message> = serde_json::from_str(
+            r#"[{"id":"1","roomId":"r1","author":"front_desk","body":"I'll start","taskIds":["a"],"createdAt":1},
+                {"id":"2","roomId":"r1","author":"you","body":"spill it","taskIds":["a"],"createdAt":2},
+                {"id":"3","roomId":"r1","author":"front_desk","body":"Result","taskIds":["a","b"],"createdAt":3}]"#,
+        )
+        .unwrap();
+        m.apply(Msg::ThreadLoaded(room, Ok(rows.clone())));
+        let linked = |i: usize| m.handoffs(&rows[i]).len();
+        assert_eq!((linked(0), linked(1), linked(2)), (1, 0, 1));
+        assert_eq!(m.handoffs(&rows[2]), [&rows[2].task_ids[1]]);
+    }
+
+    #[test]
+    fn reply_in_another_room_marks_it_unread_until_opened() {
+        let mut m = online();
+        let other = r#"{"_tag":"RoomCreated","room":{"id":"r9","name":"Other","status":"ready","createdAt":9}}"#;
+        m.apply(Msg::Event(0, serde_json::from_str(other).unwrap()));
+        let added = r#"{"_tag":"MessageAdded","message":{"id":"x","roomId":"r9","author":"front_desk","body":"hi","createdAt":10}}"#;
+        m.apply(Msg::Event(0, serde_json::from_str(added).unwrap()));
+        let r9: RoomId = serde_json::from_str("\"r9\"").unwrap();
+        assert!(m.unread.contains(&r9));
+        m.intent(Intent::SelectRoom(r9.clone()));
+        assert!(!m.unread.contains(&r9));
+    }
+
+    #[test]
+    fn reference_only_retry_keeps_id_and_newer_selection() {
+        let mut m = online();
+        let room = m.selected.clone().unwrap();
+        let msg:Message=serde_json::from_str(r#"{"id":"m","roomId":"r1","author":"front_desk","body":"Places","taskIds":["a","b","a"],"createdAt":2}"#).unwrap();
+        let id = msg.id.clone();
+        let a = msg.task_ids[0].clone();
+        m.apply(Msg::ThreadLoaded(room.clone(), Ok(vec![msg])));
+        m.intent(Intent::Reply(id.clone(), Some(a.clone())));
+        assert_eq!(m.references().unwrap().task_ids.len(), 1);
+        m.intent(Intent::Reply(id.clone(), None));
+        let sent = m.intent(Intent::Send(String::new()));
+        let [Cmd::Send(_, s)] = sent.as_slice() else {
+            panic!("send expected")
+        };
+        assert_eq!(s.references.task_ids.len(), 2);
+        assert_eq!(serde_json::to_value(s).unwrap()["replyTo"], "m");
+        m.intent(Intent::Reply(id, Some(a.clone())));
+        m.apply(Msg::Sent(
+            s.request_id.clone(),
+            Err(ApiError::Unreachable("offline".into())),
+        ));
+        assert_eq!(m.intent(Intent::Retry(s.request_id.clone())), sent);
+        assert!(m.intent(Intent::Retry(s.request_id.clone())).is_empty());
+        assert_eq!(m.references().unwrap().task_ids, vec![a]);
+        let mut receipt: Message = serde_json::from_str(
+            r#"{"id":"u","roomId":"r1","author":"you","body":"","createdAt":3}"#,
+        )
+        .unwrap();
+        receipt.request_id = Some(s.request_id.clone());
+        m.apply(Msg::Event(
+            0,
+            ServerEvent::MessageAdded { message: receipt },
+        ));
+        m.apply(Msg::Sent(
+            s.request_id.clone(),
+            Err(ApiError::Rejected(400)),
+        ));
+        assert!(m.failed.is_empty() && m.sending.is_empty());
+    }
+
+    #[test]
+    fn attention_is_distinct_from_resolution_and_revisions_are_guarded() {
+        let mut m = online();
+        m.intent(Intent::SetRightPanelTab(RightPanelTab::Widgets));
+        let mut task:Subagent=serde_json::from_str(r#"{"id":"t","roomId":"r1","name":"Travel","role":"","task":"","status":"needs_input","revision":1,"summary":"Which day?","output":"","createdAt":0,"updatedAt":1}"#).unwrap();
+        m.upsert_subagent(task.clone());
+        assert!(m.unseen());
+        m.intent(Intent::SetRightPanelTab(RightPanelTab::Threads));
+        assert!(!m.unseen());
+        assert_eq!(m.selected_subagents()[0].status, SubagentStatus::NeedsInput);
+        m.intent(Intent::SetRightPanelTab(RightPanelTab::Widgets));
+        let stale = task.clone();
+        task.revision = Some(2);
+        m.upsert_subagent(task.clone());
+        m.upsert_subagent(stale);
+        assert!(m.unseen());
+        let decide = |revision| {
+            Intent::Decide(Decision {
+                task_id: task.id.clone(),
+                revision,
+                action: DecisionAction::Confirm,
+            })
+        };
+        assert!(m.intent(decide(1)).is_empty());
+        assert!(m.intent(decide(2)).is_empty());
+        task.input_kind = Some(crate::protocol::InputKind::Approval);
+        task.updated_at += 1;
+        m.upsert_subagent(task.clone());
+        assert_eq!(m.intent(decide(2)).len(), 1);
+        assert!(m.intent(decide(2)).is_empty());
+    }
+
+    #[test]
+    fn only_the_current_room_proposal_can_be_accepted_once() {
+        let mut model = Model::default();
+        model.apply(Msg::Event(0, event(
+            r#"{"_tag":"Connected","rooms":[{"id":"r1","name":"New room","status":"ready","createdAt":1}]}"#,
+        )));
+        let room = model.selected.clone().unwrap();
+        model.apply(Msg::ThreadLoaded(room.clone(), Ok(Vec::new())));
+        model.apply(Msg::Event(0, event(r#"{"_tag":"MessageAdded","message":{"id":"m1","roomId":"r1","author":"front_desk","body":"Describe it","setup":"purpose","createdAt":2}}"#)));
+        let initial = model.last_message(&room).unwrap().id.clone();
+        assert!(model.room_proposal(&initial).is_none());
+        model.apply(Msg::Event(0, event(r#"{"_tag":"MessageAdded","message":{"id":"m2","roomId":"r1","author":"front_desk","body":"Suggestion","setup":{"name":"Garden","purpose":"Plan planting"},"createdAt":3}}"#)));
+        let id = model.last_message(&room).unwrap().id.clone();
+        assert_eq!(
+            model.room_proposal(&id),
+            Some(&room_draft("Garden", "Plan planting"))
+        );
+        assert!(model.intent(Intent::AcceptRoomName(initial)).is_empty());
+        let accept = Intent::AcceptRoomName(id.clone());
+        assert!(
+            matches!(model.intent(accept.clone()).as_slice(), [Cmd::Send(r,s)] if r == &room && s.body == "Yes" && s.references.reply_to.as_ref() == Some(&id))
+        );
+        assert!(model.intent(accept).is_empty());
+        model.apply(Msg::Event(0, event(r#"{"_tag":"RoomUpdated","room":{"id":"r1","name":"Garden","purpose":"Plan planting","status":"ready","createdAt":1}}"#)));
+        assert_eq!(model.selected_room().unwrap().name, "Garden");
+    }
+
+    #[test]
     fn connect_select_send_and_dedupe_round_trip() {
         let mut model = Model::default();
         let cmds = model.apply(Msg::Event(0, event(
@@ -1190,11 +2118,9 @@ mod tests {
                 Cmd::LoadSubagents(room.clone()),
             ]
         );
-        assert_eq!(
-            model.intent(Intent::Send("hi".into())),
-            vec![Cmd::Send(room.clone(), "hi".into())]
+        assert!(
+            matches!(model.intent(Intent::Send("hi".into())).as_slice(),[Cmd::Send(r,s)] if r==&room&&s.body=="hi")
         );
-
         model.apply(Msg::ThreadLoaded(room.clone(), Ok(Vec::new())));
         let added = r#"{"_tag":"MessageAdded","message":{"id":"m1","roomId":"r1","author":"you","body":"hi","createdAt":2}}"#;
         model.apply(Msg::Event(0, event(added)));
@@ -1207,8 +2133,8 @@ mod tests {
             matches!(model.selected_thread(), Some(Thread::Ready(messages)) if messages.len() == 1)
         );
         assert!(
-            model.intent(Intent::Send("again".into())).is_empty(),
-            "busy room blocks sending"
+            !model.intent(Intent::Send("again".into())).is_empty(),
+            "busy room accepts sending"
         );
 
         assert!(model.intent(Intent::OpenSettings).is_empty() && model.page == Page::Settings);
@@ -1490,6 +2416,104 @@ mod room_tests {
             r#"{"_tag":"Connected","rooms":[{"id":"a","name":"Alpha","status":"ready","createdAt":1},{"id":"b","name":"Beta","status":"ready","createdAt":2}]}"#,
         )));
         model
+    }
+
+    #[test]
+    fn dismissal_survives_restart_but_never_hides_new_work_or_a_decision() {
+        let mut model = two_rooms();
+        let mut task: Subagent = serde_json::from_value(serde_json::json!({
+            "id":"x","name":"Plan","roomId":"a","role":"","task":"","status":"failed",
+            "revision":1,"summary":"","output":"","createdAt":0,"updatedAt":1
+        }))
+        .unwrap();
+        model.upsert_subagent(task.clone());
+        model.intent(Intent::ToggleTask(task.id.clone()));
+        assert!(model.unseen());
+        assert_eq!(
+            model.intent(Intent::SetDismissed(task.id.clone(), true)),
+            vec![Cmd::SaveDismissals]
+        );
+        assert!(model.task_selected(&task.id));
+        assert!(!model.unseen());
+        let mut restarted = two_rooms();
+        restarted.dismissed =
+            serde_json::from_value(serde_json::to_value(model.dismissed).unwrap()).unwrap();
+        restarted.upsert_subagent(task.clone());
+        assert_eq!(restarted.task_groups()[3], vec![&task]);
+        restarted.intent(Intent::SetDismissed(task.id.clone(), false));
+        assert_eq!(restarted.task_groups()[0], vec![&task]);
+        restarted.intent(Intent::SetDismissed(task.id.clone(), true));
+        task.revision = Some(2);
+        restarted.upsert_subagent(task.clone());
+        assert!(restarted.unseen());
+        for status in [
+            SubagentStatus::Working,
+            SubagentStatus::NeedsInput,
+            SubagentStatus::Unknown,
+        ] {
+            task.status = status;
+            task.updated_at += 1;
+            restarted.upsert_subagent(task.clone());
+            assert!(
+                restarted
+                    .intent(Intent::SetDismissed(task.id.clone(), true))
+                    .is_empty()
+            );
+            assert!(restarted.task_groups()[3].is_empty());
+        }
+    }
+
+    #[test]
+    fn reconnect_recovers_missed_tasks_even_after_a_live_update_in_another_room() {
+        let mut model = two_rooms();
+        model.intent(Intent::SetRightPanelTab(RightPanelTab::Widgets));
+        model.apply(Msg::StreamDown(0, ApiError::Unreachable("offline".into())));
+        let cmds = model.apply(Msg::Event(
+            0,
+            ServerEvent::Connected {
+                rooms: model.rooms.clone(),
+            },
+        ));
+        assert!(cmds.contains(&Cmd::LoadSubagents(id("a"))));
+        let task = |name: &str, status: &str| -> Subagent {
+            serde_json::from_value(serde_json::json!({
+                "id":name,"name":name,"roomId":"b","role":"","task":"","status":status,
+                "revision":1,"summary":"","output":"","createdAt":0,"updatedAt":1
+            }))
+            .unwrap()
+        };
+        let live = task("one", "done");
+        model.apply(Msg::Event(
+            0,
+            ServerEvent::SubagentUpdated {
+                subagent: live.clone(),
+            },
+        ));
+        let select = model.intent(Intent::SelectRoom(id("b")));
+        assert!(select.contains(&Cmd::LoadSubagents(id("b"))));
+        model.apply(Msg::SubagentsLoaded(
+            id("b"),
+            Ok(vec![
+                task("one", "working"),
+                task("two", "done"),
+                task("three", "done"),
+                task("four", "needs_input"),
+                task("five", "failed"),
+            ]),
+        ));
+        let tasks = model.selected_subagents();
+        assert_eq!(tasks.len(), 5);
+        assert!(tasks.contains(&live));
+        assert_eq!(
+            tasks
+                .iter()
+                .filter(|t| t.status == SubagentStatus::Done)
+                .count(),
+            3
+        );
+        assert!(tasks.iter().any(|t| t.status == SubagentStatus::NeedsInput));
+        assert!(tasks.iter().any(|t| t.status == SubagentStatus::Failed));
+        assert!(model.unseen());
     }
 
     fn room_ids(model: &Model) -> Vec<String> {

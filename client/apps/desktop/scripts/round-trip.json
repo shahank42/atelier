@@ -32,7 +32,13 @@
     {
       "t": 1.5,
       "type": "tap",
-      "key": "msg-2",
+      "key": "use-room-name",
+      "wait_s": 15
+    },
+    {
+      "t": 2.4,
+      "type": "tap",
+      "key": "msg-4",
       "wait_s": 15
     }
   ]

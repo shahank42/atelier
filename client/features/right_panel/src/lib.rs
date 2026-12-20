@@ -2,109 +2,236 @@
 
 use std::cell::Cell;
 
-use client_core::{Intent, Model, RightPanelTab, Subagent, SubagentStatus};
+use client_core::{
+    Decision, DecisionAction, Detent, Intent, Model, RightPanelTab, Subagent, TaskGroup,
+};
 use rune::{El, GesturePhase, ScrollSpec, Tx, WheelEvent, col};
+use ui::inbox::{InboxRow, empty_state, group_header, inbox_row, recessed_group};
+use ui::rail::Signal;
 use ui::{
-    Host, SheetEdge, SheetSpec, Status, Theme, Tone, body, icons, panel, panel_tabs, scroll_area,
-    sheet, space, subagent_row, swipe_tabs,
+    Action, ButtonKind, Host, SheetEdge, SheetSpec, Theme, button, icons, panel, panel_tabs,
+    scroll_area, sheet, space, swipe_tabs,
 };
 
 const TABS: &[(RightPanelTab, &str, &rune::Icon)] = &[
-    (RightPanelTab::Threads, "Threads", &icons::THREADS),
+    (RightPanelTab::Threads, "Agents", &icons::THREADS),
     (RightPanelTab::Widgets, "Widgets", &icons::WIDGETS),
 ];
 
 pub fn right_panel<H: Host>(t: &Theme, model: &Model) -> El {
-    panel(t, content::<H>(t, model))
+    panel(t, content::<H>(t, model, false))
         .w_full()
         .min_w(0.0)
         .min_h(0.0)
 }
 
-fn subagent_status(status: SubagentStatus) -> Status {
-    match status {
-        SubagentStatus::Working => Status::Working,
-        SubagentStatus::Done => Status::Done,
-        SubagentStatus::Failed => Status::Failed,
+fn time_ago(now: i64, then: i64) -> String {
+    let mins = (now - then).max(0) / 60_000;
+    match mins {
+        0 => "now".to_owned(),
+        1..=59 => format!("{mins}m"),
+        60..=1439 => format!("{}h", mins / 60),
+        _ => format!("{}d", mins / 1440),
     }
 }
 
-/// Active subagents first, then completed/failed, newest first within each group.
-fn ordered_subagents(subagents: &[Subagent]) -> Vec<&Subagent> {
-    let mut items: Vec<&Subagent> = subagents.iter().collect();
-    items.sort_by_key(|subagent| {
-        (
-            subagent.status != SubagentStatus::Working,
-            std::cmp::Reverse(subagent.updated_at),
-        )
-    });
-    items
+/// Confirm / Decline for a question the agent is waiting on; Cancel for work in progress.
+fn decisions<H: Host>(t: &Theme, model: &Model, a: &Subagent) -> Vec<El> {
+    use client_core::SubagentStatus::*;
+    let Some(revision) = a.revision else {
+        return Vec::new();
+    };
+    let actions: &[DecisionAction] = match a.status {
+        NeedsInput if a.needs_approval() => &[DecisionAction::Confirm, DecisionAction::Decline],
+        _ => &[],
+    };
+    actions
+        .iter()
+        .map(|&action| {
+            button::<H>(
+                t,
+                &format!("{}-{}", action.label(), a.id.as_str()),
+                action.label(),
+                if action == DecisionAction::Confirm {
+                    ButtonKind::Primary
+                } else {
+                    ButtonKind::Quiet
+                },
+                model.can_send(),
+                Action::Dispatch(Intent::Decide(Decision {
+                    task_id: a.id.clone(),
+                    revision,
+                    action,
+                })),
+            )
+        })
+        .collect()
 }
 
-fn threads_tab(t: &Theme, model: &Model) -> El {
-    let subagents = ordered_subagents(model.selected_subagents());
-    if subagents.is_empty() {
-        return col()
-            .w_full()
-            .min_w(0.0)
-            .px(space::MD)
-            .py(space::MD)
-            .child(body(t, "No agents running", Tone::Faint));
+/// Stops running work, through the same decision the old thread screen's Cancel sent.
+fn cancel<H: Host>(t: &Theme, model: &Model, a: &Subagent) -> Option<El> {
+    use client_core::SubagentStatus::*;
+    let revision = a.revision?;
+    if !matches!(a.status, Working | Pending | Blocked) {
+        return None;
     }
-    let mut rows = col()
+    Some(ui::icon_button::<H>(
+        t,
+        &format!("Cancel-{}", a.id.as_str()),
+        &icons::CLOSE,
+        "Cancel",
+        model.can_send(),
+        Action::Dispatch(Intent::Decide(Decision {
+            task_id: a.id.clone(),
+            revision,
+            action: DecisionAction::Cancel,
+        })),
+    ))
+}
+
+fn agent_row<H: Host>(t: &Theme, model: &Model, a: &Subagent, now: i64) -> El {
+    let signal = Signal::of(a.status);
+    let detail = match signal {
+        Signal::Failed => "Couldn't finish",
+        // Anything the user needs to read comes from the room, not here.
+        _ => a.status.label(),
+    };
+    inbox_row::<H>(
+        t,
+        InboxRow {
+            key: format!("subagent-{}", a.id.as_str()),
+            title: &a.name,
+            detail,
+            time: &time_ago(now, a.updated_at),
+            signal,
+            selected: model.target().is_some_and(|x| x.id == a.id),
+            action: Action::Dispatch(Intent::TargetTask(a.id.clone())),
+            report: model
+                .report(&a.id)
+                .map(|m| format!("msg-{}", m.id.as_str())),
+            actions: decisions::<H>(t, model, a),
+            trailing: cancel::<H>(t, model, a),
+        },
+    )
+}
+
+/// The inbox: what needs the user on top, the Working and Settled groups recessed at the foot.
+/// `folded` draws both groups closed (the phone drawer's first detent).
+fn threads_tab<H: Host>(t: &Theme, model: &Model, folded: bool) -> El {
+    let room_key = format!(
+        "agents-list-{}",
+        model.selected.as_ref().map_or("none", |r| r.as_str())
+    );
+    let pane = col()
+        .key(room_key)
+        .w_full()
+        .min_w(0.0)
+        .h_full()
+        .min_h(0.0)
+        .instant_changes()
+        .motion(rune::Spring::NONE);
+    if model.selected_subagents().is_empty() {
+        return pane.child(empty_state(
+            t,
+            "agents-empty",
+            "Nothing yet",
+            "Ask this room for something and its agents show up here.",
+        ));
+    }
+    let [needs, working, settled] = model.inbox();
+    let now = model
+        .selected_subagents()
+        .iter()
+        .map(|a| a.updated_at)
+        .max()
+        .unwrap_or_default();
+    let top = col()
+        .key("agents-needs-you")
         .w_full()
         .min_w(0.0)
         .px(space::SM)
-        .py(space::SM)
-        .gap(2.0);
-    for (index, subagent) in subagents.into_iter().enumerate() {
-        rows = rows.child(subagent_row(
+        .gap(2.0)
+        .scroll(ScrollSpec::default())
+        .children(needs.iter().map(|a| agent_row::<H>(t, model, a, now)));
+    let mut groups = Vec::new();
+    for (group, name, entries, open) in [
+        (TaskGroup::Working, "Working", working, model.groups_open[0]),
+        (TaskGroup::Settled, "Settled", settled, model.groups_open[1]),
+    ] {
+        if entries.is_empty() {
+            continue;
+        }
+        let open = open && !folded;
+        groups.push(group_header::<H>(
             t,
-            format!("subagent-{index}"),
-            &subagent.name,
-            subagent_status(subagent.status),
+            &format!("group-{}", name.to_lowercase()),
+            name,
+            entries.len(),
+            open,
+            Intent::ToggleGroup(group),
         ));
+        if open {
+            groups.extend(entries.iter().map(|a| agent_row::<H>(t, model, a, now)));
+        }
     }
-    rows
+    let pane = pane.child(scroll_area(t, "agents-needs-area", "agents-needs-you", top));
+    if groups.is_empty() {
+        return pane;
+    }
+    pane.child(
+        col()
+            .w_full()
+            .min_w(0.0)
+            .px(space::SM)
+            .pb(space::SM)
+            .pt(space::SM)
+            .child(
+                col()
+                    .key("agents-groups-scroll")
+                    .w_full()
+                    .min_w(0.0)
+                    .max_h(460.0)
+                    .scroll(ScrollSpec::default())
+                    .child(ui::disclosure(t, recessed_group(t, groups))),
+            ),
+    )
 }
 
 fn widgets_tab(t: &Theme) -> El {
-    col()
-        .w_full()
-        .min_w(0.0)
-        .px(space::MD)
-        .py(space::MD)
-        .child(body(t, "No widgets yet", Tone::Faint))
+    empty_state(
+        t,
+        "widgets-empty",
+        "No widgets yet",
+        "Things this room keeps for you, like lists and plans, will show up here.",
+    )
 }
 
 /// Right panel with Threads (subagents) and Widgets tabs, switchable by clicking or by two-finger
 /// horizontal touchpad swipe.
-fn content<H: Host>(t: &Theme, model: &Model) -> El {
+const UNSEEN: &[(RightPanelTab, &str, &rune::Icon)] = &[
+    (RightPanelTab::Threads, "Agents •", &icons::THREADS),
+    TABS[1],
+];
+fn content<H: Host>(t: &Theme, model: &Model, folded: bool) -> El {
     let tabs = col()
         .w_full()
         .min_w(0.0)
         .px(space::SM)
         .pt(space::SM)
-        .pb(space::XS)
+        .pb(space::SM)
         .child(panel_tabs::<H, RightPanelTab>(
             t,
             "right-panel-tabs",
-            TABS,
+            if model.right_panel_tab == RightPanelTab::Widgets && model.unseen() {
+                UNSEEN
+            } else {
+                TABS
+            },
             model.right_panel_tab,
             Intent::SetRightPanelTab,
         ));
 
-    let threads_scroller = scroll_area(
-        t,
-        "right-panel-threads-area",
-        "right-panel-threads-scroll",
-        col()
-            .key("right-panel-threads-scroll")
-            .w_full()
-            .min_w(0.0)
-            .scroll(ScrollSpec::default())
-            .child(threads_tab(t, model)),
-    );
+    let threads_scroller = threads_tab::<H>(t, model, folded);
     let widgets_scroller = scroll_area(
         t,
         "right-panel-widgets-area",
@@ -174,6 +301,8 @@ pub fn right_panel_sheet<H: Host>(t: &Theme, model: &Model, layer: &mut Vec<El>)
     } else {
         SheetEdge::Right
     };
+    // Phones pull the drawer to two heights: about half, then nearly the whole screen.
+    let full = model.detent == Detent::Full;
     let spec = SheetSpec {
         key: "agents-sheet",
         title: "",
@@ -181,7 +310,13 @@ pub fn right_panel_sheet<H: Host>(t: &Theme, model: &Model, layer: &mut Vec<El>)
         open: model.agents_open,
         close: Intent::ToggleAgents,
         edge,
-        height: t.touch().then_some(420.0),
+        height: (t.touch() && !full).then_some(440.0),
+        expanded: t.touch() && full,
+        grab: t.touch().then_some(Intent::SetDetent(if full {
+            Detent::Half
+        } else {
+            Detent::Full
+        })),
     };
-    sheet::<H>(t, spec, content::<H>(t, model), layer);
+    sheet::<H>(t, spec, content::<H>(t, model, t.touch() && !full), layer);
 }

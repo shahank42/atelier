@@ -4,7 +4,7 @@ import { SqlClient } from "effect/sql"
 import { EventBus } from "../events/bus.ts"
 import { selectHistory } from "../memory/history.ts"
 import { Rooms } from "../rooms/rooms.ts"
-import { liveText, splitReply } from "./atli.ts"
+import { liveText, splitReply } from "./reply-style.ts"
 import { type Answer, ReplyWriter } from "./reply-writer.ts"
 
 export class FrontDesk extends Context.Service<FrontDesk, {
@@ -57,7 +57,8 @@ export class FrontDesk extends Context.Service<FrontDesk, {
           SELECT id, CASE WHEN author = 'front_desk' THEN json_extract(links, '$.setup') END AS setup FROM messages
           WHERE room_id = ${roomId} AND (created_at, rowid) < (SELECT created_at, rowid FROM messages WHERE id = ${prompt.id})
           ORDER BY created_at DESC, rowid DESC LIMIT 1`.pipe(Effect.orDie) : []
-        const raw = prior && (!prompt?.replyTo || prompt.replyTo === prior.id) ? prior.setup : null
+        const first = prompt && !prior && !prompt.taskIds?.length && !prompt.decision && room.name === "New room" && !room.purpose
+        const raw = first ? "purpose" : prior && (!prompt?.replyTo || prompt.replyTo === prior.id) ? prior.setup : null
         const setup = raw === null || raw === "purpose" ? raw : yield* Schema.decodeUnknownEffect(RoomDraft)(JSON.parse(raw)).pipe(Effect.orDie)
         const accept = setup && setup !== "purpose" && prompt?.body.toLowerCase() === "yes" ? setup : null
         let holding = false
@@ -85,9 +86,11 @@ export class FrontDesk extends Context.Service<FrontDesk, {
               AND NOT EXISTS (SELECT 1 FROM messages WHERE id = ${id})`
             if (!pending.length) return []
             if (!partial) yield* sql`DELETE FROM pending_replies WHERE id = ${replyId}`
+            if (!prompt && !answer.body.trim()) return []
             if (answer.setup || accept) {
               const [latest] = yield* sql<{ id: string }>`SELECT id FROM messages WHERE room_id = ${roomId}
                 AND created_at <= ${startedAt ?? Number.MAX_SAFE_INTEGER} ORDER BY created_at DESC, rowid DESC LIMIT 1`
+              if (!prompt && latest) return []
               if (latest?.id !== prompt?.id) answer = { body: "I left the room unchanged because a newer message arrived." }
               else if (accept) {
                 yield* sql`UPDATE rooms SET name = ${accept.name}, purpose = ${accept.purpose} WHERE id = ${roomId}`

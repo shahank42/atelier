@@ -120,7 +120,7 @@ export async function captureRedesign(
     {
       id: "desktop-room-name",
       events: [
-        tap("new-room", 0.4), tap("msg-0", 0.6),
+        tap("new-room", 0.4),
         { t: 0.7, focus_key: "composer", wait_s: 10 },
         { t: 0.8, type: "type", text: "Weekly meal planning and grocery lists for two", every: 0.01 },
         tap("send", 1.4),

@@ -82,12 +82,11 @@ try {
   if (garden.status !== "ready") fail(`${garden.name} is ${garden.status}, expected ready`)
   const thread = (await (await fetch(`${api}/rooms/${garden.id}/messages`)).json()) as Array<Message>
   const authors = thread.map((message) => message.author).join(",")
-  const proposal = thread[2]?.setup
-  if (authors !== "front_desk,you,front_desk,you,front_desk" || thread[1]?.body !== garden.purpose ||
+  const proposal = thread[1]?.setup
+  if (authors !== "you,front_desk,you,front_desk" || thread[0]?.body !== garden.purpose ||
       !proposal || proposal === "purpose" || proposal.name !== garden.name || proposal.purpose !== garden.purpose ||
-      thread[3]?.body !== "Yes" || thread[3].replyTo !== thread[2]?.id) fail(`unexpected thread ${JSON.stringify(thread)}`)
+      thread[2]?.body !== "Yes" || thread[2].replyTo !== thread[1]?.id) fail(`unexpected thread ${JSON.stringify(thread)}`)
 
-  const greeting = "What would you like to use this room for?"
   const roundTrip = rendered(tree)
   for (const expected of [
     garden.name,
@@ -96,7 +95,6 @@ try {
     "Agents",
     "Widgets",
     "Nothing yet",
-    greeting,
     "Keep track of the garden"
   ]) {
     if (!roundTrip.texts.has(expected)) fail(`tree is missing "${expected}"`)
@@ -184,7 +182,7 @@ try {
   phoneStep("phone-rooms", phoneRooms, ["New room", "Settings", roomName])
   phoneStep("phone-back", [...phoneRooms, "--script", script("phone-back.json")], ["New room", "Settings"])
   phoneStep("phone-room", [...phoneRooms, "--script", script("phone-open-room.json")], [roomName])
-  phoneStep("phone-new-room", [...phoneRooms, "--script", script("phone-new-room.json")], [greeting])
+  phoneStep("phone-new-room", [...phoneRooms, "--script", script("phone-new-room.json")], ["New room"])
   phoneStep("phone-room-menu", [...phoneRooms, "--script", script("phone-long-press.json")], [/Delete/])
   phoneStep("phone-settings", [...phoneRooms, "--script", script("phone-settings.json")], ["Settings"])
   phoneStep("phone-settings-back", [...phoneRooms, "--script", script("phone-settings-back.json")], ["New room", "Settings"])

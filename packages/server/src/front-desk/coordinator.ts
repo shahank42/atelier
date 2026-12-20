@@ -15,7 +15,7 @@ import { readRoom } from "./read-room.ts"
 import { Provider, connectionNotice, isNotice, type ChatMessage, type ToolCall } from "../ai/provider.ts"
 import { deleteSkill, readSkill, roomSetup, saveSkill, skillIndex } from "../skills/skills.ts"
 import { askWorker, capText, runWorker } from "../tasks/worker.ts"
-import { atli } from "./atli.ts"
+import { frontDeskVoice } from "./reply-style.ts"
 import { readStyle, rememberStyle } from "./preferences.ts"
 
 const MAX_BODY_CHARS = 30000
@@ -143,7 +143,7 @@ export const Coordinator = Layer.effect(
         const response = yield* handleDecision(room.id, prompt.decision, prompt.id).pipe(Effect.provide(services))
         if (response !== null) return { body: response, taskIds: selected }
       }
-      if (!prompt) return { body: "What would you like to use this room for?", setup: "purpose" as const }
+      if (!prompt) return { body: "Open this new room with one short, natural question about what the person has in mind. Use your own words.", setup: "purpose" as const }
       if (ctx.setup && !selected.length && !prompt.decision) {
         const previous = ctx.setup === "purpose" ? null : ctx.setup
         if (!apiKey) {
@@ -180,7 +180,7 @@ export const Coordinator = Layer.effect(
       const tools = toolsFor(names).map(({ type, function: fn }, i) => ({ type, function: { ...fn, description: TOOL_HELP[names[i]!] } }))
       const messages: ChatMessage[] = [
         { role: "system", content: [
-          atli(room, yield* readStyle.pipe(Effect.provide(services))),
+          frontDeskVoice(room, yield* readStyle.pipe(Effect.provide(services))),
           FRONT_DESK,
           selected.length ? "The user attached the work listed in `selected`; it is the only work this message is about." : "",
           JSON.stringify({ otherRooms, selected, work: candidates.slice(0, visible).map(describe) }),
@@ -357,10 +357,11 @@ export const Coordinator = Layer.effect(
     // Only connection notices skip it: they say the model can't be reached.
     const speak = Effect.fnUntraced(function*(ctx: ReplyContext, notes: string, onText: (text: string) => Effect.Effect<void>) {
       const { apiKey, model } = yield* settings.resolve
+      if (!apiKey && !ctx.prompt) return ""
       if (!apiKey || isNotice(notes) || notes === provider.disconnected) return notes
       const said = yield* streamReply(apiKey, model, [
           { role: "system", content: [
-            atli(ctx.room, yield* readStyle.pipe(Effect.provide(services))),
+            frontDeskVoice(ctx.room, yield* readStyle.pipe(Effect.provide(services))),
             "Write your next message to the user from the private notes you are given.",
             "The notes are facts and results gathered behind the scenes. Deliver new results in full, keeping their content, numbers and formatting. Never repeat a result the conversation already shows: point to it or summarize the change in a line. Ask any question the notes raise. When something stopped or failed, say what happened in plain words and offer to try again.",
             "Never mention notes, helpers, agents, tasks, threads, tools, models or prompts. Speak as yourself. Don't add offers or facts the notes don't support.",
@@ -368,9 +369,9 @@ export const Coordinator = Layer.effect(
           ].join("\n") },
           ...ctx.history.slice(-8).map((m): ChatMessage => ({ role: m.author === "you" ? "user" : "assistant", content: m.body })),
           { role: "user", content: JSON.stringify({ notes }) }
-        ], [], onText).pipe(Effect.map(({ text }) => text.trim()), Effect.timeout("60 seconds"), Effect.orElseSucceed(() => ""))
-      // shortcut: if the model can't write it, the user gets the notes as they are; fine while notes stay plain sentences.
-      return said ? capText(said, MAX_BODY_CHARS) : notes
+        ], [], ctx.prompt ? onText : () => Effect.void).pipe(Effect.map(({ text }) => text.trim()), Effect.timeout("60 seconds"), Effect.orElseSucceed(() => ""))
+      // Opening instructions are private. A failed greeting leaves the room empty.
+      return said ? capText(said, MAX_BODY_CHARS) : ctx.prompt ? notes : ""
     })
 
     const reply = Effect.fn("Coordinator.reply")(function*(ctx: ReplyContext) {

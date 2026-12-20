@@ -8,8 +8,7 @@
     },
     {
       "t": 0.6,
-      "type": "tap",
-      "key": "msg-0",
+      "focus_key": "composer",
       "wait_s": 10
     }
   ]

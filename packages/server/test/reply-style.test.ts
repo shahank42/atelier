@@ -11,7 +11,7 @@ import { Subagents } from "../src/ai/subagents.ts"
 import { databaseLayer } from "../src/core/database.ts"
 import { migrations } from "../src/core/migrations.ts"
 import { EventBus } from "../src/events/bus.ts"
-import { BREAK, liveText, splitReply } from "../src/front-desk/atli.ts"
+import { BREAK, liveText, splitReply } from "../src/front-desk/reply-style.ts"
 import { Coordinator } from "../src/front-desk/coordinator.ts"
 import { FrontDesk } from "../src/front-desk/front-desk.ts"
 import { RoomDrafter } from "../src/rooms/drafter.ts"
@@ -46,7 +46,7 @@ const call = (name: string, args: object): ToolCall =>
   ({ id: name, type: "function", function: { name, arguments: JSON.stringify(args) } })
 
 /** The real coordinator and Front Desk on a real database; only the model is scripted. */
-function boot(db: string, script: (last: string) => Said, pace = 0) {
+function boot(db: string, script: (last: string) => Said | Promise<Said>, pace = 0) {
   const requests: ChatMessage[][] = []
   const provider = Layer.succeed(Provider, {
     disconnected: "disconnected",
@@ -55,8 +55,8 @@ function boot(db: string, script: (last: string) => Said, pace = 0) {
     stream: async (_key, _model, messages, tools, onText) => {
       requests.push([...messages])
       const last = messages.at(-1)!.content ?? ""
-      // The notes path has no tools: say the notes back.
-      const said = tools.length ? script(last) : { text: (JSON.parse(last) as { notes: string }).notes }
+      // Script the opening and chat. Echo setup notes after the person replies.
+      const said = tools.length || messages.length === 2 ? await script(last) : { text: (JSON.parse(last) as { notes: string }).notes }
       for (let i = 0; i < said.text.length; i += 3) onText(said.text.slice(i, i + 3))
       return { text: said.text, calls: said.calls ?? [] }
     }
@@ -104,7 +104,7 @@ function boot(db: string, script: (last: string) => Said, pace = 0) {
   return { runtime, requests, events, room, thread, send, say, settled, system }
 }
 
-const newDb = () => join(mkdtempSync(join(tmpdir(), "atelier-atli-")), "atelier.db")
+const newDb = () => join(mkdtempSync(join(tmpdir(), "atelier-reply-style-")), "atelier.db")
 
 const examples: Record<string, string> = {
   "hey": "Hey, what's up?",
@@ -122,7 +122,7 @@ test("casual talk stays talk: short replies, two real messages, no work started,
     // The follow-up is read against what was said before it.
     expect(app.requests.at(-1)!.map((m) => m.content)).toContain("What's in the fridge?")
     const prompt = app.system()
-    for (const wanted of ["You are Atli", "Hey, what's up?", "What's in the fridge?", "casual remark", "unfinished thought",
+    for (const wanted of ["You are the Front Desk of Atelier", "Hey, what's up?", "What's in the fridge?", "casual remark", "unfinished thought",
       "A question", "A correction", "A request to make", "not a request for work", '"purpose":"Cooking at home"']) {
       expect(prompt).toContain(wanted)
     }
@@ -142,15 +142,31 @@ test("casual talk stays talk: short replies, two real messages, no work started,
 })
 
 test("room setup and returning notes speak with the same voice", async () => {
-  const app = boot(newDb(), () => ({ text: "ok" }))
+  const app = boot(newDb(), () => ({ text: "What are you planning?" }))
   try {
     const id = await app.room("New room", "")
     await app.runtime.runPromise(FrontDesk.use((f) => f.greet(id)))
     await app.settled(id)
-    expect(app.system()).toContain("You are Atli")
+    expect(app.system()).toContain("You are the Front Desk of Atelier")
+    expect(await app.thread(id)).toMatchObject([{ body: "What are you planning?", setup: "purpose" }])
     await app.say(id, "something")
-    expect(app.system()).toContain("You are Atli")
+    expect(app.system()).toContain("You are the Front Desk of Atelier")
     expect((await app.thread(id)).at(-1)?.body).toBe("What is it for?")
+  } finally {
+    await app.runtime.dispose()
+  }
+})
+
+test("a late opening never interrupts the first message", async () => {
+  const opening = Promise.withResolvers<Said>()
+  const app = boot(newDb(), () => opening.promise)
+  try {
+    const id = await app.room("New room", "")
+    await app.runtime.runPromise(FrontDesk.use((f) => f.greet(id)))
+    await app.send(id, "something")
+    opening.resolve({ text: "What are you planning?" })
+    await app.settled(id)
+    expect((await app.thread(id)).map(m => m.body)).toEqual(["something", "What is it for?"])
   } finally {
     await app.runtime.dispose()
   }

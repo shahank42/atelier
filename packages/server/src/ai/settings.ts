@@ -71,7 +71,8 @@ export class AiSettingsStore extends Context.Service<AiSettingsStore, {
         const storedKey = Option.isSome(stored) ? stored.value.apiKey.trim() : ""
         const storedModel = Option.isSome(stored) ? stored.value.model.trim() : ""
         const effectiveModel = storedModel || envModel.trim() || DEFAULT_MODEL
-        const effectiveKey = isGemini(effectiveModel) ? geminiKey.trim() : storedKey || envApiKey.trim()
+        // The env key wins over a saved one, so a dev .env always applies.
+        const effectiveKey = isGemini(effectiveModel) ? geminiKey.trim() : envApiKey.trim() || storedKey
         return {
           apiKey: effectiveKey.length > 0 ? effectiveKey : null,
           model: effectiveModel

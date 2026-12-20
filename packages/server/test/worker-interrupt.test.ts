@@ -33,7 +33,7 @@ test("interrupting a worker mid-search stops it without another model call", asy
   }).pipe(Effect.provide(Subagents.layer.pipe(
     Layer.provideMerge(Rooms.layer), Layer.provideMerge(EventBus.layer),
     Layer.provideMerge(databaseLayer(migrations)),
-    Layer.provideMerge(ConfigProvider.layer(ConfigProvider.fromEnvRecord({ ATELIER_DB: ":memory:", EXA_MCP_URL: server.url.href })))
+    Layer.provideMerge(ConfigProvider.layer(ConfigProvider.fromEnvRecord({ ATELIER_DB: ":memory:", FIRECRAWL_API_KEY: "test", FIRECRAWL_URL: server.url.href })))
   ))))
   await server.stop(true)
   expect(calls).toBe(1)

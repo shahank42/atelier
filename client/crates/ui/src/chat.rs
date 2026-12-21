@@ -488,16 +488,10 @@ pub enum Context<'a> {
 }
 
 /// The one-line strip above the pill: reply arrow or agent status, the words, and ×.
-/// `live` false draws a leaving copy: same look, its own keys, no controls that act.
-pub fn context_strip<H: Host>(t: &Theme, context: Context<'_>, clear: Intent, live: bool) -> El {
+pub fn context_strip<H: Host>(t: &Theme, context: Context<'_>, clear: Intent) -> El {
     let (key, x) = match &context {
         Context::Changes { .. } => ("composer-changes", "clear-changes"),
         Context::Reply { .. } | Context::Agent { .. } => ("composer-context", "clear-reply"),
-    };
-    let (key, x) = if live {
-        (key.to_owned(), x.to_owned())
-    } else {
-        (format!("leaving-{key}"), format!("leaving-{x}"))
     };
     let (leading, words): (El, El) = match context {
         Context::Reply { author, text } => (
@@ -549,7 +543,7 @@ pub fn context_strip<H: Host>(t: &Theme, context: Context<'_>, clear: Intent, li
         .center_y()
         .child(leading)
         .child(words.grow(1.0))
-        .child(close_button::<H>(t, &x, "Remove", clear))
+        .child(close_button::<H>(t, x, "Remove", clear))
 }
 
 pub(crate) fn close_button<H: Host>(t: &Theme, key: &str, name: &str, intent: Intent) -> El {
@@ -698,30 +692,30 @@ pub fn composer_pill(t: &Theme, input: El, send: El) -> El {
         .child(send)
 }
 
-/// The composer. Strips (reply, agent, offline) sit on a shelf over the end of the
-/// conversation, so the text box and the message list never move. The shelf keeps its laid-out
-/// size; only its contents fade inside a clip: a strong ease-out in
-/// (0.18 s), a quicker ease-in out (0.14 s). `shown` false keeps the last strips mounted,
-/// invisible and inert, so they can leave.
-pub fn composer_shelf(t: &Theme, strips: Vec<El>, shown: bool, pill: El) -> El {
+/// The composer. Strips (changes, reply or agent, quotes, offline) sit on a shelf over the end of
+/// the conversation, so the text box and the message list never move. Every strip arrives and
+/// leaves the same way: it slides up out of the composer and back down into it.
+pub fn composer_shelf(t: &Theme, strips: Vec<(String, El)>, pill: El) -> El {
     const STRIP: f32 = 34.0;
-    // Room for every strip at once; the clip's bottom edge is the composer's top, so a strip that
-    // leaves slides down behind the composer instead of vanishing.
-    const ROOM: f32 = 3.0 * STRIP;
-    let strips = if shown { strips } else { Vec::new() };
-    let lift = strips.len() as f32 * STRIP;
-    let has = lift > 0.0;
+    // The most there can be (20 quotes, changes, reply, offline). The clip's bottom edge is the
+    // composer's top, so a leaving strip disappears into it.
+    const ROOM: f32 = 23.0 * STRIP;
+    let count = strips.len();
+    let lift = count as f32 * STRIP;
     let mut base = col()
         .key("composer-surface")
         .w_full()
         .min_w(0.0)
         .padding(4.0)
-        .fill(if has { t.p.shelf } else { Color::TRANSPARENT })
+        .fill(if count > 0 {
+            t.p.shelf
+        } else {
+            Color::TRANSPARENT
+        })
         .animated_changes()
         .frame_motion(crate::ease())
         .child(pill);
-    // The clip only shapes the shelf fill. Without strips it would cut off quotes fading out.
-    if has {
+    if count > 0 {
         base = base.clip_corners([0.0, 0.0, 26.0, 26.0]);
     }
     let backdrop = el()
@@ -733,29 +727,26 @@ pub fn composer_shelf(t: &Theme, strips: Vec<El>, shown: bool, pill: El) -> El {
         .fill(t.p.shelf)
         .animated_changes()
         .frame_motion(crate::ease());
-    // The strips' column springs up from behind the composer and back down behind it, with the
-    // backdrop; a strip that leaves rides it down, opaque, instead of vanishing. Fixed height, so
-    // only its position moves.
+    // Stacked from the bottom, so the strips that stay do not move when one above them goes.
     let rows = col()
         .key("composer-strips-inner")
-        .absolute(0.0, ROOM - lift)
+        .absolute(0.0, 0.0)
         .w_full()
         .h(ROOM)
         .px(4.0)
-        .pt(4.0)
-        .animated_changes()
-        .frame_motion(crate::ease())
-        .children(strips.into_iter().enumerate().map(|(i, s)| {
-            el().key(format!("composer-strip-{i}"))
+        .justify_end()
+        .children(strips.into_iter().enumerate().map(|(i, (key, strip))| {
+            let down = (count - i) as f32 * STRIP;
+            el().key(key)
                 .w_full()
                 .min_w(0.0)
                 .h(STRIP)
-                .pb(4.0)
-                .transition(rune::Transition::asymmetric(
-                    rune::Transition::none(),
-                    rune::Transition::offset(0.0, 0.0).fade_last(0.01),
-                ))
-                .child(s.h(STRIP - 4.0))
+                .pt(4.0)
+                .fill(t.p.shelf)
+                .animated_changes()
+                .frame_motion(crate::ease())
+                .transition(rune::Transition::offset(0.0, down).fade_last(0.01))
+                .child(strip)
         }));
     let shelf = el()
         .key("composer-strips")

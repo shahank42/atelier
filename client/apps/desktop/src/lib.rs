@@ -802,6 +802,16 @@ fn back_intent(model: &Model, size: SizeClass) -> Option<Intent> {
     if model.confirm_discard {
         return Some(Intent::CancelDiscard);
     }
+    // Side by side, the composer's strips are in view, so they go before the document beside it.
+    let strip = model.references().and_then(|draft| {
+        let quote = draft.citations.len().checked_sub(1);
+        quote
+            .map(Intent::RemoveCitation)
+            .or_else(|| draft.reply_to.as_ref().map(|_| Intent::ClearReply))
+    });
+    if size == SizeClass::Expanded && strip.is_some() {
+        return strip;
+    }
     if model.artifact_draft.is_some() {
         return Some(Intent::RequestDiscard);
     }
@@ -812,11 +822,8 @@ fn back_intent(model: &Model, size: SizeClass) -> Option<Intent> {
         return Some(Intent::ToggleAgents);
     }
 
-    if model
-        .references()
-        .is_some_and(|draft| draft.reply_to.is_some())
-    {
-        return Some(Intent::ClearReply);
+    if strip.is_some() {
+        return strip;
     }
     if size == SizeClass::Compact && model.screen == Screen::Room {
         return Some(Intent::ShowRooms);

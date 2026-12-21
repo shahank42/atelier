@@ -696,19 +696,6 @@ fn excerpt(m: &Model, msg: &Message) -> String {
     }
 }
 
-/// One strip above the composer, as data, so the last ones can be drawn again while leaving.
-#[derive(Clone, PartialEq)]
-enum Strip {
-    Offline,
-    Reply(String, String),
-    Changes(String),
-    Agent(String, Signal, client_core::SubagentId),
-}
-
-thread_local! {
-    static LEAVING: std::cell::RefCell<Vec<Strip>> = const { std::cell::RefCell::new(Vec::new()) };
-}
-
 fn visible_draft(model: &Model) -> Option<&client_core::Artifact> {
     model
         .artifact_draft
@@ -738,14 +725,18 @@ fn composer<H: Host>(t: &Theme, model: &Model, draft: &TextEdit) -> El {
     } else {
         format!("Message {room_name}")
     };
-    let mut now = Vec::new();
+    let mut strips: Vec<(String, El)> = Vec::new();
     // Still on the first connect is loading, not offline.
     let offline = model.connection != ConnectionState::Online && !model.loading();
     if offline {
-        now.push(Strip::Offline);
+        strips.push(("strip-offline".into(), offline_strip::<H>(t, None)));
     }
     if let Some(artifact) = changes {
-        now.push(Strip::Changes(artifact.title.clone()));
+        let title = &artifact.title;
+        strips.push((
+            "strip-changes".into(),
+            context_strip::<H>(t, Context::Changes { title }, Intent::RequestDiscard),
+        ));
     }
     if let Some(id) = reply {
         let source = match model.selected_thread() {
@@ -757,47 +748,30 @@ fn composer<H: Host>(t: &Theme, model: &Model, draft: &TextEdit) -> El {
             _ => room_name,
         };
         let text = source.map_or_else(|| "Message unavailable".to_owned(), |s| excerpt(model, s));
-        now.push(Strip::Reply(author.to_owned(), text));
+        let context = Context::Reply {
+            author,
+            text: &text,
+        };
+        strips.push((
+            "strip-context".into(),
+            context_strip::<H>(t, context, Intent::ClearReply),
+        ));
     } else if let Some(agent) = target {
-        now.push(Strip::Agent(
-            agent.name.clone(),
-            Signal::of(agent.status),
-            agent.id.clone(),
+        let context = Context::Agent {
+            name: &agent.name,
+            signal: Signal::of(agent.status),
+        };
+        strips.push((
+            "strip-context".into(),
+            context_strip::<H>(t, context, Intent::ToggleTask(agent.id.clone())),
         ));
     }
-    // The strips last shown stay drawn, invisible, so they can fade out after they go.
-    let shown = !now.is_empty();
-    let drawn = LEAVING.with(|last| {
-        let mut last = last.borrow_mut();
-        if shown {
-            last.clone_from(&now);
-        }
-        last.clone()
-    });
-    let strips = drawn
-        .iter()
-        .map(|strip| match strip {
-            Strip::Offline => offline_strip::<H>(t, None),
-            Strip::Changes(title) => {
-                context_strip::<H>(t, Context::Changes { title }, Intent::RequestDiscard, shown)
-            }
-            Strip::Reply(author, text) => context_strip::<H>(
-                t,
-                Context::Reply { author, text },
-                Intent::ClearReply,
-                shown,
-            ),
-            Strip::Agent(name, signal, id) => context_strip::<H>(
-                t,
-                Context::Agent {
-                    name,
-                    signal: *signal,
-                },
-                Intent::ToggleTask(id.clone()),
-                shown,
-            ),
-        })
-        .collect();
+    let citations = references.map_or(&[][..], |r| r.citations.as_slice());
+    for (i, c) in citations.iter().enumerate() {
+        // Keyed by content, so the one removed is the one that leaves.
+        let key = format!("strip-{}-{}-{}", c.source, c.quote, c.note);
+        strips.push((key, ui::citations::strip::<H>(t, i, c)));
+    }
     let input = bare_area::<H>(
         t,
         "composer",
@@ -806,20 +780,12 @@ fn composer<H: Host>(t: &Theme, model: &Model, draft: &TextEdit) -> El {
         Draft::Composer,
         Intent::Send,
     );
-    let citations = references.map_or(&[][..], |r| r.citations.as_slice());
     let ready = !citations.is_empty()
         || !draft.text.trim().is_empty()
         || target.is_some()
         || changes.is_some();
     let send = send_button::<H>(t, model.can_send() && ready, offline, Intent::Send);
-    let pill = composer_pill(t, input, send);
-    let content = ui::citation_tray(
-        t,
-        ui::citations::chips::<H>(t, citations),
-        pill,
-        !citations.is_empty(),
-    );
-    composer_shelf(t, strips, shown, content)
+    composer_shelf(t, strips, composer_pill(t, input, send))
 }
 
 pub fn front_desk<H: Host>(t: &Theme, model: &Model, draft: &TextEdit, class: SizeClass) -> El {
@@ -832,8 +798,12 @@ pub fn front_desk<H: Host>(t: &Theme, model: &Model, draft: &TextEdit, class: Si
             if ev.key != rune::Key::Escape {
                 return false;
             }
-            // Esc clears the reply, else the agent target; focus stays in the composer.
+            // Esc clears the last quote, the reply, then the agent target; focus stays put.
             let m = host.model();
+            if let Some(n) = m.references().map(|d| d.citations.len()).filter(|n| *n > 0) {
+                host.dispatch(Intent::RemoveCitation(n - 1));
+                return true;
+            }
             if m.references().is_some_and(|d| d.reply_to.is_some()) {
                 host.dispatch(Intent::ClearReply);
                 return true;

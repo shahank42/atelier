@@ -14,17 +14,10 @@ impl State {
     pub(super) fn dismiss_citation(&mut self) {
         self.citing = Citing::default();
         self.model.editor_highlight = None;
+        self.model.message_highlight = None;
     }
 
-    pub(super) fn visit(&mut self, index: usize, tx: &mut Tx) {
-        let Some(c) = self
-            .model
-            .references()
-            .and_then(|r| r.citations.get(index))
-            .cloned()
-        else {
-            return;
-        };
+    pub(super) fn visit(&mut self, mut c: Citation, tx: &mut Tx) {
         self.dismiss_citation();
         tx.clear_text_selection();
         tx.blur();
@@ -33,24 +26,36 @@ impl State {
             if self.model.confirm_discard {
                 return;
             }
-            if let Some(range) = &c.range {
-                if self.document.text.get(range.clone()) != Some(c.quote.as_str()) {
+            // A sent citation has no range: find the passage again.
+            let range = c.range.clone().or_else(|| {
+                let start = self.document.text.find(&c.quote)?;
+                Some(start..start + c.quote.len())
+            });
+            match range.filter(|r| self.document.text.get(r.clone()) == Some(c.quote.as_str())) {
+                Some(range) => {
+                    self.model.edit_markdown = !self.document.is_rich();
+                    self.model.editor_highlight = Some(range.clone());
+                    c.range = Some(range);
+                    tx.scroll_center_highlight_unless_visible_in(
+                        "artifact-scroll",
+                        "artifact-editor",
+                        "citation-highlight",
+                    );
+                }
+                None if c.marks.is_empty() => {
                     self.model.notice = Some("The cited text has changed.".into());
                     return;
                 }
-                self.model.edit_markdown = !self.document.is_rich();
-                self.model.editor_highlight = Some(range.clone());
-                tx.scroll_center_highlight_unless_visible_in(
-                    "artifact-scroll",
-                    "artifact-editor",
-                    "citation-highlight",
-                );
-            } else if let Some((path, _, _)) = c.marks.first() {
-                tx.scroll_center_unless_visible_in("artifact-scroll", path.clone());
+                None => {
+                    tx.scroll_center_unless_visible_in("artifact-scroll", c.marks[0].0.clone());
+                }
             }
         } else {
             tx.release_stick_bottom("thread");
             tx.scroll_center_unless_visible_in("thread", format!("msg-{}", c.source));
+            if c.marks.is_empty() {
+                self.model.message_highlight = Some(c.source.clone());
+            }
         }
         self.citing.visible = true;
         self.citing.flash = Some((c, tx.clock()));
@@ -64,7 +69,9 @@ impl State {
             let changed = shown != self.citing.visible;
             self.citing.visible = shown;
             if changed {
-                self.model.editor_highlight = if shown { c.range.clone() } else { None };
+                self.model.editor_highlight = c.range.clone().filter(|_| shown);
+                self.model.message_highlight =
+                    (shown && !c.document && c.marks.is_empty()).then(|| c.source.clone());
             }
             if elapsed >= 1.1 {
                 self.citing.flash = None;

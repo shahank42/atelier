@@ -23,6 +23,11 @@ pub fn message_column(t: &Theme) -> El {
         .gap(if t.touch() { 8.0 } else { 10.0 })
 }
 
+/// A message a quote just returned to, in the same tint as a cited passage.
+pub fn flashed(t: &Theme, item: El) -> El {
+    item.fill(t.p.accent.alpha(0.14)).radius(12.0)
+}
+
 /// The user's words in a right-aligned bubble.
 pub fn user_bubble(t: &Theme, body: String, unsent: bool) -> El {
     let bubble = col()
@@ -290,14 +295,21 @@ pub fn room_proposal<H: Host>(
     col().w_full().child(card)
 }
 
-/// The quoted line above a reply. Pressing it scrolls to the original.
+/// One quoted line above a message. Pressing it returns to the original and flashes it.
 pub fn reply_quote<H: Host>(
     t: &Theme,
     key: String,
     snippet: String,
-    target: String,
+    visit: client_core::Citation,
     end: bool,
 ) -> El {
+    let icon = if visit.quote.is_empty() {
+        &icons::REPLY
+    } else if visit.document {
+        &icons::FILE
+    } else {
+        &icons::QUOTE
+    };
     let line = row()
         .key(key)
         .min_w(0.0)
@@ -309,18 +321,15 @@ pub fn reply_quote<H: Host>(
         .hover_group()
         .focus_ring(2.0, 1.0, t.p.accent)
         .label(format!("Show original: {snippet}"))
-        .child(glyph(t, &icons::REPLY, 12.0, Tone::Fainter))
+        .child(glyph(t, icon, 12.0, Tone::Fainter))
         .child(
-            styled(snippet, font::LABEL, t.p.faint)
+            styled(snippet.replace('\n', " "), font::LABEL, t.p.faint)
                 .group_color(t.p.secondary)
                 .truncate()
                 .shrink()
                 .min_w(0.0),
         )
-        .on_press(move |_: &mut H, tx: &mut rune::Tx| {
-            tx.scroll_center_in("thread", target.clone());
-            tx.live_only();
-        });
+        .on_press(move |h: &mut H, tx: &mut rune::Tx| h.visit_citation(visit.clone(), tx));
     if end {
         aside(line)
     } else {
@@ -665,6 +674,8 @@ pub fn send_button<H: Host>(
 pub fn composer_pill(t: &Theme, input: El, send: El) -> El {
     row()
         .key("composer-card")
+        .animated_changes()
+        .frame_motion(crate::ease())
         .w_full()
         .min_w(0.0)
         .items_end()
@@ -700,15 +711,19 @@ pub fn composer_shelf(t: &Theme, strips: Vec<El>, shown: bool, pill: El) -> El {
     let strips = if shown { strips } else { Vec::new() };
     let lift = strips.len() as f32 * STRIP;
     let has = lift > 0.0;
-    let base = col()
+    let mut base = col()
         .key("composer-surface")
         .w_full()
         .min_w(0.0)
         .padding(4.0)
-        .clip_corners([0.0, 0.0, 26.0, 26.0])
         .fill(if has { t.p.shelf } else { Color::TRANSPARENT })
         .animated_changes()
+        .frame_motion(crate::ease())
         .child(pill);
+    // The clip only shapes the shelf fill. Without strips it would cut off quotes fading out.
+    if has {
+        base = base.clip_corners([0.0, 0.0, 26.0, 26.0]);
+    }
     let backdrop = el()
         .key("composer-strips-backdrop")
         .absolute(0.0, ROOM - lift)

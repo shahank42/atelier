@@ -189,7 +189,10 @@ fn quote_row<H: Host>(
             t,
             format!("quote-{}", id.as_str()),
             excerpt(m, source),
-            format!("msg-{}", target.as_str()),
+            client_core::Citation {
+                source: target.as_str().to_owned(),
+                ..Default::default()
+            },
             author == Author::You,
         ),
         None => thread_note(t, "Original message unavailable"),
@@ -208,6 +211,9 @@ fn message_row<H: Host>(t: &Theme, m: &Model, messages: &[Message], index: usize
     let entry = &messages[index];
     let id = entry.id.as_str();
     let mut item = message_column(t).key(format!("msg-{id}"));
+    if m.message_highlight.as_deref() == Some(id) {
+        item = ui::chat::flashed(t, item);
+    }
     if m.is_failed_reply(entry) {
         let latest = index + 1 == messages.len();
         return item.child(failed_note::<H>(
@@ -236,17 +242,19 @@ fn message_row<H: Host>(t: &Theme, m: &Model, messages: &[Message], index: usize
     if mine && let Some(artifact) = &entry.artifact {
         item = item.child(changes_line(t, &artifact.title));
     }
-    for citation in &entry.citations {
+    for (i, citation) in entry.citations.iter().enumerate() {
         item = item.child(
             col()
                 .w_full()
                 .items_end()
                 .gap(4.0)
-                .child(
-                    ui::label(t, format!("“{}”", citation.quote), Tone::Accent)
-                        .wrap()
-                        .selectable(true),
-                )
+                .child(reply_quote::<H>(
+                    t,
+                    format!("cited-{id}-{i}"),
+                    citation.quote.clone(),
+                    citation.clone(),
+                    true,
+                ))
                 .child(user_bubble(t, citation.note.clone(), false)),
         );
     }
@@ -801,11 +809,12 @@ fn composer<H: Host>(t: &Theme, model: &Model, draft: &TextEdit) -> El {
         || changes.is_some();
     let send = send_button::<H>(t, model.can_send() && ready, offline, Intent::Send);
     let pill = composer_pill(t, input, send);
-    let content = if citations.is_empty() {
-        pill
-    } else {
-        ui::citation_tray(t, ui::citations::chips::<H>(t, citations), pill)
-    };
+    let content = ui::citation_tray(
+        t,
+        ui::citations::chips::<H>(t, citations),
+        pill,
+        !citations.is_empty(),
+    );
     composer_shelf(t, strips, shown, content)
 }
 
@@ -849,6 +858,8 @@ pub fn front_desk<H: Host>(t: &Theme, model: &Model, draft: &TextEdit, class: Si
                 Some(Thread::Ready(_)) => 1.0,
             })
             .key("composer-slot")
+            .animated_changes()
+            .frame_motion(ui::ease())
             .px(if t.touch() { space::SM } else { space::LG })
             .pb(if t.touch() { space::SM } else { space::LG })
             .pt(space::XS),

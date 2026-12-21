@@ -363,8 +363,8 @@ impl Host for State {
         tx.clear_text_selection();
         tx.focus("composer", false);
     }
-    fn visit_citation(&mut self, index: usize, tx: &mut Tx) {
-        self.visit(index, tx)
+    fn visit_citation(&mut self, citation: client_core::Citation, tx: &mut Tx) {
+        self.visit(citation, tx)
     }
 
     fn model(&self) -> &Model {

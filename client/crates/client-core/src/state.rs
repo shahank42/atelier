@@ -381,6 +381,8 @@ pub struct Model {
     /// The artifact shown for the selected room.
     pub edit_markdown: bool,
     pub editor_highlight: Option<std::ops::Range<usize>>,
+    /// The message a citation or quote just returned to, while it flashes.
+    pub message_highlight: Option<String>,
     pub open_artifact: Option<String>,
     /// Unsaved edits in the selected room; `None` while the artifact is unchanged.
     pub artifact_draft: Option<Artifact>,
@@ -460,6 +462,7 @@ impl Default for Model {
             sending: HashMap::new(),
             edit_markdown: false,
             editor_highlight: None,
+            message_highlight: None,
             open_artifact: None,
             artifact_draft: None,
             confirm_discard: false,

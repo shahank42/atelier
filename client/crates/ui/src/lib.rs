@@ -279,7 +279,8 @@ pub trait Host: 'static {
     fn cite(&mut self, source: client_core::Citation);
     fn citation_note(&mut self) -> &mut TextEdit;
     fn add_citation(&mut self, tx: &mut rune::Tx);
-    fn visit_citation(&mut self, index: usize, tx: &mut rune::Tx);
+    /// Return to a cited passage or message and flash it.
+    fn visit_citation(&mut self, citation: client_core::Citation, tx: &mut rune::Tx);
     fn model(&self) -> &Model;
     fn dispatch(&mut self, intent: Intent) -> bool;
     fn draft(&mut self, draft: Draft) -> &mut TextEdit;
@@ -509,12 +510,20 @@ pub fn root(t: &Theme, shell: El, layer: Vec<El>) -> El {
         .hover_motion_within(fade(), fade())
 }
 
-pub fn citation_tray(t: &Theme, chips: El, pill: El) -> El {
+/// Always drawn, so adding the first citation or sending the last never remounts the pill.
+pub fn citation_tray(t: &Theme, chips: El, pill: El, has: bool) -> El {
     col()
+        .key("citation-tray")
         .w_full()
         .min_w(0.0)
         .radius(24.0)
-        .fill(t.p.shelf)
+        .fill(if has {
+            t.p.shelf
+        } else {
+            rune::Color::TRANSPARENT
+        })
+        .animated_changes()
+        .frame_motion(ease())
         .child(chips)
         .child(pill)
 }

@@ -11,11 +11,19 @@ use ui::rail::{RoomRow, rail_brand, rail_footer, room_row};
 use ui::{Action, Host, Theme, scroll_area, size, space};
 
 fn preview(message: &client_core::Message) -> String {
-    plain_line(
-        message
-            .room_proposal()
-            .map_or(&message.body, |draft| &draft.name),
-    )
+    if let Some(draft) = message.room_proposal() {
+        return plain_line(&draft.name);
+    }
+    if message.body.is_empty()
+        && let Some(c) = message.citations.first()
+    {
+        return plain_line(&c.note);
+    }
+    // Sent with document edits and no words.
+    match &message.artifact {
+        Some(artifact) if message.body.is_empty() => format!("Changes in {}", artifact.title),
+        _ => plain_line(&message.body),
+    }
 }
 
 /// The first non-blank line with markdown syntax removed: heading and list markers, emphasis,
@@ -85,9 +93,10 @@ fn room_rows<H: Host>(t: &Theme, model: &Model, layer: &mut Vec<El>, compact: bo
                 room.pinned,
                 room.status == RoomStatus::Working,
                 model.unread.contains(&room.id),
-                model
-                    .last_message(&room.id)
-                    .map_or_else(|| room.purpose.clone(), preview),
+                model.last_message(&room.id).map_or_else(
+                    || plain_line(room.last_reply.as_deref().unwrap_or(&room.purpose)),
+                    preview,
+                ),
             )
         })
         .collect();
@@ -125,9 +134,10 @@ fn room_rows<H: Host>(t: &Theme, model: &Model, layer: &mut Vec<El>, compact: bo
                 let Some(room) = ordered.get(index) else {
                     return el().h(row_h);
                 };
-                let preview = m
-                    .last_message(&room.id)
-                    .map_or_else(|| plain_line(&room.purpose), preview);
+                let preview = m.last_message(&room.id).map_or_else(
+                    || plain_line(room.last_reply.as_deref().unwrap_or(&room.purpose)),
+                    preview,
+                );
                 let secondary_id = room.id.clone();
                 let hold_id = room.id.clone();
                 room_row::<H>(
@@ -183,7 +193,13 @@ pub fn rail<H: Host>(t: &Theme, model: &Model, avatar: Option<&Pixels>, layer: &
         .min_h(0.0)
         .px(space::XS)
         .child(rail_brand::<H>(t, compact))
-        .child(room_rows::<H>(t, model, layer, compact))
+        .child(if model.loading() {
+            ui::chat::loading_list(t, "Loading rooms")
+                .key("rooms-loading")
+                .grow(1.0)
+        } else {
+            room_rows::<H>(t, model, layer, compact)
+        })
         .child(rail_footer::<H>(t, model.display_name(), avatar, compact))
 }
 
@@ -201,7 +217,13 @@ pub fn rooms_screen<H: Host>(
         .min_h(0.0)
         .px(space::SM)
         .child(rail_brand::<H>(t, false))
-        .child(room_rows::<H>(t, model, layer, false))
+        .child(if model.loading() {
+            ui::chat::loading_list(t, "Loading rooms")
+                .key("rooms-loading")
+                .grow(1.0)
+        } else {
+            room_rows::<H>(t, model, layer, false)
+        })
         .child(rail_footer::<H>(t, model.display_name(), avatar, false))
 }
 

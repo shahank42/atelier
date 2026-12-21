@@ -3,7 +3,7 @@
 #![forbid(unsafe_code)]
 
 pub fn start() {
-    rune::App::new(atelier_desktop::spec()).run();
+    atelier_desktop::app().run();
 }
 
 rune::android_main!(start);

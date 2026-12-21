@@ -41,6 +41,7 @@ export default defineSchema({
     name: v.string(),
     purpose: v.string(),
     pinned: v.boolean(),
+    preview: v.optional(v.object({ intro: v.string(), body: v.string() })),
     lastReply: v.optional(v.string()),
     state: v.union(
       v.object({ kind: v.literal("deleted") }),
@@ -54,6 +55,14 @@ export default defineSchema({
     description: v.string(),
     instructions: v.string(),
   }).index("by_room_name", ["roomId", "name"]),
+  documents: defineTable({
+    roomId: v.id("rooms"),
+    // The turn in which the assistant last wrote it.
+    requestId: v.string(),
+    title: v.string(),
+    body: v.string(),
+    revision: v.number(),
+  }).index("by_turn", ["roomId", "requestId"]),
   notifications: defineTable({
     userId: v.id("users"),
     title: v.string(),

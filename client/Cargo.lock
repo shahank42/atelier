@@ -325,6 +325,7 @@ dependencies = [
  "feature-rooms",
  "feature-settings",
  "rune",
+ "serde_json",
  "ui",
 ]
 
@@ -998,6 +999,7 @@ name = "feature-right-panel"
 version = "0.0.1"
 dependencies = [
  "client-core",
+ "pulldown-cmark",
  "rune",
  "ui",
 ]

@@ -100,20 +100,83 @@ function message(row: Doc<typeof TABLE_MESSAGES>) {
     ...content.metadata,
   };
 }
+async function document(ctx: QueryCtx, roomId: Id<"rooms">, id: string) {
+  const key = ctx.db.normalizeId("documents", id);
+  const row = key && (await ctx.db.get("documents", key));
+  return row && row.roomId === roomId ? row : null;
+}
+function artifact({ _id, title, body, revision }: Doc<"documents">) {
+  return { id: _id, title, body, revision };
+}
+// Messages store only the document id, so every payload carries the latest text.
+async function present(ctx: QueryCtx, row: Doc<typeof TABLE_MESSAGES>) {
+  const { artifactId, ...result } = message(row);
+  const doc = artifactId && (await document(ctx, row.thread_id as Id<"rooms">, artifactId));
+  return doc ? { ...result, artifact: artifact(doc) } : result;
+}
 export const messages = query({
   args: roomArgs,
   handler: async (ctx, { roomId }) => {
     await owned(ctx, roomId);
-    return (await history(ctx, roomId).collect()).map(message);
+    return Promise.all((await history(ctx, roomId).collect()).map((m) => present(ctx, m)));
   },
 });
 const turn = { ...roomArgs, requestId: v.string() };
+export const publish = internalMutation({
+  args: { ...turn, intro: v.string(), body: v.string() },
+  handler: async (ctx, { roomId, requestId, intro, body }) => {
+    const row = await ctx.db.get(roomId);
+    if (row?.state.kind !== "working" || row.state.requestId !== requestId) return;
+    if (intro.length + body.length > 64000) throw new Error("Invalid reply");
+    await ctx.db.patch("rooms", roomId, { preview: { intro, body } });
+  },
+});
+export const preview = query({
+  args: roomArgs,
+  handler: async (ctx, { roomId }) => {
+    const { state, preview: partial } = await owned(ctx, roomId);
+    if (state.kind !== "working" || !partial) return [];
+    const replyTo = roomId + ":" + state.requestId;
+    let handoff;
+    if (partial.intro) {
+      const job = await ctx.db
+        .query("tasks")
+        .withIndex("by_turn", (q) => q.eq("roomId", roomId).eq("requestId", state.requestId))
+        .first();
+      handoff =
+        job?.name ??
+        (
+          await ctx.db
+            .query("documents")
+            .withIndex("by_turn", (q) => q.eq("roomId", roomId).eq("requestId", state.requestId))
+            .first()
+        )?.title;
+    }
+    return [
+      ...(partial.intro ? [{ id: "intro:" + replyTo, body: partial.intro, replyTo, handoff }] : []),
+      ...(partial.body ? [{ id: "reply:" + replyTo, body: partial.body, replyTo }] : []),
+    ];
+  },
+});
 export const send = mutation({
   args: {
     ...turn,
     body: v.string(),
     references: v.optional(
-      v.object({ taskIds: v.array(v.id("tasks")), replyTo: v.optional(v.string()) }),
+      v.object({
+        taskIds: v.array(v.id("tasks")),
+        replyTo: v.optional(v.string()),
+        citations: v.optional(
+          v.array(
+            v.object({
+              source: v.string(),
+              document: v.boolean(),
+              quote: v.string(),
+              note: v.string(),
+            }),
+          ),
+        ),
+      }),
     ),
     decision: v.optional(
       v.union(
@@ -125,14 +188,21 @@ export const send = mutation({
         }),
       ),
     ),
+    artifactEdit: v.optional(v.object({ id: v.string(), body: v.string(), revision: v.number() })),
   },
-  handler: async (ctx, { roomId, requestId, body, references, decision }) => {
+  handler: async (ctx, { roomId, requestId, body, references, decision, artifactEdit }) => {
     const row = await owned(ctx, roomId);
     if (
       !requestId ||
       requestId.length > 128 ||
-      (!body.trim() && !decision && !references?.taskIds.length && !references?.replyTo) ||
-      body.length > 16000
+      (!body.trim() &&
+        !decision &&
+        !artifactEdit &&
+        !references?.citations?.length &&
+        !references?.taskIds.length &&
+        !references?.replyTo) ||
+      body.length > 16000 ||
+      (artifactEdit?.body.length ?? 0) > 64000
     )
       throw new ConvexError("Invalid message");
     const messageId = roomId + ":" + requestId;
@@ -140,8 +210,27 @@ export const send = mutation({
       .query(TABLE_MESSAGES)
       .withIndex("by_record_id", (q) => q.eq("id", messageId))
       .unique();
-    if (previous) return message(previous);
+    if (previous) return present(ctx, previous);
     await limits.limit(ctx, "generation", { key: row.userId, throws: true });
+    const citations = references?.citations ?? [];
+    if (
+      citations.length > 20 ||
+      citations.reduce((n, c) => n + c.quote.length + c.note.length, 0) > 64000
+    )
+      throw new ConvexError("Too many citations");
+    for (const c of citations) {
+      if (!c.quote.trim() || !c.note.trim() || c.source.length > 256)
+        throw new ConvexError("Invalid citation");
+      if (c.document) {
+        if (!(await document(ctx, roomId, c.source))) throw new ConvexError("Invalid citation");
+      } else {
+        const source = await ctx.db
+          .query(TABLE_MESSAGES)
+          .withIndex("by_record_id", (q) => q.eq("id", c.source))
+          .unique();
+        if (source?.thread_id !== roomId) throw new ConvexError("Invalid citation");
+      }
+    }
     if (references?.replyTo) {
       const reply = await ctx.db
         .query(TABLE_MESSAGES)
@@ -170,6 +259,17 @@ export const send = mutation({
         });
       }
     }
+    let artifactId: Id<"documents"> | undefined;
+    if (artifactEdit) {
+      const doc = await document(ctx, roomId, artifactEdit.id);
+      if (!doc) throw new ConvexError("Document unavailable");
+      if (doc.revision !== artifactEdit.revision) throw new ConvexError("Old document");
+      artifactId = doc._id;
+      await ctx.db.patch("documents", doc._id, {
+        body: artifactEdit.body,
+        revision: doc.revision + 1,
+      });
+    }
     await room.send(ctx, roomId, { type: "SEND", requestId });
     const key = await ctx.db.insert(TABLE_MESSAGES, {
       id: messageId,
@@ -177,11 +277,11 @@ export const send = mutation({
       thread_id: roomId,
       role: "user",
       type: "text",
-      content: encode(body, { requestId, ...references, decision }),
+      content: encode(body, { requestId, ...references, decision, artifactId }),
       createdAt: new Date().toISOString(),
     });
     await workflow.start(ctx, internal.threads.reply, { roomId, requestId });
-    return message((await ctx.db.get(key))!);
+    return present(ctx, (await ctx.db.get(key))!);
   },
 });
 export function encode(content: string, metadata: Record<string, unknown>) {
@@ -197,25 +297,55 @@ export const context = internalQuery({
       .query("skills")
       .withIndex("by_room_name", (q) => q.eq("roomId", roomId))
       .collect();
-    const turns = (await history(ctx, roomId).order("desc").take(24))
-      .toReversed()
-      .map((m) => ({ role: m.role as "user" | "assistant", content: String(message(m).body) }));
+    const rows = (await history(ctx, roomId).order("desc").take(24)).toReversed();
+    const written: string[] = [];
+    const turns = [];
+    for (const m of rows) {
+      const { body, artifactId, citations } = message(m);
+      const doc = artifactId && (await document(ctx, roomId, artifactId));
+      if (doc) written.push(doc._id);
+      turns.push({
+        role: m.role as "user" | "assistant",
+        content:
+          String(body) +
+          (citations?.length
+            ? "\nSelected passages and user notes: " + JSON.stringify(citations)
+            : "") +
+          (doc ? `\n[Document ${doc._id}: ${doc.title}]` : ""),
+      });
+    }
     const latest = await history(ctx, roomId).order("desc").first();
     const submission = message(latest!);
     const meta = submission.decision;
     const references: string[] = [];
+    // Full text of the edited, quoted and newest documents, so a rewrite never starts from a cut copy.
+    const open = new Set<string>(written.slice(-1));
+    for (const c of submission.citations ?? []) if (c.document) open.add(c.source);
+    if (submission.artifactId) {
+      open.add(submission.artifactId);
+      references.push(
+        "The user edited document " + submission.artifactId + ". Keep their changes.",
+      );
+    }
     if (submission.replyTo) {
       const target = await ctx.db
         .query(TABLE_MESSAGES)
         .withIndex("by_record_id", (q) => q.eq("id", submission.replyTo))
         .unique();
-      if (target?.thread_id === roomId)
-        references.push(String(message(target).body).slice(0, 8000));
+      if (target?.thread_id === roomId) {
+        const quoted = message(target);
+        references.push(String(quoted.body).slice(0, 8000));
+        if (quoted.artifactId) open.add(quoted.artifactId);
+      }
     }
     for (const id of submission.taskIds ?? []) {
       const job = await ctx.db.get("tasks", id);
       if (job?.roomId === roomId)
         references.push(JSON.stringify({ task: job.task, state: job.state }).slice(0, 4000));
+    }
+    for (const id of open) {
+      const doc = await document(ctx, roomId, id);
+      if (doc) references.push(JSON.stringify({ document: artifact(doc) }));
     }
     if (references.length)
       turns[turns.length - 1].content += "\nReferenced material:\n" + references.join("\n");
@@ -253,17 +383,45 @@ export const finish = internalMutation({
       .collect();
     for (const job of unfinished)
       if (job.state.kind === "working") await task.send(ctx, job._id, { type: "FAIL" });
+    const written = await ctx.db
+      .query("documents")
+      .withIndex("by_turn", (q) => q.eq("roomId", roomId).eq("requestId", requestId))
+      .first();
     await room.send(ctx, roomId, { type: "FINISH", requestId });
-    await ctx.db.patch("rooms", roomId, { lastReply: requestId });
+    await ctx.db.patch("rooms", roomId, { lastReply: requestId, preview: undefined });
     const replyTo = roomId + ":" + requestId;
+    const intro = !failed && row.preview?.intro;
+    const taskIds = unfinished.map((t) => t._id);
+    const now = Date.now();
+    if (intro) {
+      await ctx.db.insert(TABLE_MESSAGES, {
+        id: "intro:" + replyTo,
+        resourceId: row.userId,
+        thread_id: roomId,
+        role: "assistant",
+        type: "text",
+        content: encode(intro, {
+          replyTo,
+          taskIds,
+          documentHandoff: taskIds.length ? undefined : written?._id,
+        }),
+        createdAt: new Date(now).toISOString(),
+      });
+    }
     await ctx.db.insert(TABLE_MESSAGES, {
       id: "reply:" + replyTo,
       resourceId: row.userId,
       thread_id: roomId,
       role: "assistant",
       type: "text",
-      content: encode(body, { replyTo, setup, failed, taskIds: unfinished.map((t) => t._id) }),
-      createdAt: new Date().toISOString(),
+      content: encode(body, {
+        replyTo,
+        setup,
+        failed,
+        taskIds: intro ? [] : taskIds,
+        artifactId: written?._id,
+      }),
+      createdAt: new Date(now).toISOString(),
     });
   },
 });
@@ -309,10 +467,15 @@ export const cleanup = internalMutation({
       .query("tasks")
       .withIndex("by_room", (q) => q.eq("roomId", roomId))
       .take(20);
+    const documents = await ctx.db
+      .query("documents")
+      .withIndex("by_turn", (q) => q.eq("roomId", roomId))
+      .take(10);
+    for (const d of documents) await ctx.db.delete("documents", d._id);
     for (const m of batch) await ctx.db.delete(TABLE_MESSAGES, m._id);
     for (const s of skills) await ctx.db.delete("skills", s._id);
     for (const t of jobs) await task.purge(ctx, t._id, { force: true });
-    if (batch.length + skills.length + jobs.length)
+    if (batch.length + skills.length + jobs.length + documents.length)
       await ctx.scheduler.runAfter(0, internal.threads.cleanup, { roomId });
     else await room.purge(ctx, roomId);
   },
@@ -433,6 +596,33 @@ export const decide = internalMutation({
     await task.send(ctx, id, { type: confirm ? "CONFIRM" : "CANCEL" });
     await ctx.db.patch("tasks", id, { requestId });
     await ctx.db.patch("tasks", id, { updatedAt: Date.now() });
+  },
+});
+// One document per turn: a retried or repeated create rewrites it instead of adding a copy.
+export const writeDocument = internalMutation({
+  args: { ...turn, documentId: v.optional(v.string()), title: v.string(), body: v.string() },
+  handler: async (ctx, { roomId, requestId, documentId, title, body }) => {
+    const row = await ctx.db.get(roomId);
+    if (row?.state.kind !== "working" || row.state.requestId !== requestId)
+      throw new Error("Stale request");
+    if (!title.trim() || title.length > 200 || !body.trim() || body.length > 64000)
+      throw new Error("Invalid document");
+    const current = await ctx.db
+      .query("documents")
+      .withIndex("by_turn", (q) => q.eq("roomId", roomId).eq("requestId", requestId))
+      .first();
+    const doc = documentId ? await document(ctx, roomId, documentId) : current;
+    if (documentId && !doc) throw new Error("Document unavailable");
+    if (current && current._id !== doc?._id) throw new Error("One document per reply");
+    if (!doc) return ctx.db.insert("documents", { roomId, requestId, title, body, revision: 1 });
+    const same = doc.title === title && doc.body === body;
+    await ctx.db.patch("documents", doc._id, {
+      requestId,
+      title,
+      body,
+      revision: same ? doc.revision : doc.revision + 1,
+    });
+    return doc._id;
   },
 });
 export const skill = internalMutation({

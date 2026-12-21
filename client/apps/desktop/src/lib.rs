@@ -1,5 +1,8 @@
 #![forbid(unsafe_code)]
 
+mod citations;
+mod scenes;
+
 use std::cell::Cell;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
@@ -30,8 +33,11 @@ fn session_key() -> String {
 
 pub struct State {
     model: Model,
+    citing: citations::Citing,
     idea: TextEdit,
     composer: TextEdit,
+    document: TextEdit,
+    document_source: Option<(String, String)>,
     composer_room: Option<client_core::RoomId>,
     saved_composers: std::collections::HashMap<client_core::RoomId, TextEdit>,
     email: TextEdit,
@@ -66,15 +72,13 @@ impl Default for State {
         let (avatar_outbox, avatar_inbox) = channel();
         let prefs =
             std::env::var("ATELIER_PREFS").map_or_else(|_| Prefs::open("atelier"), Prefs::at);
-        let mut model = Model {
-            dismissed: prefs.get(DISMISSALS).unwrap_or_default(),
-            appearance: prefs.get(APPEARANCE).unwrap_or_default(),
-            zoom: prefs
-                .get::<f32>(ZOOM)
-                .unwrap_or(1.0)
-                .clamp(ZOOM_LEVELS[0], ZOOM_LEVELS[ZOOM_LEVELS.len() - 1]),
-            ..Model::default()
-        };
+        let mut model = Model::default();
+        model.dismissed = prefs.get(DISMISSALS).unwrap_or_default();
+        model.appearance = prefs.get(APPEARANCE).unwrap_or_default();
+        model.zoom = prefs
+            .get::<f32>(ZOOM)
+            .unwrap_or(1.0)
+            .clamp(ZOOM_LEVELS[0], ZOOM_LEVELS[ZOOM_LEVELS.len() - 1]);
         model.set_cloud_configured(configured_url().is_some());
         // The model clamps saved widths to its ranges; the command it returns is not saved again.
         model.intent(Intent::ResizeRail(
@@ -85,8 +89,11 @@ impl Default for State {
         ));
         Self {
             model,
+            citing: Default::default(),
             idea: TextEdit::new(""),
             composer: TextEdit::new(""),
+            document: TextEdit::new(""),
+            document_source: None,
             composer_room: None,
             saved_composers: Default::default(),
             email: TextEdit::new(""),
@@ -123,13 +130,51 @@ impl State {
         delivered
     }
 
+    fn sync_document(&mut self) {
+        let Some(id) = &self.model.open_artifact else {
+            if self.document_source.take().is_some() {
+                self.document = TextEdit::new("");
+            }
+            return;
+        };
+        let Some(doc) = self
+            .model
+            .artifact_draft
+            .as_ref()
+            .filter(|d| &d.id == id)
+            .or_else(|| self.model.artifact(id))
+        else {
+            return;
+        };
+        if self
+            .document_source
+            .as_ref()
+            .is_some_and(|(key, body)| key == id && body == &doc.body)
+        {
+            return;
+        }
+        // Preserve selection and undo history when the editor echoes its own change.
+        if self
+            .document_source
+            .as_ref()
+            .is_none_or(|(key, _)| key != id)
+            || feature_right_panel::markdown(&self.document) != doc.body
+        {
+            self.document = feature_right_panel::document(&doc.body);
+        }
+        self.document_source = Some((id.clone(), doc.body.clone()));
+    }
+
     fn run(&mut self, cmds: Vec<Cmd>) {
+        self.sync_document();
         if cmds.iter().any(|c| matches!(c, Cmd::SaveSession(None))) {
             self.saved_composers.clear();
             self.composer_room = None;
             self.composer = TextEdit::new("");
         }
         if self.composer_room != self.model.selected {
+            self.dismiss_citation();
+            self.model.edit_markdown = false;
             let next = self
                 .model
                 .selected
@@ -276,20 +321,96 @@ impl State {
 }
 
 impl Host for State {
+    fn cite(&mut self, c: client_core::Citation) {
+        self.dismiss_citation();
+        self.model.editor_highlight = c.range.clone();
+        self.citing.source = Some(c);
+    }
+    fn citation_note(&mut self) -> &mut TextEdit {
+        &mut self.citing.note
+    }
+    fn add_citation(&mut self, tx: &mut Tx) {
+        let note = self.citing.note.text.trim().to_owned();
+        if note.is_empty() {
+            return;
+        }
+        let Some(mut c) = self.citing.source.clone() else {
+            return;
+        };
+        let existing = self
+            .model
+            .references()
+            .map_or(&[][..], |r| r.citations.as_slice());
+        if existing.len() >= 20
+            || existing
+                .iter()
+                .map(|c| c.quote.len() + c.note.len())
+                .sum::<usize>()
+                + c.quote.len()
+                + note.len()
+                > 64000
+        {
+            self.model.notice = Some("Too much quoted text. Shorten the selection or note.".into());
+            return;
+        }
+        c.note = note;
+        let close = c.document && self.size.get() != SizeClass::Expanded && self.model.agents_open;
+        self.dismiss_citation();
+        self.dispatch(Intent::AddCitation(c));
+        if close {
+            self.dispatch(Intent::ToggleAgents);
+        }
+        tx.clear_text_selection();
+        tx.focus("composer", false);
+    }
+    fn visit_citation(&mut self, citation: client_core::Citation, tx: &mut Tx) {
+        self.visit(citation, tx)
+    }
+
     fn model(&self) -> &Model {
         &self.model
     }
 
     fn dispatch(&mut self, intent: Intent) -> bool {
+        if matches!(
+            intent,
+            Intent::CloseAccount
+                | Intent::SetCreatingAccount(_)
+                | Intent::SignIn { .. }
+                | Intent::SignUp { .. }
+        ) {
+            self.password.set_revealed(false);
+        }
+        if matches!(
+            intent,
+            Intent::OpenArtifact(_)
+                | Intent::CloseArtifact
+                | Intent::ToggleMarkdown
+                | Intent::ToggleAgents
+                | Intent::OpenSettings
+                | Intent::Send(_)
+                | Intent::SignOut
+        ) {
+            self.dismiss_citation();
+        }
         let cmds = self.model.intent(intent);
         let issued = !cmds.is_empty();
         self.run(cmds);
         issued
     }
 
+    fn set_resizing(&mut self, on: bool) {
+        self.model.resizing = on;
+    }
+
+    fn mark_copied(&mut self, key: String, until: f64) {
+        self.model.copied = Some((key, until));
+    }
+
     fn draft(&mut self, draft: Draft) -> &mut TextEdit {
         match draft {
             Draft::RoomIdea => &mut self.idea,
+            Draft::Artifact => &mut self.document,
             Draft::Composer => &mut self.composer,
             Draft::Email => &mut self.email,
             Draft::Password => &mut self.password,
@@ -314,20 +435,32 @@ fn rail_column(state: &State, t: &Theme, width: f32, layer: &mut Vec<El>) -> El 
     collapsible_rail(
         state.model.rail_open,
         width,
+        state.model.resizing,
         feature_rooms::rail::<State>(t, &state.model, state.user_avatar(), layer),
     )
 }
 
 /// The right panel, in its own column that shrinks gracefully on narrow windows without getting
 /// squished by wide chat content.
-fn panel_column(state: &State, t: &Theme, width: f32) -> El {
+fn panel_column(state: &State, t: &Theme, width: f32, layer: &mut Vec<El>) -> El {
     col()
         .key("panel-slot")
+        .animated_changes()
+        .reflow_motion(if state.model.resizing {
+            rune::Anim::INSTANT
+        } else {
+            ui::RAIL_SPRING.into()
+        })
         .w(width)
         .shrink_by(0.0)
         .h_full()
         .min_h(0.0)
-        .child(feature_right_panel::right_panel::<State>(t, &state.model))
+        .child(feature_right_panel::right_panel::<State>(
+            t,
+            &state.model,
+            &state.document,
+            layer,
+        ))
 }
 
 fn rail_handle(t: &Theme, width: f32) -> El {
@@ -369,7 +502,10 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     let mut layer = Vec::new();
     let page = full_page(state, &t, size);
     let rooms = state.model.page == Page::Rooms;
-    let shell = if size == SizeClass::Compact {
+    let shell = if size == SizeClass::Compact
+        || (state.model.page == Page::Account
+            && !matches!(state.model.cloud, CloudState::SignedIn { .. }))
+    {
         match page {
             Some(page) => col().w_full().h_full().min_h(0.0).child(page),
             None => phone_shell(state, &t, width, &mut layer),
@@ -381,10 +517,14 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         } else {
             size::RAIL_COLLAPSED
         };
-        let eff_panel_w = state
-            .model
-            .panel_width
-            .min((width - rail_taken - 260.0).max(200.0));
+        let document_open = state.model.open_artifact.is_some()
+            && state.model.right_panel_tab == client_core::RightPanelTab::Artifacts;
+        let panel_width = if document_open && state.model.panel_width == 340.0 {
+            460.0
+        } else {
+            state.model.panel_width
+        };
+        let eff_panel_w = panel_width.min((width - rail_taken - 260.0).max(200.0));
         let mut shell = row()
             .w_full()
             .h_full()
@@ -396,6 +536,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
             None => {
                 shell = shell.child(animated_main_slot(
                     &t,
+                    state.model.resizing,
                     feature_front_desk::front_desk::<State>(
                         &t,
                         &state.model,
@@ -406,7 +547,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
                 if size == SizeClass::Expanded {
                     shell = shell
                         .child(panel_handle(&t, eff_panel_w))
-                        .child(panel_column(state, &t, eff_panel_w));
+                        .child(panel_column(state, &t, eff_panel_w, &mut layer));
                 }
                 shell
             }
@@ -423,8 +564,24 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         .pr(pad + right)
         .pb(pad + bottom)
         .pl(pad + left);
-    if rooms && size != SizeClass::Expanded {
-        feature_right_panel::right_panel_sheet::<State>(&t, &state.model, &mut layer);
+    if rooms
+        && size != SizeClass::Expanded
+        && !(size == SizeClass::Compact && widgets_open(&state.model))
+    {
+        let mut overlay = Vec::new();
+        if state.model.agents_open {
+            state.citation_layer(&t, cx, &mut overlay);
+        }
+        feature_right_panel::right_panel_sheet::<State>(
+            &t,
+            &state.model,
+            &state.document,
+            overlay,
+            &mut layer,
+        );
+    }
+    if rooms {
+        feature_right_panel::discard_dialog::<State>(&t, &state.model, &mut layer);
     }
     feature_settings::mount::<State>(
         &t,
@@ -439,10 +596,17 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         },
         &mut layer,
     );
+    if rooms && (size == SizeClass::Expanded || !state.model.agents_open) {
+        state.citation_layer(&t, cx, &mut layer);
+    }
     if let Some(notice) = &state.model.notice {
         toast_notice::<State>(&t, notice, Intent::DismissNotice, &mut layer);
     }
     ui::root(&t, shell, layer)
+}
+
+fn widgets_open(model: &Model) -> bool {
+    model.agents_open && model.right_panel_tab == client_core::RightPanelTab::Widgets
 }
 
 /// Phones: the chat is home. Swiping right (or the room tile) pushes it aside to reveal the
@@ -456,7 +620,14 @@ fn phone_shell(state: &State, t: &Theme, width: f32, layer: &mut Vec<El>) -> El 
     );
     let sidebar_w = (width - 56.0).max(240.0);
     let pushed = state.model.screen == Screen::Rooms;
-    let rest = if pushed { sidebar_w } else { 0.0 };
+    let widgets = widgets_open(&state.model);
+    let rest = if pushed {
+        sidebar_w
+    } else if widgets {
+        -width
+    } else {
+        0.0
+    };
     // Spring to the new resting place only when it changes; drags move it directly.
     if state.push_rest.get() != rest {
         if state.push_rest.get().is_nan() {
@@ -473,72 +644,19 @@ fn phone_shell(state: &State, t: &Theme, width: f32, layer: &mut Vec<El>) -> El 
     let content = col().w_full().h_full().min_h(0.0);
     let surface = ui::pushed_panel(
         t,
-        if pushed { content.inert() } else { content }.child(chat),
+        if pushed || widgets {
+            content.inert()
+        } else {
+            content
+        }
+        .child(chat),
     );
     let mut front = col()
         .key("pushed-chat")
-        .w_full()
+        .w(width)
+        .shrink_by(0.0)
         .h_full()
         .min_h(0.0)
-        .live_offset(state.push.smooth_with(ui::ease()))
-        .touch_drag_axis(true)
-        .claims_drag_axis(true)
-        .drag_threshold(10.0)
-        .on_drag::<State>(move |host, d, tx| {
-            let from = if host.model.screen == Screen::Rooms {
-                sidebar_w
-            } else {
-                0.0
-            };
-            let raw = from + d.dx;
-            // Past either end it resists, as swipe-to-reply does, instead of stopping dead.
-            let x = if raw < 0.0 {
-                -24.0 * (1.0 - (raw / 24.0).exp())
-            } else if raw > sidebar_w {
-                sidebar_w + 24.0 * (1.0 - (-(raw - sidebar_w) / 24.0).exp())
-            } else {
-                raw
-            };
-            // Release speed in points per millisecond, from the last two moves.
-            let now = std::time::Instant::now();
-            let (last_x, last_t, speed) = track.get();
-            let ms = now.duration_since(last_t).as_secs_f32() * 1000.0;
-            let speed = if d.phase == rune::Phase::Down || ms <= 0.0 || ms > 80.0 {
-                if d.phase == rune::Phase::Down {
-                    0.0
-                } else {
-                    speed
-                }
-            } else {
-                (d.dx - last_x) / ms
-            };
-            track.set((d.dx, now, speed));
-            if d.phase != rune::Phase::Up {
-                live.snap([x, 0.0]);
-                tx.live_only();
-                return;
-            }
-            // A flick (over 0.11 pt/ms) wins; otherwise past a third of the width opens.
-            let open = !d.cancelled()
-                && if speed.abs() > 0.11 {
-                    speed > 0.0
-                } else {
-                    x > sidebar_w / 3.0
-                };
-            live.set_with_velocity(
-                [if open { sidebar_w } else { 0.0 }, 0.0],
-                [speed * 1000.0, 0.0],
-            );
-            match (open, host.model.selected.clone()) {
-                (true, _) if host.model.screen == Screen::Room => {
-                    host.dispatch(Intent::ShowRooms);
-                }
-                (false, Some(room)) if host.model.screen == Screen::Rooms => {
-                    host.dispatch(Intent::SelectRoom(room));
-                }
-                _ => tx.live_only(),
-            }
-        })
         .child(surface);
     if pushed {
         front = front
@@ -567,7 +685,93 @@ fn phone_shell(state: &State, t: &Theme, width: f32, layer: &mut Vec<El>) -> El 
                     layer,
                 )),
         )
-        .child(front)
+        .child(
+            el().w_full()
+                .h_full()
+                .live_offset(state.push.smooth_with(ui::ease()))
+                .touch_drag_axis(true)
+                .claims_drag_axis(true)
+                .drag_threshold(10.0)
+                .on_drag::<State>(move |host, d, tx| {
+                    let from = rest;
+                    let raw = from + d.dx;
+                    // Past either end it resists, as swipe-to-reply does, instead of stopping dead.
+                    let x = if raw < -width {
+                        -width - 24.0 * (1.0 - ((raw + width) / 24.0).exp())
+                    } else if raw > sidebar_w {
+                        sidebar_w + 24.0 * (1.0 - (-(raw - sidebar_w) / 24.0).exp())
+                    } else {
+                        raw
+                    };
+                    // Release speed in points per millisecond, from the last two moves.
+                    let now = std::time::Instant::now();
+                    let (last_x, last_t, speed) = track.get();
+                    let ms = now.duration_since(last_t).as_secs_f32() * 1000.0;
+                    let speed = if d.phase == rune::Phase::Down || ms <= 0.0 || ms > 80.0 {
+                        if d.phase == rune::Phase::Down {
+                            0.0
+                        } else {
+                            speed
+                        }
+                    } else {
+                        (d.dx - last_x) / ms
+                    };
+                    track.set((d.dx, now, speed));
+                    if d.phase != rune::Phase::Up {
+                        live.snap([x, 0.0]);
+                        tx.live_only();
+                        return;
+                    }
+                    // A flick (over 0.11 pt/ms) wins; otherwise past a third of the width opens.
+                    let destination = if d.cancelled() {
+                        rest
+                    } else if speed.abs() > 0.11 {
+                        if speed > 0.0 {
+                            if widgets { 0.0 } else { sidebar_w }
+                        } else if pushed {
+                            0.0
+                        } else {
+                            -width
+                        }
+                    } else if x > sidebar_w / 3.0 {
+                        sidebar_w
+                    } else if x < -width / 3.0 {
+                        -width
+                    } else {
+                        0.0
+                    };
+                    live.set_with_velocity([destination, 0.0], [speed * 1000.0, 0.0]);
+                    if destination == rest {
+                        tx.live_only();
+                        return;
+                    }
+                    if destination > 0.0 {
+                        host.dispatch(Intent::ShowRooms);
+                        return;
+                    }
+                    if pushed && let Some(room) = host.model.selected.clone() {
+                        host.dispatch(Intent::SelectRoom(room));
+                    }
+                    if destination < 0.0 {
+                        host.dispatch(Intent::SetRightPanelTab(
+                            client_core::RightPanelTab::Widgets,
+                        ));
+                    }
+                    if widgets || destination < 0.0 {
+                        host.dispatch(Intent::ToggleAgents);
+                    }
+                })
+                .child(front)
+                .child(ui::panel(
+                    t,
+                    col()
+                        .absolute(0.0, 0.0)
+                        .offset(width, 0.0)
+                        .w_full()
+                        .h_full()
+                        .child(feature_right_panel::phone_widgets::<State>(t)),
+                )),
+        )
 }
 
 /// What Escape closes first. Android Back reaches the app as Escape, so this is also the Back order:
@@ -585,20 +789,41 @@ fn back_intent(model: &Model, size: SizeClass) -> Option<Intent> {
     if model.confirm_delete.is_some() {
         return Some(Intent::CancelDeleteRoom);
     }
+    if model.page == Page::Settings && size == SizeClass::Compact && !model.settings_menu {
+        return Some(Intent::ShowSettingsMenu);
+    }
+    if model.page != Page::Rooms {
+        return match model.page {
+            Page::Account => Some(Intent::CloseAccount),
+            Page::Settings => Some(Intent::CloseSettings),
+            Page::Rooms => None,
+        };
+    }
+    if model.confirm_discard {
+        return Some(Intent::CancelDiscard);
+    }
+    // Side by side, the composer's strips are in view, so they go before the document beside it.
+    let strip = model.references().and_then(|draft| {
+        let quote = draft.citations.len().checked_sub(1);
+        quote
+            .map(Intent::RemoveCitation)
+            .or_else(|| draft.reply_to.as_ref().map(|_| Intent::ClearReply))
+    });
+    if size == SizeClass::Expanded && strip.is_some() {
+        return strip;
+    }
+    if model.artifact_draft.is_some() {
+        return Some(Intent::RequestDiscard);
+    }
+    if model.open_artifact.is_some() {
+        return Some(Intent::CloseArtifact);
+    }
     if size != SizeClass::Expanded && model.agents_open {
         return Some(Intent::ToggleAgents);
     }
-    if model.page == Page::Account {
-        return Some(Intent::CloseAccount);
-    }
-    if model.page == Page::Settings {
-        return Some(Intent::CloseSettings);
-    }
-    if model
-        .references()
-        .is_some_and(|draft| draft.reply_to.is_some())
-    {
-        return Some(Intent::ClearReply);
+
+    if strip.is_some() {
+        return strip;
     }
     if size == SizeClass::Compact && model.screen == Screen::Room {
         return Some(Intent::ShowRooms);
@@ -625,11 +850,74 @@ fn on_key(state: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
     true
 }
 
+/// Escape in the focused document editor would only blur it; ask to discard the edit right away.
+fn on_key_capture(state: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if ev.key == Key::Escape && state.citing.source.is_some() {
+        state.dismiss_citation();
+        tx.clear_text_selection();
+        tx.blur();
+        return true;
+    }
+    let discard = ev.key == Key::Escape
+        && matches!(
+            back_intent(&state.model, state.size.get()),
+            Some(Intent::RequestDiscard)
+        );
+    if discard {
+        state.dispatch(Intent::RequestDiscard);
+    }
+    discard
+}
+
+/// The app with its window-wide key capture, shared by the desktop binary and the Android library.
+pub fn app() -> rune::App<State> {
+    rune::App::new(spec()).on_key_capture(on_key_capture)
+}
+
 /// The whole app, shared by the desktop binary and the Android library.
 pub fn spec() -> AppSpec<State> {
     let mut spec = AppSpec::new("Atelier", (1120.0, 720.0), State::default, view);
     spec.on_key = Some(on_key);
     spec.scenes = &[
+        ("thinking", |state| scenes::workspace(state, "thinking")),
+        ("streaming", |state| scenes::workspace(state, "streaming")),
+        ("generating", |state| scenes::workspace(state, "generating")),
+        ("attention", |state| scenes::workspace(state, "attention")),
+        ("offline", |state| scenes::workspace(state, "offline")),
+        ("updated", |state| scenes::workspace(state, "updated")),
+        ("updating", |state| scenes::workspace(state, "updating")),
+        ("document-handoff", |state| {
+            scenes::workspace(state, "document-handoff")
+        }),
+        ("doc-loading", |state| {
+            scenes::workspace(state, "doc-loading")
+        }),
+        ("doc-error", |state| scenes::workspace(state, "doc-error")),
+        ("no-key", |state| scenes::workspace(state, "no-key")),
+        ("chat", |state| scenes::workspace(state, "chat")),
+        ("quote", |state| scenes::workspace(state, "quote")),
+        ("ready", |state| scenes::workspace(state, "ready")),
+        ("table", |state| scenes::workspace(state, "table")),
+        ("document", |state| scenes::workspace(state, "document")),
+        ("editing", |state| scenes::workspace(state, "editing")),
+        ("discard", |state| scenes::workspace(state, "discard")),
+        ("changes", |state| scenes::workspace(state, "changes")),
+        ("list", |state| scenes::workspace(state, "list")),
+        ("widgets", |state| scenes::workspace(state, "widgets")),
+        ("rooms", |state| scenes::workspace(state, "rooms")),
+        ("loading", |state| scenes::workspace(state, "loading")),
+        ("empty-room", |state| scenes::workspace(state, "empty-room")),
+        ("no-room", |state| scenes::workspace(state, "no-room")),
+        ("login", |state| scenes::workspace(state, "login")),
+        ("busy", |state| scenes::workspace(state, "busy")),
+        ("error", |state| scenes::workspace(state, "error")),
+        ("signup", |state| scenes::workspace(state, "signup")),
+        ("general", |state| scenes::workspace(state, "general")),
+        ("profile", |state| scenes::workspace(state, "profile")),
+        ("assistant", |state| scenes::workspace(state, "assistant")),
+        ("cloud", |state| scenes::workspace(state, "cloud")),
+        ("menu", |state| scenes::workspace(state, "menu")),
+        ("signed-out", |state| scenes::workspace(state, "signed-out")),
         ("dark", |state| state.model.appearance = Appearance::Dark),
         ("light", |state| state.model.appearance = Appearance::Light),
         ("settings", |state| {
@@ -692,8 +980,17 @@ pub fn spec() -> AppSpec<State> {
             state.dispatch(Intent::OpenAccount);
         }
     });
-    spec.poll = Some(|state: &mut State, _, _: &mut Tx| {
-        let mut changed = false;
+    spec.poll = Some(|state: &mut State, now, tx: &mut Tx| {
+        let mut changed = state.poll_citation(now, tx);
+        if state
+            .model
+            .copied
+            .as_ref()
+            .is_some_and(|(_, until)| now >= *until)
+        {
+            state.model.copied = None;
+            changed = true;
+        }
         while let Ok(msg) = state.inbox.try_recv() {
             let cmds = state.model.apply(msg);
             state.run(cmds);

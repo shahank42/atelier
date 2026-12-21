@@ -25,6 +25,7 @@ test("threads follow the owner across devices and only the current reply can fin
     const args = { roomId: room.id, requestId: "one", body: "Hello" };
     await expect(stranger.mutation(api.threads.send, args)).rejects.toThrow();
     await expect(stranger.query(api.threads.messages, { roomId: room.id })).rejects.toThrow();
+    await expect(stranger.query(api.threads.preview, { roomId: room.id })).rejects.toThrow();
     const first = await phone.mutation(api.threads.send, args);
     expect(await laptop.mutation(api.threads.send, args)).toEqual(first);
     await expect(
@@ -77,6 +78,7 @@ test(
         JSON.stringify({ docs: { url: "https://docs.example.com/mcp", readTools: ["lookup"] } }),
       );
       const requests: string[] = [];
+      let finishStream: () => void;
       vi.stubGlobal("fetch", async (_url: unknown, options: RequestInit) => {
         if (String(_url).includes("docs.example.com")) {
           if (!options?.body) return new Response(null, { status: 405 });
@@ -100,6 +102,7 @@ test(
         }
         requests.push(String(options.body));
         const first = requests.length === 1;
+        const writing = requests.length === 2;
         const delta = first
           ? {
               role: "assistant",
@@ -113,15 +116,58 @@ test(
                 },
               ],
             }
-          : { role: "assistant", content: "Here are my five words." };
+          : writing
+            ? {
+                role: "assistant",
+                content: "Writing it.",
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: "call_2",
+                    type: "function",
+                    function: {
+                      name: "write_document",
+                      arguments: JSON.stringify({ title: "Plan", body: "Five words." }),
+                    },
+                  },
+                ],
+              }
+            : { role: "assistant", content: "Here are my five words." };
         const chunk = {
           id: "reply",
           model: "test",
           created: 1,
-          object: "chat.completion",
-          choices: [{ index: 0, message: delta, finish_reason: first ? "tool_calls" : "stop" }],
+          object: "chat.completion.chunk",
+          choices: [{ index: 0, delta, finish_reason: first || writing ? "tool_calls" : "stop" }],
         };
-        return Response.json(chunk);
+        if (requests.length === 4) {
+          return new Response(
+            new ReadableStream({
+              start(controller) {
+                const send = (content: string, finish: string | null) => {
+                  const event = {
+                    ...chunk,
+                    choices: [{ index: 0, delta: { content }, finish_reason: finish }],
+                  };
+                  controller.enqueue(
+                    new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`),
+                  );
+                };
+                send("Here", null);
+                send(" are my", null);
+                finishStream = () => {
+                  send(" five words.", "stop");
+                  controller.enqueue(new TextEncoder().encode("data: [DONE]\n\n"));
+                  controller.close();
+                };
+              },
+            }),
+            { headers: { "Content-Type": "text/event-stream" } },
+          );
+        }
+        return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, {
+          headers: { "Content-Type": "text/event-stream" },
+        });
       });
       const body = await t.action(internal.frontDesk.answer, turn);
       expect(requests[0]).toContain("docs_lookup");
@@ -129,6 +175,13 @@ test(
       expect(requests[1]).toContain("Use five words.");
       expect(body).toEqual("Here are my five words.");
       await t.mutation(internal.threads.finish, { ...turn, body: String(body) });
+      const replies = await device.query(api.threads.messages, { roomId });
+      expect(replies.slice(-2).map((m) => m.body)).toEqual([
+        "Writing it.",
+        "Here are my five words.",
+      ]);
+      expect(replies.at(-2)?.taskIds).toEqual([taskId]);
+      expect(replies.at(-1)?.artifact?.title).toBe("Plan");
       const confirm = {
         roomId,
         body: "Confirm",
@@ -139,7 +192,27 @@ test(
       expect(
         (await t.query(internal.threads.context, { roomId, requestId: "second" })).approved?._id,
       ).toBe(taskId);
-      await t.mutation(internal.threads.resolve, { id: taskId, output: "Edited" });
+      vi.useRealTimers();
+      const approvedReply = t.action(internal.frontDesk.answer, {
+        roomId,
+        requestId: "second",
+      });
+      try {
+        await vi.waitFor(
+          async () => {
+            expect(await device.query(api.threads.preview, { roomId })).toMatchObject([
+              { body: "Here are my" },
+            ]);
+          },
+          { timeout: 3000 },
+        );
+      } finally {
+        finishStream!();
+      }
+      expect(await approvedReply).toBe("Here are my five words.");
+      expect(await device.query(api.threads.preview, { roomId })).toMatchObject([
+        { body: await approvedReply },
+      ]);
       await t.mutation(internal.threads.finish, { roomId, requestId: "second", body: "Done" });
       await expect(
         device.mutation(api.threads.send, { ...confirm, requestId: "third" }),
@@ -193,6 +266,109 @@ test("only the latest room proposal can be accepted and retries keep the same ro
     expect(await device.query(api.threads.list, {})).toMatchObject([
       { id: roomId, name: "Kitchen", purpose: "Plan Kitchen", onboarding: false },
     ]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("documents are room owned, survive retries and take user edits", async () => {
+  vi.useFakeTimers();
+  try {
+    const t = convexTest(schema, import.meta.glob("./convex/**/*.ts"));
+    machines.register(t);
+    workflow.register(t);
+    limiter.register(t);
+    const user = await t.run((ctx) => ctx.db.insert("users", {}));
+    const device = t.withIdentity({ subject: user + "|desktop" });
+    const { id: roomId } = await device.mutation(api.threads.create, { name: "A", purpose: "a" });
+    const { id: otherRoom } = await device.mutation(api.threads.create, {
+      name: "B",
+      purpose: "b",
+    });
+    const turn = { roomId, requestId: "one" };
+    const draft = { ...turn, title: "Plan", body: "# One" };
+    await expect(t.mutation(internal.threads.writeDocument, draft)).rejects.toThrow("Stale");
+    await device.mutation(api.threads.send, { ...turn, body: "Write a plan" });
+    await t.mutation(internal.threads.publish, { ...turn, intro: "Writing it.", body: "Sav" });
+    await t.mutation(internal.threads.publish, {
+      ...turn,
+      requestId: "old",
+      intro: "",
+      body: "Old",
+    });
+    expect((await device.query(api.threads.preview, { roomId })).map((m) => m.body)).toEqual([
+      "Writing it.",
+      "Sav",
+    ]);
+    const id = await t.mutation(internal.threads.writeDocument, draft);
+    expect(await t.mutation(internal.threads.writeDocument, draft)).toBe(id);
+    expect(await t.mutation(internal.threads.writeDocument, { ...draft, body: "# Two" })).toBe(id);
+    await t.mutation(internal.threads.finish, { ...turn, body: "Saved" });
+    expect(await device.query(api.threads.preview, { roomId })).toEqual([]);
+    const history = await device.query(api.threads.messages, { roomId });
+    expect(history.at(-2)).toMatchObject({ body: "Writing it.", documentHandoff: id });
+    const reply = history.at(-1)!;
+    const artifact = { id, title: "Plan", body: "# Two", revision: 2 };
+    expect(reply).toMatchObject({ replyTo: roomId + ":one", artifact });
+
+    const citations = [
+      { source: id, document: true, quote: "Two", note: "Revise this" },
+      { source: reply.id, document: false, quote: "Saved", note: "Explain" },
+    ];
+    for (const citation of citations) {
+      await expect(
+        device.mutation(api.threads.send, {
+          roomId: otherRoom,
+          requestId: "cite",
+          body: "",
+          references: { taskIds: [], citations: [citation] },
+        }),
+      ).rejects.toThrow("Invalid citation");
+    }
+    const edit = {
+      roomId,
+      requestId: "two",
+      body: "",
+      artifactEdit: { id, body: "# Mine", revision: 2 },
+      references: { replyTo: reply.id, taskIds: [], citations },
+    };
+    await expect(
+      device.mutation(api.threads.send, {
+        ...edit,
+        artifactEdit: { ...edit.artifactEdit, revision: 1 },
+      }),
+    ).rejects.toThrow("Old document");
+    await expect(
+      device.mutation(api.threads.send, { ...edit, roomId: otherRoom, references: undefined }),
+    ).rejects.toThrow("Document unavailable");
+    const sent = await device.mutation(api.threads.send, edit);
+    expect(await device.mutation(api.threads.send, edit)).toEqual(sent);
+    expect(sent).toMatchObject({
+      replyTo: reply.id,
+      artifact: { id, body: "# Mine", revision: 3 },
+    });
+    const { messages } = await t.query(internal.threads.context, { roomId, requestId: "two" });
+    expect(sent).toMatchObject({ citations });
+    expect(messages.at(-1)!.content).toContain("Revise this");
+    expect(messages.at(-1)!.content).toContain("# Mine");
+    await t.mutation(internal.threads.finish, { roomId, requestId: "two", body: "Noted" });
+    const all = await device.query(api.threads.messages, { roomId });
+    expect(all.at(-1)).not.toHaveProperty("artifact");
+    expect(all[all.length - 3]).toMatchObject({ artifact: { body: "# Mine", revision: 3 } });
+
+    await device.mutation(api.threads.send, {
+      roomId,
+      requestId: "three",
+      body: "Shorter",
+      references: { replyTo: sent.id, taskIds: [] },
+    });
+    const quoted = await t.query(internal.threads.context, { roomId, requestId: "three" });
+    expect(quoted.messages.at(-1)!.content).toContain("# Mine");
+
+    await t.mutation(internal.threads.finish, { roomId, requestId: "three", body: "Ok" });
+    await device.mutation(api.threads.remove, { roomId });
+    await t.mutation(internal.threads.cleanup, { roomId });
+    expect(await t.run((ctx) => ctx.db.query("documents").collect())).toEqual([]);
   } finally {
     vi.useRealTimers();
   }

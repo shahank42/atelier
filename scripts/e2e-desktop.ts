@@ -59,6 +59,7 @@ try {
     const email = crypto.randomUUID() + "@example.com";
     for (const create of [true, false]) {
       const events = [
+        ...(create ? [tap(0.05, "account-to-create")] : []),
         tap(0.1, "account-email"),
         type(0.2, email),
         tap(0.4, "account-password"),
@@ -68,10 +69,88 @@ try {
       if (create) events.push(tap(2, "empty-new-room"));
       events.push(tap(9, "composer"), tap(12, "thread-column"));
       const tree = capture(create ? "first-device" : "second-device", [], events);
-      assert(tree.includes("What would you like to use this room for?"));
+      assert(tree.includes("What should this room be for?"));
       assert(!tree.includes(password));
     }
   } else {
+    const desktop = ["--scene", "ready", "--size", "1440x900"];
+    const streaming = capture("streaming", ["--scene", "streaming", "--size", "390x844"]);
+    assert(streaming.includes("reply-progress") && streaming.includes("Wednesday dinner"));
+    const handoff = capture("document-handoff", [
+      "--scene",
+      "document-handoff",
+      "--size",
+      "1440x900",
+    ]);
+    assert(handoff.includes("document-handoff-a") && !handoff.includes("quote-done"));
+    for (const action of ["Copy", "Reply"]) {
+      for (const id of ["first", "a"]) assert(!handoff.includes(`"${id}-${action}"`));
+      for (const id of ["q", "done"]) assert(handoff.includes(`"${id}-${action}"`));
+    }
+    const opened = capture(
+      "handoff-open",
+      ["--scene", "document-handoff", "--size", "390x844"],
+      [tap(0.2, "document-handoff-a")],
+    );
+    assert(opened.includes("artifact-editor"));
+    const documentScene = ["--scene", "document", "--size", "1440x900"];
+    const cite = (x: number, y: number) => [
+      { type: "drag", x, y, dx: 188, dy: 0, dur: 0.35, t: 0.2 },
+      tap(0.9, "citation-note"),
+      type(1.2, "Check this figure"),
+      tap(2, "citation-add"),
+    ];
+    const cited = capture("document-citation", documentScene, [
+      ...cite(997, 201),
+      tap(2.2, "artifact-back"),
+      tap(2.6, "citation-0"),
+    ]);
+    assert(
+      cited.includes("Show original: Three dinners for this") && cited.includes("artifact-editor"),
+    );
+    const sent = capture("chat-citation", documentScene, [...cite(310, 216), tap(2.3, "send")]);
+    assert(sent.includes("Check this figure") && !sent.includes("remove-citation-0"));
+    const phoneCitation = capture(
+      "phone-citation",
+      ["--scene", "document", "--size", "390x844"],
+      cite(24, 361),
+    );
+    assert(
+      phoneCitation.includes("Show original: Three dinners for this") &&
+        !phoneCitation.includes("artifact-editor"),
+    );
+    const table = ["--scene", "table", "--size", "390x844"];
+    const source = capture("table-source", table, [tap(0.2, "toggle-markdown")]);
+    assert(source.includes("artifact-editor") && source.includes("| Day | Focus |"));
+    const preview = capture("table-preview", table, [
+      tap(0.2, "toggle-markdown"),
+      tap(0.6, "toggle-markdown"),
+    ]);
+    assert(preview.includes("Full Body A") && !preview.includes("artifact-editor"));
+    const edit = [
+      tap(0.2, "artifact-done"),
+      tap(1, "artifact-editor"),
+      type(1.4, "Extra lemon"),
+      { t: 2, type: "key", name: "Escape" },
+    ];
+    const discard = capture("edit-document", desktop, edit);
+    assert(discard.includes("Changes in") && discard.includes("discard-confirm"));
+    const restored = capture("discard-document", desktop, [...edit, tap(3, "discard-confirm")]);
+    assert(restored.includes("artifact-editor") && !restored.includes("Extra lemon"));
+    const drawer = capture(
+      "phone-document",
+      ["--scene", "ready", "--size", "390x844"],
+      [tap(0.2, "artifact-done")],
+    );
+    assert(drawer.includes("artifact-editor"));
+    const revealed = capture(
+      "password-visible",
+      ["--scene", "error", "--size", "390x844"],
+      [tap(0.2, "password-visibility")],
+    );
+    assert(revealed.includes("Hide password") && !revealed.includes("example123"));
+    const offline = capture("offline", ["--scene", "offline", "--size", "390x844"]);
+    assert(offline.includes("Try again") && offline.includes("Offline. Sends"));
     const email = "sam+mobile@example.com";
     const compact = capture(
       "account-keyboard",

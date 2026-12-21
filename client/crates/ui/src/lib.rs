@@ -10,6 +10,7 @@ use rune_kit::{
 };
 
 pub mod chat;
+pub mod citations;
 pub mod context;
 pub mod icons;
 pub mod inbox;
@@ -56,7 +57,6 @@ mod font {
     pub const TITLE: TextStyle = TextStyle::new(16.0, 600.0);
     pub const PHONE_TITLE: TextStyle = TextStyle::new(17.0, 600.0);
     pub const DIALOG_TITLE: TextStyle = TextStyle::new(18.0, 600.0);
-    pub const TIMESTAMP: TextStyle = TextStyle::new(12.0, 400.0);
     pub const AUTHOR: TextStyle = TextStyle::new(14.0, 600.0);
     pub const MESSAGE: TextStyle = TextStyle::new(15.0, 400.0);
     pub const ROW: TextStyle = TextStyle::new(14.0, 600.0);
@@ -234,6 +234,7 @@ pub enum Tone {
     Danger,
     Accent,
     AccentStrong,
+    Working,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -251,6 +252,7 @@ pub enum Status {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Draft {
+    Artifact,
     RoomIdea,
     Composer,
     Email,
@@ -274,9 +276,23 @@ pub enum Action {
 }
 
 pub trait Host: 'static {
+    fn cite(&mut self, source: client_core::Citation);
+    fn citation_note(&mut self) -> &mut TextEdit;
+    fn add_citation(&mut self, tx: &mut rune::Tx);
+    /// Return to a cited passage or message and flash it.
+    fn visit_citation(&mut self, citation: client_core::Citation, tx: &mut rune::Tx);
     fn model(&self) -> &Model;
     fn dispatch(&mut self, intent: Intent) -> bool;
     fn draft(&mut self, draft: Draft) -> &mut TextEdit;
+    /// Copies `text` and shows a check on button `key` for a moment.
+    fn copy(&mut self, tx: &mut rune::Tx, key: &str, text: String) {
+        tx.copy(text);
+        let until = tx.clock() + 1.5;
+        self.mark_copied(key.to_owned(), until);
+        tx.wake_at(until);
+    }
+    fn mark_copied(&mut self, _key: String, _until: f64) {}
+    fn set_resizing(&mut self, _on: bool) {}
     /// Decoded profile picture pixels for the current user, if loaded.
     fn user_avatar(&self) -> Option<&Pixels> {
         None
@@ -336,6 +352,7 @@ fn tone(t: &Theme, tone: Tone) -> Color {
         Tone::Danger => t.p.failed,
         Tone::Accent => t.p.accent,
         Tone::AccentStrong => t.p.accent_strong,
+        Tone::Working => t.p.working,
     }
 }
 
@@ -361,6 +378,89 @@ pub fn title(t: &Theme, label: impl Into<String>) -> El {
         font::TITLE
     };
     styled(label, style, t.p.text)
+}
+
+/// The tinted tray a formatting toolbar sits in.
+/// A ghost "‹ name" button for going back a level.
+pub fn back_button<H: Host>(t: &Theme, key: &str, name: &str, action: Action) -> El {
+    let button = Button::new(name)
+        .variant(ButtonVariant::GhostMuted)
+        .leading_with(|ink| rune::icon(&icons::CHEVRON_LEFT, 16.0).color(ink))
+        .on_press(move |host: &mut H| host.perform(&action))
+        .build(&t.kit)
+        .key(key.to_owned());
+    if t.touch() {
+        button.min_h(size::TOUCH)
+    } else {
+        button
+    }
+}
+
+/// Keeps a toggle looking held down while its formatting applies.
+pub fn pressed_in(t: &Theme, button: El, on: bool) -> El {
+    if on {
+        button.fill(t.p.selected_strong).radius(7.0)
+    } else {
+        button
+    }
+}
+
+/// A "current value ⌄" button that opens a menu of choices; open state is `Model::menu == key`.
+#[allow(clippy::type_complexity)]
+pub fn dropdown<H: Host>(
+    t: &Theme,
+    key: &'static str,
+    value: &str,
+    open: bool,
+    choices: Vec<(&'static str, bool, fn(&mut H))>,
+    layer: &mut Vec<El>,
+) -> El {
+    let hit = if t.touch() { 36.0 } else { 28.0 };
+    let trigger = row()
+        .key(format!("{key}-button"))
+        .label(value.to_owned())
+        .h(hit)
+        .min_w(92.0)
+        .px(10.0)
+        .gap(space::XS)
+        .center_y()
+        .radius(7.0)
+        .hover(hover(t))
+        .press(t.kit.c.pressed)
+        .press_motion(Anim::INSTANT, Anim::INSTANT)
+        .on_press(move |host: &mut H| {
+            host.dispatch(Intent::SetMenu((!open).then(|| key.to_owned())));
+        })
+        .child(styled(value.to_owned(), font::LABEL, t.p.text).grow(1.0))
+        .child(glyph(t, &icons::CHEVRON_DOWN, 12.0, Tone::Faint));
+    choices
+        .into_iter()
+        .fold(
+            rune_kit::Menu::new(key).trigger(trigger),
+            |menu, (name, checked, pick)| {
+                menu.item(
+                    rune_kit::MenuItem::new(name)
+                        .key(format!("{key}-{name}"))
+                        .checked(checked)
+                        .on_select(move |host: &mut H| pick(host)),
+                )
+            },
+        )
+        .open(open)
+        .on_close(|host: &mut H| {
+            host.dispatch(Intent::SetMenu(None));
+        })
+        .min_width(160.0)
+        .build(&t.kit, layer)
+}
+
+pub fn toolbar_tray(t: &Theme, tools: El) -> El {
+    tools.padding(3.0).radius(10.0).fill(t.p.card)
+}
+
+/// A document's title, above its text.
+pub fn doc_title(t: &Theme, label: impl Into<String>) -> El {
+    styled(label, TextStyle::new(24.0, 700.0), t.p.text).wrap()
 }
 
 /// A dialog's heading.
@@ -421,6 +521,199 @@ pub fn panel(t: &Theme, content: El) -> El {
     }
 }
 
+// Sign-in and settings form pieces.
+
+/// A filled 44 pt form field. `name` is its accessible name, even with an empty placeholder.
+#[allow(clippy::too_many_arguments)]
+pub fn filled_field<H: Host>(
+    t: &Theme,
+    key: &str,
+    name: &str,
+    edit: &TextEdit,
+    placeholder: &str,
+    draft: Draft,
+    on_enter: Action,
+    error: bool,
+) -> El {
+    let input = TextInput::new(edit);
+    let input = match draft {
+        Draft::Email => input.input_mode(rune::InputMode::Email),
+        Draft::Password => {
+            let shown = edit.is_revealed();
+            let (icon, label) = if shown {
+                (&icons::EYE_OFF, "Hide password")
+            } else {
+                (&icons::EYE, "Show password")
+            };
+            input.secure().trailing(
+                rune_kit::IconButton::new(icon)
+                    .label(label)
+                    .on_press(|host: &mut H| {
+                        let password = host.draft(Draft::Password);
+                        password.set_revealed(!password.is_revealed());
+                    })
+                    .build(&t.kit)
+                    .key("password-visibility"),
+            )
+        }
+        Draft::AiApiKey => input.secure(),
+        _ => input,
+    };
+    let field = input
+        .label(name.to_owned())
+        .placeholder(placeholder)
+        .height(size::TOUCH)
+        .on_edit(move |host: &mut H| host.draft(draft))
+        .on_submit(move |host: &mut H, _| host.perform(&on_enter))
+        .build(&t.kit)
+        .w_full()
+        .min_w(0.0)
+        .radius(12.0)
+        .fill(t.p.field)
+        .key(key.to_owned());
+    if error {
+        field.border(1.0, t.p.failed)
+    } else {
+        field
+    }
+}
+
+/// The accent, 44 pt button of a form. Busy shows a spinner beside its name.
+pub fn form_button<H: Host>(
+    t: &Theme,
+    key: &str,
+    name: &str,
+    enabled: bool,
+    busy: bool,
+    action: Action,
+) -> El {
+    let fill = if busy {
+        Color::srgb(tokens::ROOM_COLORS[0])
+    } else {
+        t.p.accent
+    };
+    let ink = if busy { Color::WHITE } else { t.p.on_accent };
+    let button = row()
+        .key(key.to_owned())
+        .label(name.to_owned())
+        .h(size::TOUCH)
+        .px(space::LG)
+        .gap(space::SM)
+        .center()
+        .radius(12.0)
+        .fill(fill)
+        .opacity(if enabled || busy { 1.0 } else { 0.5 })
+        .children(busy.then(|| rail::spinner(t, 14.0, ink)))
+        .child(styled(name, font::ROW, ink));
+    if enabled {
+        button.on_press(move |host: &mut H| host.perform(&action))
+    } else {
+        button
+    }
+}
+
+/// An accent text link with a full touch target.
+pub fn link<H: Host>(t: &Theme, key: &str, name: &str, action: Action) -> El {
+    row()
+        .key(key.to_owned())
+        .label(name.to_owned())
+        .min_h(t.row_height())
+        .center_y()
+        .child(styled(name, font::ROW, t.p.accent))
+        .on_press(move |host: &mut H| host.perform(&action))
+}
+
+/// The app logo in a solid accent tile.
+pub fn logo_tile(t: &Theme) -> El {
+    let _ = t;
+    row()
+        .w(size::TOUCH)
+        .h(size::TOUCH)
+        .center()
+        .radius(12.0)
+        .fill(Color::srgb(tokens::ROOM_COLORS[0]))
+        .child(rune::icon(&icons::LOGO, 24.0).color(Color::WHITE))
+}
+
+/// The large heading of a full page form.
+pub fn page_heading(t: &Theme, text: &str) -> El {
+    styled(text, TextStyle::new(22.0, 700.0), t.p.text).wrap()
+}
+
+/// A one-of-many mark.
+pub fn radio(t: &Theme, on: bool) -> El {
+    el().w(18.0).h(18.0).radius(9.0).border(
+        if on { 5.0 } else { 1.5 },
+        if on { t.p.accent } else { t.p.fainter },
+    )
+}
+
+/// One of two or three side-by-side choices: tinted when current.
+pub fn choice_tile(t: &Theme, icon: &'static rune::Icon, name: &str, detail: &str, on: bool) -> El {
+    let (ink, fill, edge) = if on {
+        (Tone::Accent, t.p.accent_tint, t.p.accent.alpha(0.25))
+    } else {
+        (Tone::Faint, t.p.field, Color::TRANSPARENT)
+    };
+    row()
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .gap(10.0)
+        .padding(space::MD)
+        .center_y()
+        .radius(10.0)
+        .fill(fill)
+        .border(1.0, edge)
+        .child(glyph(t, icon, 16.0, ink).shrink_by(0.0))
+        .child(
+            col()
+                .gap(2.0)
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .child(body(t, name, Tone::Strong))
+                .child(styled(detail, font::LABEL, tone(t, Tone::Faint)).wrap()),
+        )
+}
+
+/// A page on the window ground instead of an inset panel.
+pub fn plain_page(t: &Theme, content: El) -> El {
+    content.fill(t.p.window)
+}
+
+/// Phones: a modal page that fills the screen, inside the system insets.
+pub fn phone_page<H: Host>(
+    t: &Theme,
+    key: &str,
+    name: &str,
+    close: Intent,
+    content: El,
+    layer: &mut Vec<El>,
+) {
+    let [top, right, bottom, left] = t.safe;
+    let page = col()
+        .w_full()
+        .h_full()
+        .pt(top)
+        .pr(right)
+        .pb(bottom)
+        .pl(left)
+        .fill(t.p.window)
+        .child(content);
+    rune_kit::headless::Dialog::new(key.to_owned())
+        .open(true)
+        .modal(true)
+        .label(name.to_owned())
+        .scrim(el().fill(t.p.window))
+        .layer_box(col().w_full().h_full())
+        .content(page)
+        .on_close(move |host: &mut H| {
+            host.dispatch(close.clone());
+        })
+        .build(layer);
+}
+
 /// The phone chat panel, at rest or pushed aside by the sidebar: rounded on every corner with the
 /// panel edge, so it reads as a card whenever it moves.
 pub fn pushed_panel(t: &Theme, content: El) -> El {
@@ -450,7 +743,15 @@ pub const TAB_SPRING: Spring = Spring::new(0.22, 0.0);
 
 /// Animated collapsible sidebar slot: smoothly springs between the full sidebar width and the
 /// collapsed icon rail while inner rows grow and shrink fluidly.
-pub fn collapsible_rail(open: bool, width: f32, content: El) -> El {
+fn pane_motion(resizing: bool) -> rune::Anim {
+    if resizing {
+        rune::Anim::INSTANT
+    } else {
+        RAIL_SPRING.into()
+    }
+}
+
+pub fn collapsible_rail(open: bool, width: f32, resizing: bool, content: El) -> El {
     col()
         .key("rail-slot")
         .w(if open { width } else { size::RAIL_COLLAPSED })
@@ -459,7 +760,7 @@ pub fn collapsible_rail(open: bool, width: f32, content: El) -> El {
         .min_h(0.0)
         .clip_x()
         .animated_changes()
-        .frame_motion(RAIL_SPRING)
+        .frame_motion(pane_motion(resizing))
         // Laid out at the full width always, so the slide only clips; text never reflows.
         .child(
             col()
@@ -474,7 +775,7 @@ pub fn collapsible_rail(open: bool, width: f32, content: El) -> El {
 /// Center pane slot beside the collapsible sidebar: draws the panel surface directly on the
 /// animated frame so its background, border, and clip track the exact width between the left rail
 /// and right panel with zero gap or lag at every frame.
-pub fn animated_main_slot(t: &Theme, content: El) -> El {
+pub fn animated_main_slot(t: &Theme, resizing: bool, content: El) -> El {
     panel(
         t,
         col()
@@ -488,7 +789,7 @@ pub fn animated_main_slot(t: &Theme, content: El) -> El {
             .animated_changes()
             // Reflow, not just frame: the chat re-wraps to the width drawn each frame, so it
             // slides with the rail instead of snapping to its final width first.
-            .reflow_motion(RAIL_SPRING)
+            .reflow_motion(pane_motion(resizing))
             .child(content),
     )
 }
@@ -802,6 +1103,12 @@ pub enum ButtonKind {
     Danger,
 }
 
+/// The kit's hover tint is invisible on the light Submit fill, so darken it.
+fn darker_states(skin: rune_kit::ButtonSkin) -> rune_kit::ButtonSkin {
+    skin.hover(rune::Color::BLACK.alpha(0.10))
+        .pressed(rune::Color::BLACK.alpha(0.20))
+}
+
 pub fn button<H: Host>(
     t: &Theme,
     key: &str,
@@ -815,8 +1122,20 @@ pub fn button<H: Host>(
         ButtonKind::Quiet => ButtonVariant::Outline,
         ButtonKind::Danger => ButtonVariant::Danger,
     };
+    let discard = matches!(action, Action::Dispatch(Intent::DiscardArtifact));
+    let danger = t.p.failed;
     let button = Button::new(name)
         .variant(variant)
+        .skin_with(move |skin| {
+            if discard {
+                return darker_states(skin.fill(danger).ink(Color::WHITE).ring(None));
+            }
+            if kind == ButtonKind::Primary {
+                darker_states(skin)
+            } else {
+                skin
+            }
+        })
         .disabled(!enabled)
         .on_press(move |host: &mut H| host.perform(&action))
         .build(&t.kit)
@@ -944,97 +1263,47 @@ pub fn bare_area<H: Host>(
         .max_h(200.0)
 }
 
-/// Compact two-tab switcher bar for side panels (e.g. Threads / Widgets) with an in-place sliding
-/// pill animated on `TAB_SPRING` so the pill and `swipe_tabs` content move as one paired unit.
+/// Left-aligned text tabs for side panels. The active fill cross-fades between tabs; a sliding
+/// matched pill drew over the labels mid-flight.
 pub fn panel_tabs<H: Host, T: Copy + PartialEq + 'static>(
     t: &Theme,
     key: &'static str,
-    tabs: &'static [(T, &'static str, &'static rune::Icon)],
+    tabs: &'static [(T, &'static str)],
     current: T,
     to_intent: fn(T) -> Intent,
 ) -> El {
-    let tab_h = if t.touch() { size::TOUCH } else { 30.0 };
-    let mut bg_row = row()
-        .key(format!("{key}-bg"))
-        .absolute(0.0, 0.0)
-        .w_full()
-        .h_full()
-        .px(space::XS)
-        .py(space::XS)
-        .gap(space::XS)
-        .animated_changes()
-        .inert();
-    let mut fg_row = row()
-        .key(format!("{key}-fg"))
-        .w_full()
-        .min_w(0.0)
-        .h(tab_h)
-        .gap(space::XS);
-
-    for (index, (value, name, icon)) in tabs.iter().enumerate() {
+    let tab_h = if t.touch() { size::TOUCH } else { 32.0 };
+    let mut bar = row().key(key).min_w(0.0).gap(space::XS);
+    for (index, (value, name)) in tabs.iter().enumerate() {
         let active = *value == current;
-        let mut slot = el()
-            .key(format!("{key}-slot-{index}"))
-            .grow(1.0)
-            .shrink()
-            .min_w(0.0)
-            .h_full();
-        if active {
-            slot = slot.child(
-                el().key(format!("{key}-pill-{index}"))
-                    .matched(format!("{key}-pill"))
-                    .matched_in_place()
-                    .animated_changes()
-                    .matched_motion(TAB_SPRING)
-                    .w_full()
-                    .h_full()
-                    .radius(ROW_RADIUS)
-                    .fill(t.kit.c.layer_02),
-            );
-        }
-        bg_row = bg_row.child(slot);
-
-        let ink = if active {
-            t.kit.c.text_base
-        } else {
-            t.kit.c.text_muted
-        };
-        let icon_tone = if active { Tone::Strong } else { Tone::Muted };
+        let ink = if active { t.p.text } else { t.p.secondary };
         let value = *value;
-        fg_row = fg_row.child(
-            row()
-                .key(format!("{key}-{index}"))
-                .grow(1.0)
-                .shrink()
-                .min_w(0.0)
-                .h_full()
-                .px(space::SM)
-                .gap(6.0)
-                .center()
-                .radius(ROW_RADIUS)
-                .hover(if active { Color::TRANSPARENT } else { hover(t) })
-                .press(t.kit.c.pressed)
-                .press_motion(Anim::INSTANT, Anim::INSTANT)
-                .label((*name).to_owned())
-                .child(glyph(t, icon, 14.0, icon_tone).shrink_by(0.0))
-                .child(styled(*name, font::LABEL, ink).pt(1.0).truncate())
-                .on_press(move |host: &mut H| {
-                    host.dispatch(to_intent(value));
-                }),
+        let tab = el()
+            .key(format!("{key}-{index}"))
+            .h(tab_h)
+            .radius(8.0)
+            .fill(if active {
+                t.kit.c.layer_02
+            } else {
+                Color::TRANSPARENT
+            })
+            .animated_changes()
+            .hover(if active { Color::TRANSPARENT } else { hover(t) })
+            .press(t.kit.c.pressed)
+            .press_motion(Anim::INSTANT, Anim::INSTANT)
+            .label((*name).to_owned())
+            .on_press(move |host: &mut H| {
+                host.dispatch(to_intent(value));
+            });
+        bar = bar.child(
+            tab.child(row().h_full().px(space::MD).center_y().child(styled(
+                *name,
+                TextStyle::new(13.0, 600.0),
+                ink,
+            ))),
         );
     }
-
-    col()
-        .key(key)
-        .w_full()
-        .min_w(0.0)
-        .px(space::XS)
-        .py(space::XS)
-        .radius(CARD_RADIUS)
-        .clip_rounded(CARD_RADIUS)
-        .fill(t.kit.c.layer_01)
-        .child(bg_row)
-        .child(fg_row)
+    bar
 }
 
 /// Two side-by-side tab panes animated strictly with GPU transform (`offset`) and `opacity` on
@@ -1317,8 +1586,8 @@ pub fn split_dialog<H: Host>(
         .copied()
         .fold(
             row()
-                .w(760.0)
-                .h(540.0)
+                .w(880.0)
+                .h(640.0)
                 .radius(20.0)
                 .clip_rounded(20.0)
                 .fill(t.p.panel)
@@ -1385,7 +1654,8 @@ pub fn dialog_sized<H: Host>(
         return;
     }
     let close = spec.close;
-    let dialog = Dialog::new(spec.key, spec.title);
+    let dialog =
+        Dialog::new(spec.key, spec.title).close_button(!matches!(close, Intent::CancelDiscard));
     let dialog = if spec.description.is_empty() {
         dialog
     } else {
@@ -1524,15 +1794,18 @@ pub fn resize_handle<H: Host>(
                 drag.data = width;
             }
             if drag.cancelled() {
+                host.set_resizing(false);
                 return;
             }
             let was_open = host.model().rail_open;
             host.dispatch(to_intent(drag.data + sign * drag.dx));
             // Track the pointer 1:1 while dragging so Markdown reflows in lockstep with the panel;
             // only let RAIL_SPRING run if the drag crossed the auto-collapse/expand threshold.
-            if host.model().rail_open == was_open {
+            let follows = host.model().rail_open == was_open;
+            if follows {
                 tx.instant();
             }
+            host.set_resizing(follows && !matches!(drag.phase, rune::Phase::Up));
             if matches!(drag.phase, rune::Phase::Up) {
                 host.dispatch(Intent::SaveLayout);
             }
@@ -1541,6 +1814,14 @@ pub fn resize_handle<H: Host>(
 }
 
 /// A square icon-only button. `name` is its accessible name and hover help.
+/// The copy glyph, or a check while `key` was just copied.
+pub fn copy_icon(model: &Model, key: &str) -> &'static rune::Icon {
+    match &model.copied {
+        Some((k, _)) if k == key => &icons::CHECK,
+        _ => &icons::COPY,
+    }
+}
+
 pub fn icon_button<H: Host>(
     t: &Theme,
     key: &str,
@@ -1554,8 +1835,10 @@ pub fn icon_button<H: Host>(
     } else {
         rune_kit::IconButtonVariant::Ghost
     };
+    let submit = variant == rune_kit::IconButtonVariant::Submit;
     let button = rune_kit::IconButton::new(icon)
         .variant(variant)
+        .skin_with(move |skin| if submit { darker_states(skin) } else { skin })
         .label(name)
         .disabled(!enabled);
     // Touch screens get no hover help: a tap would leave the tooltip up.
@@ -1641,4 +1924,30 @@ pub fn icon_text_button<H: Host>(
     } else {
         button
     }
+}
+
+/// A borderless rich-text document. `changed` runs after each edit of the text or its formatting.
+pub fn document_editor<H: Host>(
+    t: &Theme,
+    key: &str,
+    edit: &TextEdit,
+    draft: Draft,
+    changed: fn(&mut H),
+    highlight: Option<std::ops::Range<usize>>,
+) -> El {
+    let field = rune::text_input(edit, font::MESSAGE)
+        .text_highlights(highlight.map(|range| {
+            rune::TextHighlight::new(range, t.p.accent.alpha(0.4)).key("citation-highlight")
+        }))
+        .key(key.to_owned())
+        .label("Document".to_owned())
+        .color(t.p.body)
+        .rich_style(rune::edit::RichStyle {
+            link: t.p.accent,
+            quote_bar: t.p.working,
+            ..Default::default()
+        })
+        .on_edit(move |host: &mut H| host.draft(draft))
+        .on_input_change(move |host: &mut H, _| changed(host));
+    rune::auto_grow(field, 1, usize::MAX).w_full().min_w(0.0)
 }

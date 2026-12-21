@@ -74,6 +74,8 @@ try {
     }
   } else {
     const desktop = ["--scene", "ready", "--size", "1440x900"];
+    const streaming = capture("streaming", ["--scene", "streaming", "--size", "390x844"]);
+    assert(streaming.includes("reply-progress") && streaming.includes("Wednesday dinner"));
     const handoff = capture("document-handoff", [
       "--scene",
       "document-handoff",

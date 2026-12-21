@@ -78,6 +78,7 @@ test(
         JSON.stringify({ docs: { url: "https://docs.example.com/mcp", readTools: ["lookup"] } }),
       );
       const requests: string[] = [];
+      let finishStream: () => void;
       vi.stubGlobal("fetch", async (_url: unknown, options: RequestInit) => {
         if (String(_url).includes("docs.example.com")) {
           if (!options?.body) return new Response(null, { status: 405 });
@@ -139,6 +140,31 @@ test(
           object: "chat.completion.chunk",
           choices: [{ index: 0, delta, finish_reason: first || writing ? "tool_calls" : "stop" }],
         };
+        if (requests.length === 4) {
+          return new Response(
+            new ReadableStream({
+              start(controller) {
+                const send = (content: string, finish: string | null) => {
+                  const event = {
+                    ...chunk,
+                    choices: [{ index: 0, delta: { content }, finish_reason: finish }],
+                  };
+                  controller.enqueue(
+                    new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`),
+                  );
+                };
+                send("Here", null);
+                send(" are my", null);
+                finishStream = () => {
+                  send(" five words.", "stop");
+                  controller.enqueue(new TextEncoder().encode("data: [DONE]\n\n"));
+                  controller.close();
+                };
+              },
+            }),
+            { headers: { "Content-Type": "text/event-stream" } },
+          );
+        }
         return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, {
           headers: { "Content-Type": "text/event-stream" },
         });
@@ -166,7 +192,27 @@ test(
       expect(
         (await t.query(internal.threads.context, { roomId, requestId: "second" })).approved?._id,
       ).toBe(taskId);
-      await t.mutation(internal.threads.resolve, { id: taskId, output: "Edited" });
+      vi.useRealTimers();
+      const approvedReply = t.action(internal.frontDesk.answer, {
+        roomId,
+        requestId: "second",
+      });
+      try {
+        await vi.waitFor(
+          async () => {
+            expect(await device.query(api.threads.preview, { roomId })).toMatchObject([
+              { body: "Here are my" },
+            ]);
+          },
+          { timeout: 3000 },
+        );
+      } finally {
+        finishStream!();
+      }
+      expect(await approvedReply).toBe("Here are my five words.");
+      expect(await device.query(api.threads.preview, { roomId })).toMatchObject([
+        { body: await approvedReply },
+      ]);
       await t.mutation(internal.threads.finish, { roomId, requestId: "second", body: "Done" });
       await expect(
         device.mutation(api.threads.send, { ...confirm, requestId: "third" }),

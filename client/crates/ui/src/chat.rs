@@ -51,6 +51,11 @@ pub fn reply_body(t: &Theme, key: String, body: String, streaming: bool) -> El {
         .key(key)
         .streaming(streaming)
         .streaming_motion(false)
+        .reveal_graphemes(if streaming && crate::motion_on() {
+            0.12
+        } else {
+            0.0
+        })
         .windowed(false)
         .selectable(true)
         .scroll_wide(true)

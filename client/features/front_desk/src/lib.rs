@@ -13,7 +13,7 @@ use ui::chat::{
     failed_note, handoff_link, loading_rows, message_column, offline_strip, reply_body,
     reply_quote, send_button, thinking_row, thread_note, unsent_note, user_bubble,
 };
-use ui::rail::{Signal, placeholder_tile, room_tile};
+use ui::rail::{Signal, placeholder_tile, room_tile, status_icon};
 use ui::{
     Action, ButtonKind, Draft, Host, Theme, Tone, bare_area, body, button, icon_button, icons,
     placeholder_title, scroll_area, size, space, title,
@@ -573,6 +573,15 @@ fn tail_row<H: Host>(t: &Theme, m: &Model, index: usize) -> El {
         item = item.child(reply_body(t, format!("{id}-md"), live.body.clone(), true));
         if let Some(name) = &live.handoff {
             item = item.child(ui::chat::pending_handoff(t, name));
+        } else if index + 1 == streaming.len() {
+            item = item.child(
+                row()
+                    .key("reply-progress")
+                    .h(28.0)
+                    .center_y()
+                    .label("Reply in progress")
+                    .child(status_icon(t, Signal::Working, 12.0)),
+            );
         }
         return item;
     }

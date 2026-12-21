@@ -128,6 +128,7 @@ type Deliver = Box<dyn Fn(CloudMsg) + Send>;
 struct Worker {
     url: String,
     rooms: Option<QuerySubscription>,
+    preview: Option<(RoomId, QuerySubscription)>,
     tasks: Option<(crate::RoomId, QuerySubscription)>,
     last_rooms: Option<Value>,
     client: Option<ConvexClient>,
@@ -156,6 +157,7 @@ impl Worker {
         let mut worker = Worker {
             url,
             rooms: None,
+            preview: None,
             tasks: None,
             last_rooms: None,
             client: None,
@@ -187,6 +189,14 @@ impl Worker {
                         None => std::future::pending().await,
                     }
                 } => (worker.deliver)(CloudMsg::Workspace(Box::new(Msg::SubagentsLoaded(room,decode(result))))),
+                Some((room,result)) = async {
+                    match &mut worker.preview {
+                        Some((room, stream)) => stream.next().await.map(|value| (room.clone(), value)),
+                        None => std::future::pending().await,
+                    }
+                } => if let Ok(messages) = decode(result) {
+                    (worker.deliver)(CloudMsg::Workspace(Box::new(Msg::Preview(room,messages))));
+                },
                 Some(result) = next_result(&mut worker.notifications) => worker.on_notifications(result),
                 Some(result) = next_result(&mut worker.settings) => (worker.deliver)(CloudMsg::Workspace(Box::new(Msg::AiSettingsLoaded(decode(result))))),
                 Some(result) = next_result(&mut worker.profile) => worker.on_profile(result),
@@ -252,6 +262,7 @@ impl Worker {
                 self.client = None;
                 self.renewals.close();
                 self.rooms = None;
+                self.preview = None;
                 self.tasks = None;
                 self.last_rooms = None;
             }
@@ -261,6 +272,11 @@ impl Worker {
                 {
                     let msg = match *cmd {
                         Cmd::LoadSubagents(id) => {
+                            self.preview = client
+                                .subscribe("threads:preview", to_args(json!({"roomId":id})))
+                                .await
+                                .ok()
+                                .map(|stream| (id.clone(), stream));
                             self.tasks = None;
                             match client
                                 .subscribe("threads:tasks", to_args(json!({"roomId":id})))

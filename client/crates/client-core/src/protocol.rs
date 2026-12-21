@@ -106,6 +106,7 @@ pub struct Message {
     pub task_ids: Vec<SubagentId>,
     #[serde(default)]
     pub artifact: Option<Artifact>,
+    pub document_handoff: Option<String>,
     pub created_at: i64,
 }
 

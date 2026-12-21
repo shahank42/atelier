@@ -23,13 +23,26 @@ pub enum Thread {
     Ready(Vec<Message>),
 }
 
-/// Live in-progress Front Desk reply arriving over SSE before the final message commits.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A live reply before the final message commits.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct StreamingMessage {
+    pub handoff: Option<String>,
     pub id: MessageId,
     pub body: String,
     /// The message this reply answers, known from the first delta so the quote never pops in later.
     pub reply_to: Option<MessageId>,
+}
+
+impl StreamingMessage {
+    fn completed_in(&self, rows: &[Message]) -> bool {
+        rows.iter().any(|m| {
+            m.id == self.id
+                || (m.author == Author::FrontDesk
+                    && self.reply_to.is_some()
+                    && m.reply_to == self.reply_to)
+        })
+    }
 }
 
 /// Where the selected room's reply stands, as the chat shows it.
@@ -289,6 +302,7 @@ pub enum Intent {
 pub enum Msg {
     Event(ServerEvent),
     StreamDown(ApiError),
+    Preview(RoomId, Vec<StreamingMessage>),
     ThreadLoaded(RoomId, Result<Vec<Message>, ApiError>),
     SubagentsLoaded(RoomId, Result<Vec<Subagent>, ApiError>),
     AiSettingsLoaded(Result<AiSettings, ApiError>),
@@ -813,6 +827,7 @@ impl Model {
                 reply_to: submission.references.reply_to.clone(),
                 task_ids: submission.references.task_ids.clone(),
                 artifact,
+                document_handoff: None,
                 setup: None,
                 failed: false,
                 created_at: std::time::SystemTime::now()
@@ -1430,7 +1445,23 @@ impl Model {
                 Vec::new()
             }
             Msg::Event(event) => self.on_event(event),
+            Msg::Preview(room, messages) => {
+                if self.selected.as_ref() == Some(&room)
+                    && !messages.is_empty()
+                    && !matches!(self.selected_thread(), Some(Thread::Ready(rows)) if messages[0].completed_in(rows))
+                {
+                    self.streaming.insert(room, messages);
+                }
+                Vec::new()
+            }
             Msg::ThreadLoaded(room, Ok(messages)) => {
+                if self
+                    .streaming
+                    .get(&room)
+                    .is_some_and(|live| live.iter().any(|s| s.completed_in(&messages)))
+                {
+                    self.streaming.remove(&room);
+                }
                 if self.room_exists(&room)
                     || matches!(self.connection, ConnectionState::Connecting { .. })
                 {
@@ -1734,9 +1765,11 @@ impl Model {
                 self.arriving.retain(|id, _| keep(id));
                 self.held.retain(|id, _| keep(id));
                 self.streaming.retain(|id, _| {
-                    self.rooms
-                        .iter()
-                        .any(|r| &r.id == id && r.status == RoomStatus::Working)
+                    self.rooms.iter().any(|r| {
+                        &r.id == id
+                            && (r.status == RoomStatus::Working
+                                || self.selected.as_ref() == Some(id))
+                    })
                 });
                 self.drafts
                     .retain(|id, _| self.rooms.iter().any(|r| &r.id == id));
@@ -1815,6 +1848,7 @@ impl Model {
                         s.body.push_str(&delta)
                     } else {
                         streams.push(StreamingMessage {
+                            handoff: None,
                             id: message_id,
                             body: delta,
                             reply_to,
@@ -2059,6 +2093,28 @@ mod tests {
         m.apply(Msg::Event(status("ready")));
         assert_eq!(m.track_reply(), None);
         assert!(m.waiting.is_empty());
+    }
+
+    #[test]
+    fn previews_replace_partial_text_and_cannot_reappear_after_completion() {
+        let mut m = online();
+        let room = m.selected.clone().unwrap();
+        let preview = |body: &str| {
+            Msg::Preview(
+                room.clone(),
+                vec![
+                    serde_json::from_value(serde_json::json!({"id":"a","body":body,"replyTo":"q"}))
+                        .unwrap(),
+                ],
+            )
+        };
+        m.apply(preview("Hel"));
+        m.apply(preview("Hello"));
+        assert_eq!(m.selected_streaming()[0].body, "Hello");
+        let answer = serde_json::from_value(serde_json::json!({"id":"a","roomId":room,"author":"front_desk","body":"Hello","replyTo":"q","createdAt":1})).unwrap();
+        m.apply(Msg::ThreadLoaded(room.clone(), Ok(vec![answer])));
+        m.apply(preview("Hello"));
+        assert!(m.selected_streaming().is_empty());
     }
 
     #[test]

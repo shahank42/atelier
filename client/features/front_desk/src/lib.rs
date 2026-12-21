@@ -247,6 +247,20 @@ fn message_row<H: Host>(t: &Theme, m: &Model, messages: &[Message], index: usize
                 .map(|_| Intent::AcceptRoomName(entry.id.clone())),
         ));
     }
+    if let Some(doc) = entry
+        .document_handoff
+        .as_deref()
+        .and_then(|id| m.artifact(id))
+    {
+        item = item.child(handoff_link::<H>(
+            t,
+            format!("document-handoff-{id}"),
+            &doc.title,
+            Signal::Done,
+            "",
+            Intent::OpenArtifact(doc.id.clone()),
+        ));
+    }
     for task in m.handoffs(entry) {
         if let Some(a) = m.selected_subagents().iter().find(|a| &a.id == task) {
             item = item.child(handoff_link::<H>(
@@ -389,7 +403,7 @@ fn thread_area<H: Host>(t: &Theme, model: &Model, class: SizeClass) -> El {
         model.connection == ConnectionState::Online,
         streaming
             .iter()
-            .map(|s| (&s.id, s.body.len()))
+            .map(|s| (&s.id, &s.body, &s.handoff))
             .collect::<Vec<_>>(),
         reply_state as u8,
         (
@@ -519,7 +533,8 @@ fn tail_row<H: Host>(t: &Theme, m: &Model, index: usize) -> El {
     if let Some(live) = streaming.get(index) {
         let id = live.id.as_str();
         let mut item = message_column(t).key(format!("msg-{id}"));
-        if let Some(Thread::Ready(msgs)) = m.selected_thread()
+        if index == 0
+            && let Some(Thread::Ready(msgs)) = m.selected_thread()
             && let Some(quote) = quote_row::<H>(
                 t,
                 m,
@@ -532,7 +547,11 @@ fn tail_row<H: Host>(t: &Theme, m: &Model, index: usize) -> El {
         {
             item = item.child(quote);
         }
-        return item.child(reply_body(t, format!("{id}-md"), live.body.clone(), true));
+        item = item.child(reply_body(t, format!("{id}-md"), live.body.clone(), true));
+        if let Some(name) = &live.handoff {
+            item = item.child(ui::chat::pending_handoff(t, name));
+        }
+        return item;
     }
     let active: Vec<_> = m
         .selected_subagents()

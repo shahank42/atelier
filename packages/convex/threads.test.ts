@@ -25,6 +25,7 @@ test("threads follow the owner across devices and only the current reply can fin
     const args = { roomId: room.id, requestId: "one", body: "Hello" };
     await expect(stranger.mutation(api.threads.send, args)).rejects.toThrow();
     await expect(stranger.query(api.threads.messages, { roomId: room.id })).rejects.toThrow();
+    await expect(stranger.query(api.threads.preview, { roomId: room.id })).rejects.toThrow();
     const first = await phone.mutation(api.threads.send, args);
     expect(await laptop.mutation(api.threads.send, args)).toEqual(first);
     await expect(
@@ -100,6 +101,7 @@ test(
         }
         requests.push(String(options.body));
         const first = requests.length === 1;
+        const writing = requests.length === 2;
         const delta = first
           ? {
               role: "assistant",
@@ -113,15 +115,33 @@ test(
                 },
               ],
             }
-          : { role: "assistant", content: "Here are my five words." };
+          : writing
+            ? {
+                role: "assistant",
+                content: "Writing it.",
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: "call_2",
+                    type: "function",
+                    function: {
+                      name: "write_document",
+                      arguments: JSON.stringify({ title: "Plan", body: "Five words." }),
+                    },
+                  },
+                ],
+              }
+            : { role: "assistant", content: "Here are my five words." };
         const chunk = {
           id: "reply",
           model: "test",
           created: 1,
-          object: "chat.completion",
-          choices: [{ index: 0, message: delta, finish_reason: first ? "tool_calls" : "stop" }],
+          object: "chat.completion.chunk",
+          choices: [{ index: 0, delta, finish_reason: first || writing ? "tool_calls" : "stop" }],
         };
-        return Response.json(chunk);
+        return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, {
+          headers: { "Content-Type": "text/event-stream" },
+        });
       });
       const body = await t.action(internal.frontDesk.answer, turn);
       expect(requests[0]).toContain("docs_lookup");
@@ -129,6 +149,13 @@ test(
       expect(requests[1]).toContain("Use five words.");
       expect(body).toEqual("Here are my five words.");
       await t.mutation(internal.threads.finish, { ...turn, body: String(body) });
+      const replies = await device.query(api.threads.messages, { roomId });
+      expect(replies.slice(-2).map((m) => m.body)).toEqual([
+        "Writing it.",
+        "Here are my five words.",
+      ]);
+      expect(replies.at(-2)?.taskIds).toEqual([taskId]);
+      expect(replies.at(-1)?.artifact?.title).toBe("Plan");
       const confirm = {
         roomId,
         body: "Confirm",
@@ -216,11 +243,25 @@ test("documents are room owned, survive retries and take user edits", async () =
     const draft = { ...turn, title: "Plan", body: "# One" };
     await expect(t.mutation(internal.threads.writeDocument, draft)).rejects.toThrow("Stale");
     await device.mutation(api.threads.send, { ...turn, body: "Write a plan" });
+    await t.mutation(internal.threads.publish, { ...turn, intro: "Writing it.", body: "Sav" });
+    await t.mutation(internal.threads.publish, {
+      ...turn,
+      requestId: "old",
+      intro: "",
+      body: "Old",
+    });
+    expect((await device.query(api.threads.preview, { roomId })).map((m) => m.body)).toEqual([
+      "Writing it.",
+      "Sav",
+    ]);
     const id = await t.mutation(internal.threads.writeDocument, draft);
     expect(await t.mutation(internal.threads.writeDocument, draft)).toBe(id);
     expect(await t.mutation(internal.threads.writeDocument, { ...draft, body: "# Two" })).toBe(id);
     await t.mutation(internal.threads.finish, { ...turn, body: "Saved" });
-    const reply = (await device.query(api.threads.messages, { roomId })).at(-1)!;
+    expect(await device.query(api.threads.preview, { roomId })).toEqual([]);
+    const history = await device.query(api.threads.messages, { roomId });
+    expect(history.at(-2)).toMatchObject({ body: "Writing it.", documentHandoff: id });
+    const reply = history.at(-1)!;
     const artifact = { id, title: "Plan", body: "# Two", revision: 2 };
     expect(reply).toMatchObject({ replyTo: roomId + ":one", artifact });
 

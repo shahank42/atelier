@@ -802,6 +802,9 @@ pub fn spec() -> AppSpec<State> {
         ("offline", |state| scenes::workspace(state, "offline")),
         ("updated", |state| scenes::workspace(state, "updated")),
         ("updating", |state| scenes::workspace(state, "updating")),
+        ("document-handoff", |state| {
+            scenes::workspace(state, "document-handoff")
+        }),
         ("doc-loading", |state| {
             scenes::workspace(state, "doc-loading")
         }),

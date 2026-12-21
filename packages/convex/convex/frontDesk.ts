@@ -243,14 +243,42 @@ export const answer = internalAction({
       : undefined;
     try {
       const remote = mcp ? await mcp.listTools() : {};
-      const result = await agent.generate(messages, {
+      const result = await agent.stream(messages, {
         maxSteps: 6,
         toolsets: {
           remote: Object.fromEntries(Object.entries(remote).filter(([key]) => allowed.has(key))),
         },
       });
-      if (!result.text.trim() || result.text.length > 64000) throw new Error("Invalid reply");
-      return result.text;
+      let intro = "";
+      let body = "";
+      let last = 0;
+      let boundary = false;
+      for await (const chunk of result.fullStream) {
+        if (chunk.type === "error" || chunk.type === "abort") throw new Error("Reply interrupted");
+        if (chunk.type === "tool-call") {
+          if (
+            !intro &&
+            body.trim() &&
+            ["delegate", "write_document"].includes(chunk.payload.toolName)
+          ) {
+            intro = body.trim();
+            body = "";
+            await ctx.runMutation(internal.threads.publish, { ...args, intro, body });
+          }
+          boundary = true;
+        }
+        if (chunk.type !== "text-delta") continue;
+        if (boundary && body.trim()) body += "\n\n";
+        boundary = false;
+        body += chunk.payload.text;
+        if (intro.length + body.length > 64000) throw new Error("Invalid reply");
+        if (Date.now() - last >= 100) {
+          await ctx.runMutation(internal.threads.publish, { ...args, intro, body });
+          last = Date.now();
+        }
+      }
+      if (!body.trim()) throw new Error("Invalid reply");
+      return body.trim();
     } finally {
       await mcp?.disconnect();
     }

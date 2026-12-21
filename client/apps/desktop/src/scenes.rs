@@ -30,6 +30,13 @@ pub(super) fn workspace(state: &mut State, scene: &str) {
         {"id":"a","taskIds":["dinners","rice"],"roomId":"Personal","author":"front_desk","createdAt":2,"body":"About **6.8 g of protein** in 250 g of cooked rice.\n\nI've handed the dinners to a background task and will post the plan here."},
         {"id":"done","roomId":"Personal","author":"front_desk","createdAt":3,"body":"Your three dinners come to ₹1,320. The plan and a shopping list are in the document.","artifact":{"id":"plan","title":"Vegetarian dinners","body":body,"revision":1}}
     ])).expect("scene messages");
+    if scene == "document-handoff" {
+        messages[1].task_ids.clear();
+        messages[1].body = "I'll save the dinner plan and shopping list.".into();
+        messages[1].document_handoff = Some("plan".into());
+        messages[1].reply_to = Some(messages[0].id.clone());
+        messages[2].reply_to = Some(messages[0].id.clone());
+    }
     let reply = messages[1].id.clone();
     let working = matches!(
         scene,
@@ -67,6 +74,7 @@ pub(super) fn workspace(state: &mut State, scene: &str) {
             m.streaming.insert(
                 room.clone(),
                 vec![client_core::StreamingMessage {
+                    handoff: None,
                     id: from_value(json!("live")).expect("scene id"),
                     body: "I'll make the Wednesday dinner high in protein.".into(),
                     reply_to: None,

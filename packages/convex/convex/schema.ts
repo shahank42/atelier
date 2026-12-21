@@ -41,6 +41,7 @@ export default defineSchema({
     name: v.string(),
     purpose: v.string(),
     pinned: v.boolean(),
+    preview: v.optional(v.object({ intro: v.string(), body: v.string() })),
     lastReply: v.optional(v.string()),
     state: v.union(
       v.object({ kind: v.literal("deleted") }),

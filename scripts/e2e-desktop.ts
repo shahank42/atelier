@@ -74,6 +74,19 @@ try {
     }
   } else {
     const desktop = ["--scene", "ready", "--size", "1440x900"];
+    const handoff = capture("document-handoff", [
+      "--scene",
+      "document-handoff",
+      "--size",
+      "1440x900",
+    ]);
+    assert(handoff.includes("document-handoff-a") && !handoff.includes("quote-done"));
+    const opened = capture(
+      "handoff-open",
+      ["--scene", "document-handoff", "--size", "390x844"],
+      [tap(0.2, "document-handoff-a")],
+    );
+    assert(opened.includes("artifact-editor"));
     const edit = [
       tap(0.2, "artifact-done"),
       tap(1, "artifact-editor"),
@@ -84,13 +97,17 @@ try {
     assert(discard.includes("Changes in") && discard.includes("discard-confirm"));
     const restored = capture("discard-document", desktop, [...edit, tap(3, "discard-confirm")]);
     assert(restored.includes("artifact-editor") && !restored.includes("Extra lemon"));
-    const drawer = capture("phone-document", ["--scene", "ready", "--size", "390x844"], [
-      tap(0.2, "artifact-done"),
-    ]);
+    const drawer = capture(
+      "phone-document",
+      ["--scene", "ready", "--size", "390x844"],
+      [tap(0.2, "artifact-done")],
+    );
     assert(drawer.includes("artifact-editor"));
-    const revealed = capture("password-visible", ["--scene", "error", "--size", "390x844"], [
-      tap(0.2, "password-visibility"),
-    ]);
+    const revealed = capture(
+      "password-visible",
+      ["--scene", "error", "--size", "390x844"],
+      [tap(0.2, "password-visibility")],
+    );
     assert(revealed.includes("Hide password") && !revealed.includes("example123"));
     const offline = capture("offline", ["--scene", "offline", "--size", "390x844"]);
     assert(offline.includes("Try again") && offline.includes("Offline. Sends"));

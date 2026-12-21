@@ -122,6 +122,42 @@ export const messages = query({
   },
 });
 const turn = { ...roomArgs, requestId: v.string() };
+export const publish = internalMutation({
+  args: { ...turn, intro: v.string(), body: v.string() },
+  handler: async (ctx, { roomId, requestId, intro, body }) => {
+    const row = await ctx.db.get(roomId);
+    if (row?.state.kind !== "working" || row.state.requestId !== requestId) return;
+    if (intro.length + body.length > 64000) throw new Error("Invalid reply");
+    await ctx.db.patch("rooms", roomId, { preview: { intro, body } });
+  },
+});
+export const preview = query({
+  args: roomArgs,
+  handler: async (ctx, { roomId }) => {
+    const { state, preview: partial } = await owned(ctx, roomId);
+    if (state.kind !== "working" || !partial) return [];
+    const replyTo = roomId + ":" + state.requestId;
+    let handoff;
+    if (partial.intro) {
+      const job = await ctx.db
+        .query("tasks")
+        .withIndex("by_turn", (q) => q.eq("roomId", roomId).eq("requestId", state.requestId))
+        .first();
+      handoff =
+        job?.name ??
+        (
+          await ctx.db
+            .query("documents")
+            .withIndex("by_turn", (q) => q.eq("roomId", roomId).eq("requestId", state.requestId))
+            .first()
+        )?.title;
+    }
+    return [
+      ...(partial.intro ? [{ id: "intro:" + replyTo, body: partial.intro, replyTo, handoff }] : []),
+      ...(partial.body ? [{ id: "reply:" + replyTo, body: partial.body, replyTo }] : []),
+    ];
+  },
+});
 export const send = mutation({
   args: {
     ...turn,
@@ -313,8 +349,26 @@ export const finish = internalMutation({
       .withIndex("by_turn", (q) => q.eq("roomId", roomId).eq("requestId", requestId))
       .first();
     await room.send(ctx, roomId, { type: "FINISH", requestId });
-    await ctx.db.patch("rooms", roomId, { lastReply: requestId });
+    await ctx.db.patch("rooms", roomId, { lastReply: requestId, preview: undefined });
     const replyTo = roomId + ":" + requestId;
+    const intro = !failed && row.preview?.intro;
+    const taskIds = unfinished.map((t) => t._id);
+    const now = Date.now();
+    if (intro) {
+      await ctx.db.insert(TABLE_MESSAGES, {
+        id: "intro:" + replyTo,
+        resourceId: row.userId,
+        thread_id: roomId,
+        role: "assistant",
+        type: "text",
+        content: encode(intro, {
+          replyTo,
+          taskIds,
+          documentHandoff: taskIds.length ? undefined : written?._id,
+        }),
+        createdAt: new Date(now).toISOString(),
+      });
+    }
     await ctx.db.insert(TABLE_MESSAGES, {
       id: "reply:" + replyTo,
       resourceId: row.userId,
@@ -325,10 +379,10 @@ export const finish = internalMutation({
         replyTo,
         setup,
         failed,
-        taskIds: unfinished.map((t) => t._id),
+        taskIds: intro ? [] : taskIds,
         artifactId: written?._id,
       }),
-      createdAt: new Date().toISOString(),
+      createdAt: new Date(now).toISOString(),
     });
   },
 });

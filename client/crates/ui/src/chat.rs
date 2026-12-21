@@ -32,7 +32,11 @@ pub fn user_bubble(t: &Theme, body: String, unsent: bool) -> El {
         .py(10.0)
         .radius(18.0)
         .fill(t.p.selected)
-        .child(styled(body, font::MESSAGE, t.p.body).wrap());
+        .child(
+            styled(body, font::MESSAGE, t.p.body)
+                .wrap()
+                .selectable(true),
+        );
     let line = col().w_full().min_w(0.0).items_end().child(bubble);
     if unsent {
         line.layer_opacity(0.6)
@@ -48,7 +52,7 @@ pub fn reply_body(t: &Theme, key: String, body: String, streaming: bool) -> El {
         .streaming(streaming)
         .streaming_motion(false)
         .windowed(false)
-        .selectable(t.touch())
+        .selectable(true)
         .scroll_wide(true)
         .build(&t.kit)
         .w_full()
@@ -123,6 +127,16 @@ pub fn actions<H: Host>(
 }
 
 /// One handoff under a room message: ↳, the task name as a link, its status icon, a live line.
+pub fn pending_handoff(t: &Theme, name: &str) -> El {
+    row()
+        .gap(6.0)
+        .center_y()
+        .h(if t.touch() { 32.0 } else { 24.0 })
+        .child(glyph(t, &icons::HANDOFF, 13.0, Tone::Fainter))
+        .child(styled(name, font::LINK, t.p.accent).truncate().max_w(260.0))
+        .child(status_icon(t, Signal::Working, 13.0))
+}
+
 pub fn handoff_link<H: Host>(
     t: &Theme,
     key: String,
@@ -140,7 +154,11 @@ pub fn handoff_link<H: Host>(
         .center_y()
         .hover_group()
         .focus_ring(2.0, 2.0, t.p.accent)
-        .label(format!("Talk to {name}"))
+        .label(if matches!(open, Intent::OpenArtifact(_)) {
+            format!("Open {name}")
+        } else {
+            format!("Talk to {name}")
+        })
         .child(glyph(t, &icons::HANDOFF, 13.0, Tone::Fainter))
         .child(
             styled(name, font::LINK, t.p.accent)

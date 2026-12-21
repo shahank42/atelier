@@ -375,6 +375,79 @@ pub fn title(t: &Theme, label: impl Into<String>) -> El {
 }
 
 /// The tinted tray a formatting toolbar sits in.
+/// A ghost "‹ name" button for going back a level.
+pub fn back_button<H: Host>(t: &Theme, key: &str, name: &str, action: Action) -> El {
+    let button = Button::new(name)
+        .variant(ButtonVariant::GhostMuted)
+        .leading_with(|ink| rune::icon(&icons::CHEVRON_LEFT, 16.0).color(ink))
+        .on_press(move |host: &mut H| host.perform(&action))
+        .build(&t.kit)
+        .key(key.to_owned());
+    if t.touch() {
+        button.min_h(size::TOUCH)
+    } else {
+        button
+    }
+}
+
+/// Keeps a toggle looking held down while its formatting applies.
+pub fn pressed_in(t: &Theme, button: El, on: bool) -> El {
+    if on {
+        button.fill(t.p.selected_strong).radius(7.0)
+    } else {
+        button
+    }
+}
+
+/// A "current value ⌄" button that opens a menu of choices; open state is `Model::menu == key`.
+#[allow(clippy::type_complexity)]
+pub fn dropdown<H: Host>(
+    t: &Theme,
+    key: &'static str,
+    value: &str,
+    open: bool,
+    choices: Vec<(&'static str, bool, fn(&mut H))>,
+    layer: &mut Vec<El>,
+) -> El {
+    let hit = if t.touch() { size::TOUCH } else { 28.0 };
+    let trigger = row()
+        .key(format!("{key}-button"))
+        .label(value.to_owned())
+        .h(hit)
+        .min_w(92.0)
+        .px(10.0)
+        .gap(space::XS)
+        .center_y()
+        .radius(7.0)
+        .hover(hover(t))
+        .press(t.kit.c.pressed)
+        .press_motion(Anim::INSTANT, Anim::INSTANT)
+        .on_press(move |host: &mut H| {
+            host.dispatch(Intent::SetMenu((!open).then(|| key.to_owned())));
+        })
+        .child(styled(value.to_owned(), font::LABEL, t.p.text).grow(1.0))
+        .child(glyph(t, &icons::CHEVRON_DOWN, 12.0, Tone::Faint));
+    choices
+        .into_iter()
+        .fold(
+            rune_kit::Menu::new(key).trigger(trigger),
+            |menu, (name, checked, pick)| {
+                menu.item(
+                    rune_kit::MenuItem::new(name)
+                        .key(format!("{key}-{name}"))
+                        .checked(checked)
+                        .on_select(move |host: &mut H| pick(host)),
+                )
+            },
+        )
+        .open(open)
+        .on_close(|host: &mut H| {
+            host.dispatch(Intent::SetMenu(None));
+        })
+        .min_width(160.0)
+        .build(&t.kit, layer)
+}
+
 pub fn toolbar_tray(t: &Theme, tools: El) -> El {
     tools.padding(3.0).radius(10.0).fill(t.p.card)
 }

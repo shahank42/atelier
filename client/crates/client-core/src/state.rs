@@ -490,6 +490,11 @@ impl Model {
         };
     }
 
+    /// The first room list has not arrived, so nothing can be called empty yet.
+    pub fn loading(&self) -> bool {
+        self.rooms.is_empty() && matches!(self.connection, ConnectionState::Connecting { .. })
+    }
+
     pub fn selected_room(&self) -> Option<&Room> {
         let id = self.selected.as_ref()?;
         self.rooms.iter().find(|room| &room.id == id)
@@ -790,6 +795,14 @@ impl Model {
         }
     }
     fn submit(&mut self, room: RoomId, submission: Submission) -> Vec<Cmd> {
+        // The bubble names the edited document at once, not when the server echoes it back.
+        let artifact = submission.artifact_edit.as_ref().and_then(|edit| {
+            let base = self.artifact(&edit.id)?.clone();
+            Some(Artifact {
+                body: edit.body.clone(),
+                ..base
+            })
+        });
         if let Some(Thread::Ready(messages)) = self.threads.get_mut(&room) {
             messages.push(Message {
                 id: MessageId(submission.request_id.clone()),
@@ -799,7 +812,7 @@ impl Model {
                 body: submission.body.clone(),
                 reply_to: submission.references.reply_to.clone(),
                 task_ids: submission.references.task_ids.clone(),
-                artifact: None,
+                artifact,
                 setup: None,
                 failed: false,
                 created_at: std::time::SystemTime::now()
@@ -3455,6 +3468,12 @@ mod artifact_tests {
     }
 
     #[test]
+    fn nothing_is_empty_until_the_first_room_list() {
+        assert!(Model::default().loading());
+        assert!(!self::model().loading());
+    }
+
+    #[test]
     fn an_edit_alone_sends_and_clears_once_accepted() {
         let mut model = edited();
         let submission = sent(model.intent(Intent::Send("  ".into())));
@@ -3464,6 +3483,14 @@ mod artifact_tests {
             ("doc", "new", 1)
         );
         assert!(model.artifact_draft.is_some());
+        // The bubble names the document before the server answers.
+        let Some(Thread::Ready(messages)) = model.selected_thread() else {
+            panic!("thread")
+        };
+        assert_eq!(
+            messages.last().unwrap().artifact.as_ref().unwrap().body,
+            "new"
+        );
         model.apply(Msg::Sent(
             submission.request_id.clone(),
             Ok(echo(&submission)),

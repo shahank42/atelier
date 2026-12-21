@@ -188,7 +188,11 @@ pub fn rail<H: Host>(t: &Theme, model: &Model, avatar: Option<&Pixels>, layer: &
         .min_h(0.0)
         .px(space::XS)
         .child(rail_brand::<H>(t, compact))
-        .child(room_rows::<H>(t, model, layer, compact))
+        .child(if model.loading() {
+            ui::chat::loading_rows(t).key("rooms-loading").grow(1.0)
+        } else {
+            room_rows::<H>(t, model, layer, compact)
+        })
         .child(rail_footer::<H>(t, model.display_name(), avatar, compact))
 }
 
@@ -206,7 +210,11 @@ pub fn rooms_screen<H: Host>(
         .min_h(0.0)
         .px(space::SM)
         .child(rail_brand::<H>(t, false))
-        .child(room_rows::<H>(t, model, layer, false))
+        .child(if model.loading() {
+            ui::chat::loading_rows(t).key("rooms-loading").grow(1.0)
+        } else {
+            room_rows::<H>(t, model, layer, false)
+        })
         .child(rail_footer::<H>(t, model.display_name(), avatar, false))
 }
 

@@ -641,7 +641,9 @@ fn composer<H: Host>(t: &Theme, model: &Model, draft: &TextEdit) -> El {
         format!("Message {room_name}")
     };
     let mut now = Vec::new();
-    if model.connection != ConnectionState::Online {
+    // Still on the first connect is loading, not offline.
+    let offline = model.connection != ConnectionState::Online && !model.loading();
+    if offline {
         now.push(Strip::Offline);
     }
     if let Some(artifact) = changes {
@@ -706,14 +708,13 @@ fn composer<H: Host>(t: &Theme, model: &Model, draft: &TextEdit) -> El {
         Draft::Composer,
         Intent::Send,
     );
-    let offline = model.connection != ConnectionState::Online;
     let ready = !draft.text.trim().is_empty() || target.is_some() || changes.is_some();
     let send = send_button::<H>(t, model.can_send() && ready, offline, Intent::Send);
     composer_shelf(t, strips, shown, composer_pill(t, input, send))
 }
 
 pub fn front_desk<H: Host>(t: &Theme, model: &Model, draft: &TextEdit, class: SizeClass) -> El {
-    if model.selected_room().is_none() {
+    if model.selected_room().is_none() && !model.loading() {
         return empty_workspace::<H>(t);
     }
     let pane = col()

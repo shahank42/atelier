@@ -370,7 +370,7 @@ fn rail_column(state: &State, t: &Theme, width: f32, layer: &mut Vec<El>) -> El 
 
 /// The right panel, in its own column that shrinks gracefully on narrow windows without getting
 /// squished by wide chat content.
-fn panel_column(state: &State, t: &Theme, width: f32) -> El {
+fn panel_column(state: &State, t: &Theme, width: f32, layer: &mut Vec<El>) -> El {
     col()
         .key("panel-slot")
         .animated_changes()
@@ -387,6 +387,7 @@ fn panel_column(state: &State, t: &Theme, width: f32) -> El {
             t,
             &state.model,
             &state.document,
+            layer,
         ))
 }
 
@@ -474,7 +475,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
                 if size == SizeClass::Expanded {
                     shell = shell
                         .child(panel_handle(&t, eff_panel_w))
-                        .child(panel_column(state, &t, eff_panel_w));
+                        .child(panel_column(state, &t, eff_panel_w, &mut layer));
                 }
                 shell
             }

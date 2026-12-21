@@ -23,8 +23,8 @@ const TABS: &[(RightPanelTab, &str)] = &[
     (RightPanelTab::Widgets, "Widgets"),
 ];
 
-pub fn right_panel<H: Host>(t: &Theme, model: &Model, edit: &TextEdit) -> El {
-    panel(t, content::<H>(t, model, edit, false))
+pub fn right_panel<H: Host>(t: &Theme, model: &Model, edit: &TextEdit, layer: &mut Vec<El>) -> El {
+    panel(t, content::<H>(t, model, edit, false, layer))
         .w_full()
         .min_w(0.0)
         .min_h(0.0)
@@ -265,7 +265,7 @@ fn updating(model: &Model, id: &str) -> bool {
 }
 
 fn artifact_list<H: Host>(t: &Theme, model: &Model) -> El {
-    if matches!(model.selected_thread(), Some(Thread::Loading)) {
+    if model.loading() || matches!(model.selected_thread(), Some(Thread::Loading)) {
         return ui::chat::loading_rows(t).key("artifacts-loading");
     }
     let found = artifacts(model);
@@ -355,10 +355,11 @@ fn tool<H: Host>(
     t: &Theme,
     name: &'static str,
     icon: &'static rune::Icon,
+    active: bool,
     apply: fn(&mut TextEdit),
 ) -> El {
     // The action list has no formatting entry, so the button gets its own press handler.
-    ui::icon_button::<H>(
+    let button = ui::icon_button::<H>(
         t,
         name,
         icon,
@@ -369,64 +370,98 @@ fn tool<H: Host>(
     .on_press(move |host: &mut H| {
         apply(host.draft(Draft::Artifact));
         save(host);
-    })
+    });
+    ui::pressed_in(t, button, active)
 }
 
-fn toolbar<H: Host>(t: &Theme, edit: &TextEdit) -> El {
-    let style = match current_block(edit) {
+const BLOCK_STYLES: [(&str, Block); 3] = [
+    ("Text", Block::Paragraph),
+    ("Title", Block::Heading(1)),
+    ("Heading", Block::Heading(2)),
+];
+
+fn set_block_style<H: Host>(host: &mut H, block: Block) {
+    host.draft(Draft::Artifact).set_block(block);
+    save(host);
+    host.dispatch(Intent::SetMenu(None));
+}
+
+fn toolbar<H: Host>(t: &Theme, model: &Model, edit: &TextEdit, layer: &mut Vec<El>) -> El {
+    let current = current_block(edit);
+    let style = match current {
         Block::Heading(1) => "Title",
         Block::Heading(_) => "Heading",
         _ => "Text",
     };
-    let block = button::<H>(
+    let block = ui::dropdown::<H>(
         t,
-        "Block style",
+        "block-style",
         style,
-        ButtonKind::Quiet,
-        true,
-        Action::Dispatch(Intent::CancelDiscard),
-    )
-    .on_press(|host: &mut H| {
-        let edit = host.draft(Draft::Artifact);
-        edit.set_block(match current_block(edit) {
-            Block::Paragraph => Block::Heading(1),
-            Block::Heading(1) => Block::Heading(2),
-            _ => Block::Paragraph,
-        });
-        save(host);
-    });
-    let block = row().gap(2.0).center_y().child(block).child(ui::glyph(
-        t,
-        &icons::CHEVRON_DOWN,
-        12.0,
-        Tone::Faint,
-    ));
+        model.menu.as_deref() == Some("block-style"),
+        BLOCK_STYLES
+            .iter()
+            .map(|&(name, block)| {
+                let pick: fn(&mut H) = match block {
+                    Block::Heading(1) => |h| set_block_style(h, Block::Heading(1)),
+                    Block::Heading(_) => |h| set_block_style(h, Block::Heading(2)),
+                    _ => |h| set_block_style(h, Block::Paragraph),
+                };
+                (name, style == name, pick)
+            })
+            .collect(),
+        layer,
+    );
     let tools = row()
         .gap(2.0)
         .center_y()
         .child(block)
-        .child(tool::<H>(t, "Bold", &icons::BOLD, |e| {
-            e.toggle_mark(Mark::Bold);
-        }))
-        .child(tool::<H>(t, "Italic", &icons::ITALIC, |e| {
-            e.toggle_mark(Mark::Italic);
-        }))
-        .child(tool::<H>(t, "Bulleted list", &icons::LIST, |e| {
-            e.toggle_block(Block::Bullet(0));
-        }))
+        .child(tool::<H>(
+            t,
+            "Bold",
+            &icons::BOLD,
+            edit.has_mark(&Mark::Bold) && !matches!(current, Block::Heading(_)),
+            |e| {
+                e.toggle_mark(Mark::Bold);
+            },
+        ))
+        .child(tool::<H>(
+            t,
+            "Italic",
+            &icons::ITALIC,
+            edit.has_mark(&Mark::Italic),
+            |e| {
+                e.toggle_mark(Mark::Italic);
+            },
+        ))
+        .child(tool::<H>(
+            t,
+            "Bulleted list",
+            &icons::LIST,
+            matches!(current, Block::Bullet(_)),
+            |e| {
+                e.toggle_block(Block::Bullet(0));
+            },
+        ))
         .child(tool::<H>(
             t,
             "Checklist",
             &icons::CHECKLIST,
+            false,
             toggle_checklist,
         ))
-        .child(tool::<H>(t, "Quote", &icons::QUOTE, |e| {
-            e.toggle_block(Block::Quote);
-        }));
+        .child(tool::<H>(
+            t,
+            "Quote",
+            &icons::QUOTE,
+            current == Block::Quote,
+            |e| {
+                e.toggle_block(Block::Quote);
+            },
+        ));
     row()
         .key("artifact-toolbar")
-        .px(20.0)
-        .pb(6.0)
+        .px(space::XXL - 3.0)
+        .pb(space::SM)
         .child(ui::toolbar_tray(t, tools))
 }
 
@@ -453,7 +488,13 @@ fn doc_error<H: Host>(t: &Theme, id: &str) -> El {
 }
 
 /// One document: the way back, the formatting bar and the formatted text.
-fn doc_view<H: Host>(t: &Theme, model: &Model, edit: &TextEdit, id: &str) -> El {
+fn doc_view<H: Host>(
+    t: &Theme,
+    model: &Model,
+    edit: &TextEdit,
+    id: &str,
+    layer: &mut Vec<El>,
+) -> El {
     let found = model.artifact(id).is_some();
     let busy = updating(model, id);
     let mut head = row()
@@ -464,13 +505,10 @@ fn doc_view<H: Host>(t: &Theme, model: &Model, edit: &TextEdit, id: &str) -> El 
         .py(space::XS)
         .gap(space::SM)
         .center_y()
-        .child(ui::icon_text_button::<H>(
+        .child(ui::back_button::<H>(
             t,
             "artifact-back",
-            &icons::CHEVRON_LEFT,
             "Artifacts",
-            ButtonKind::Quiet,
-            true,
             Action::Dispatch(Intent::CloseArtifact),
         ));
     if busy {
@@ -508,7 +546,7 @@ fn doc_view<H: Host>(t: &Theme, model: &Model, edit: &TextEdit, id: &str) -> El 
             },
         );
     }
-    let mut bar = toolbar::<H>(t, edit);
+    let mut bar = toolbar::<H>(t, model, edit, layer);
     let mut body = col()
         .key("artifact-scroll")
         .w_full()
@@ -534,16 +572,22 @@ fn doc_view<H: Host>(t: &Theme, model: &Model, edit: &TextEdit, id: &str) -> El 
 }
 
 /// The Artifacts tab: the list, or the open document.
-fn artifacts_tab<H: Host>(t: &Theme, model: &Model, edit: &TextEdit) -> El {
+fn artifacts_tab<H: Host>(t: &Theme, model: &Model, edit: &TextEdit, layer: &mut Vec<El>) -> El {
     match &model.open_artifact {
-        Some(id) => doc_view::<H>(t, model, edit, id),
+        Some(id) => doc_view::<H>(t, model, edit, id, layer),
         None => artifact_list::<H>(t, model),
     }
 }
 
 /// Right panel with Artifacts and Widgets tabs, switchable by clicking or by two-finger
 /// horizontal touchpad swipe. The agents list has no tab and shows only when the model asks.
-fn content<H: Host>(t: &Theme, model: &Model, edit: &TextEdit, folded: bool) -> El {
+fn content<H: Host>(
+    t: &Theme,
+    model: &Model,
+    edit: &TextEdit,
+    folded: bool,
+    layer: &mut Vec<El>,
+) -> El {
     let tabs = col()
         .w_full()
         .min_w(0.0)
@@ -559,7 +603,7 @@ fn content<H: Host>(t: &Theme, model: &Model, edit: &TextEdit, folded: bool) -> 
     let first = if model.right_panel_tab == RightPanelTab::Threads {
         threads_tab::<H>(t, model, folded)
     } else {
-        artifacts_tab::<H>(t, model, edit)
+        artifacts_tab::<H>(t, model, edit, layer)
     };
     let widgets_scroller = scroll_area(
         t,
@@ -648,12 +692,14 @@ pub fn right_panel_sheet<H: Host>(t: &Theme, model: &Model, edit: &TextEdit, lay
             Detent::Full
         })),
     };
+    let mut menus = Vec::new();
     let body = if t.touch() {
-        artifacts_tab::<H>(t, model, edit)
+        artifacts_tab::<H>(t, model, edit, &mut menus)
     } else {
-        content::<H>(t, model, edit, false)
+        content::<H>(t, model, edit, false, &mut menus)
     };
     sheet::<H>(t, spec, body, layer);
+    layer.append(&mut menus);
 }
 
 /// The phone's Widgets page. The shell draws it in place of the drawer and handles the swipe.

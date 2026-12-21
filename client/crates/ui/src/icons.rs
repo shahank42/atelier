@@ -150,6 +150,10 @@ pub static CHEVRON_DOWN: Icon = lucide(
     "atelier-chevron-down",
     stroke!(r#"<path d="M6 9l6 6 6-6"/>"#),
 );
+pub static CHEVRON_LEFT: Icon = lucide(
+    "atelier-chevron-left",
+    stroke!(r#"<path d="M15 6l-6 6 6 6"/>"#),
+);
 pub static CHEVRON_RIGHT: Icon = lucide(
     "atelier-chevron-right",
     stroke!(r#"<path d="M9 6l6 6-6 6"/>"#),

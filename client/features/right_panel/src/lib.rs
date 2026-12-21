@@ -18,9 +18,9 @@ use ui::{
     panel, panel_tabs, scroll_area, sheet, space, swipe_tabs,
 };
 
-const TABS: &[(RightPanelTab, &str, &rune::Icon)] = &[
-    (RightPanelTab::Artifacts, "Artifacts", &icons::FILE),
-    (RightPanelTab::Widgets, "Widgets", &icons::WIDGETS),
+const TABS: &[(RightPanelTab, &str)] = &[
+    (RightPanelTab::Artifacts, "Artifacts"),
+    (RightPanelTab::Widgets, "Widgets"),
 ];
 
 pub fn right_panel<H: Host>(t: &Theme, model: &Model, edit: &TextEdit) -> El {
@@ -395,10 +395,13 @@ fn toolbar<H: Host>(t: &Theme, edit: &TextEdit) -> El {
         });
         save(host);
     });
-    row()
-        .key("artifact-toolbar")
-        .px(space::LG)
-        .pb(space::XS)
+    let block = row().gap(2.0).center_y().child(block).child(ui::glyph(
+        t,
+        &icons::CHEVRON_DOWN,
+        12.0,
+        Tone::Faint,
+    ));
+    let tools = row()
         .gap(2.0)
         .center_y()
         .child(block)
@@ -419,7 +422,12 @@ fn toolbar<H: Host>(t: &Theme, edit: &TextEdit) -> El {
         ))
         .child(tool::<H>(t, "Quote", &icons::QUOTE, |e| {
             e.toggle_block(Block::Quote);
-        }))
+        }));
+    row()
+        .key("artifact-toolbar")
+        .px(20.0)
+        .pb(6.0)
+        .child(ui::toolbar_tray(t, tools))
 }
 
 fn doc_error<H: Host>(t: &Theme, id: &str) -> El {
@@ -459,7 +467,7 @@ fn doc_view<H: Host>(t: &Theme, model: &Model, edit: &TextEdit, id: &str) -> El 
         .child(ui::icon_text_button::<H>(
             t,
             "artifact-back",
-            &icons::BACK,
+            &icons::CHEVRON_LEFT,
             "Artifacts",
             ButtonKind::Quiet,
             true,
@@ -509,11 +517,7 @@ fn doc_view<H: Host>(t: &Theme, model: &Model, edit: &TextEdit, id: &str) -> El 
         .py(space::MD)
         .scroll(ScrollSpec::default())
         .gap(space::MD)
-        .children(
-            model
-                .artifact(id)
-                .map(|doc| ui::dialog_title(t, &doc.title)),
-        )
+        .children(model.artifact(id).map(|doc| ui::doc_title(t, &doc.title)))
         .child(ui::document_editor::<H>(
             t,
             "artifact-editor",
@@ -543,9 +547,7 @@ fn content<H: Host>(t: &Theme, model: &Model, edit: &TextEdit, folded: bool) -> 
     let tabs = col()
         .w_full()
         .min_w(0.0)
-        .px(space::SM)
-        .pt(space::SM)
-        .pb(space::SM)
+        .padding(space::MD)
         .child(panel_tabs::<H, RightPanelTab>(
             t,
             "right-panel-tabs",

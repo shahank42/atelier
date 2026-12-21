@@ -365,6 +365,16 @@ pub fn title(t: &Theme, label: impl Into<String>) -> El {
     styled(label, style, t.p.text)
 }
 
+/// The tinted tray a formatting toolbar sits in.
+pub fn toolbar_tray(t: &Theme, tools: El) -> El {
+    tools.padding(3.0).radius(10.0).fill(t.p.card)
+}
+
+/// A document's title, above its text.
+pub fn doc_title(t: &Theme, label: impl Into<String>) -> El {
+    styled(label, TextStyle::new(24.0, 700.0), t.p.text).wrap()
+}
+
 /// A dialog's heading.
 pub fn dialog_title(t: &Theme, label: impl Into<String>) -> El {
     styled(label, font::DIALOG_TITLE, t.p.text)
@@ -1121,97 +1131,55 @@ pub fn bare_area<H: Host>(
         .max_h(200.0)
 }
 
-/// Compact two-tab switcher bar for side panels (e.g. Threads / Widgets) with an in-place sliding
-/// pill animated on `TAB_SPRING` so the pill and `swipe_tabs` content move as one paired unit.
+/// Left-aligned text tabs for side panels. The active pill slides between tabs on `TAB_SPRING`
+/// (a matched element), so the pill and `swipe_tabs` content move as one paired unit.
 pub fn panel_tabs<H: Host, T: Copy + PartialEq + 'static>(
     t: &Theme,
     key: &'static str,
-    tabs: &'static [(T, &'static str, &'static rune::Icon)],
+    tabs: &'static [(T, &'static str)],
     current: T,
     to_intent: fn(T) -> Intent,
 ) -> El {
-    let tab_h = if t.touch() { size::TOUCH } else { 30.0 };
-    let mut bg_row = row()
-        .key(format!("{key}-bg"))
-        .absolute(0.0, 0.0)
-        .w_full()
-        .h_full()
-        .px(space::XS)
-        .py(space::XS)
-        .gap(space::XS)
-        .animated_changes()
-        .inert();
-    let mut fg_row = row()
-        .key(format!("{key}-fg"))
-        .w_full()
-        .min_w(0.0)
-        .h(tab_h)
-        .gap(space::XS);
-
-    for (index, (value, name, icon)) in tabs.iter().enumerate() {
+    let tab_h = if t.touch() { size::TOUCH } else { 32.0 };
+    let mut bar = row().key(key).min_w(0.0).gap(space::XS);
+    for (index, (value, name)) in tabs.iter().enumerate() {
         let active = *value == current;
-        let mut slot = el()
-            .key(format!("{key}-slot-{index}"))
-            .grow(1.0)
-            .shrink()
-            .min_w(0.0)
-            .h_full();
+        let ink = if active { t.p.text } else { t.p.secondary };
+        let value = *value;
+        let mut tab = el()
+            .key(format!("{key}-{index}"))
+            .h(tab_h)
+            .radius(8.0)
+            .hover(if active { Color::TRANSPARENT } else { hover(t) })
+            .press(t.kit.c.pressed)
+            .press_motion(Anim::INSTANT, Anim::INSTANT)
+            .label((*name).to_owned())
+            .on_press(move |host: &mut H| {
+                host.dispatch(to_intent(value));
+            });
         if active {
-            slot = slot.child(
+            tab = tab.child(
                 el().key(format!("{key}-pill-{index}"))
                     .matched(format!("{key}-pill"))
-                    .matched_in_place()
                     .animated_changes()
                     .matched_motion(TAB_SPRING)
+                    .absolute(0.0, 0.0)
                     .w_full()
                     .h_full()
-                    .radius(ROW_RADIUS)
-                    .fill(t.kit.c.layer_02),
+                    .radius(8.0)
+                    .fill(t.kit.c.layer_02)
+                    .inert(),
             );
         }
-        bg_row = bg_row.child(slot);
-
-        let ink = if active {
-            t.kit.c.text_base
-        } else {
-            t.kit.c.text_muted
-        };
-        let icon_tone = if active { Tone::Strong } else { Tone::Muted };
-        let value = *value;
-        fg_row = fg_row.child(
-            row()
-                .key(format!("{key}-{index}"))
-                .grow(1.0)
-                .shrink()
-                .min_w(0.0)
-                .h_full()
-                .px(space::SM)
-                .gap(6.0)
-                .center()
-                .radius(ROW_RADIUS)
-                .hover(if active { Color::TRANSPARENT } else { hover(t) })
-                .press(t.kit.c.pressed)
-                .press_motion(Anim::INSTANT, Anim::INSTANT)
-                .label((*name).to_owned())
-                .child(glyph(t, icon, 14.0, icon_tone).shrink_by(0.0))
-                .child(styled(*name, font::LABEL, ink).pt(1.0).truncate())
-                .on_press(move |host: &mut H| {
-                    host.dispatch(to_intent(value));
-                }),
+        bar = bar.child(
+            tab.child(row().h_full().px(space::MD).center_y().child(styled(
+                *name,
+                TextStyle::new(13.0, 600.0),
+                ink,
+            ))),
         );
     }
-
-    col()
-        .key(key)
-        .w_full()
-        .min_w(0.0)
-        .px(space::XS)
-        .py(space::XS)
-        .radius(CARD_RADIUS)
-        .clip_rounded(CARD_RADIUS)
-        .fill(t.kit.c.layer_01)
-        .child(bg_row)
-        .child(fg_row)
+    bar
 }
 
 /// Two side-by-side tab panes animated strictly with GPU transform (`offset`) and `opacity` on

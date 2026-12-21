@@ -18,7 +18,7 @@ pub(super) fn workspace(state: &mut State, scene: &str) {
         .into_iter()
         .enumerate()
         .map(|(i, name)| {
-            from_value(json!({"id":name,"name":name,"createdAt":i,"lastReply":(["Three dinners for ₹1,320…","3:15 or 3:30 for pickup?","Logged lunch, 620 kcal","Invoice reminder"][i]),"status":"ready"}))
+            from_value(json!({"id":name,"name":name,"createdAt":i,"purpose":(["Planning my week, meals and errands","School runs and weekend plans","Meals and protein","Work errands"][i]),"lastReply":(["Three dinners for ₹1,320…","3:15 or 3:30 for pickup?","Logged lunch, 620 kcal","Invoice reminder"][i]),"status":"ready"}))
                 .expect("scene room")
         })
         .collect();

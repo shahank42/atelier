@@ -88,9 +88,10 @@ fn room_rows<H: Host>(t: &Theme, model: &Model, layer: &mut Vec<El>, compact: bo
                 room.pinned,
                 room.status == RoomStatus::Working,
                 model.unread.contains(&room.id),
-                model
-                    .last_message(&room.id)
-                    .map_or_else(|| room.purpose.clone(), preview),
+                model.last_message(&room.id).map_or_else(
+                    || plain_line(room.last_reply.as_deref().unwrap_or(&room.purpose)),
+                    preview,
+                ),
             )
         })
         .collect();
@@ -128,9 +129,10 @@ fn room_rows<H: Host>(t: &Theme, model: &Model, layer: &mut Vec<El>, compact: bo
                 let Some(room) = ordered.get(index) else {
                     return el().h(row_h);
                 };
-                let preview = m
-                    .last_message(&room.id)
-                    .map_or_else(|| plain_line(&room.purpose), preview);
+                let preview = m.last_message(&room.id).map_or_else(
+                    || plain_line(room.last_reply.as_deref().unwrap_or(&room.purpose)),
+                    preview,
+                );
                 let secondary_id = room.id.clone();
                 let hold_id = room.id.clone();
                 room_row::<H>(

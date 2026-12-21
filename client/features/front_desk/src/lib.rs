@@ -196,6 +196,14 @@ fn quote_row<H: Host>(
     })
 }
 
+fn message_text(message: &Message) -> &str {
+    if message.room_proposal().is_some() {
+        "How about this?"
+    } else {
+        &message.body
+    }
+}
+
 fn message_row<H: Host>(t: &Theme, m: &Model, messages: &[Message], index: usize) -> El {
     let entry = &messages[index];
     let id = entry.id.as_str();
@@ -210,6 +218,10 @@ fn message_row<H: Host>(t: &Theme, m: &Model, messages: &[Message], index: usize
         ));
     }
     let mine = entry.author == Author::You;
+    let same_group = |other: &Message| other.author == entry.author && !m.is_failed_reply(other);
+    if messages[..index].last().is_some_and(same_group) {
+        item = item.pt(4.0);
+    }
     if let Some(quote) = quote_row::<H>(
         t,
         m,
@@ -225,16 +237,12 @@ fn message_row<H: Host>(t: &Theme, m: &Model, messages: &[Message], index: usize
         item = item.child(changes_line(t, &artifact.title));
     }
     let proposal = entry.room_proposal();
-    let text = if proposal.is_some() {
-        "How about this?".to_owned()
-    } else {
-        entry.body.clone()
-    };
+    let text = message_text(entry);
     if !text.is_empty() {
         item = item.child(if mine {
-            user_bubble(t, text.clone(), false)
+            user_bubble(t, text.to_owned(), false)
         } else {
-            reply_body(t, format!("{id}-md"), text.clone(), false)
+            reply_body(t, format!("{id}-md"), text.to_owned(), false)
         });
     }
     if let Some(draft) = proposal {
@@ -298,11 +306,26 @@ fn message_row<H: Host>(t: &Theme, m: &Model, messages: &[Message], index: usize
             Intent::OpenArtifact(artifact.id.clone()),
         ));
     }
+    if messages.get(index + 1).is_some_and(same_group)
+        || (!mine && index + 1 == messages.len() && !m.selected_streaming().is_empty())
+    {
+        return item.pb(4.0);
+    }
+    let start = messages[..index]
+        .iter()
+        .rposition(|other| !same_group(other))
+        .map_or(0, |i| i + 1);
+    let copy = messages[start..=index]
+        .iter()
+        .map(message_text)
+        .filter(|text| !text.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n");
     item.child(actions::<H>(
         t,
         m,
         id,
-        text,
+        copy,
         Intent::Reply(entry.id.clone(), None),
         mine,
     ))

@@ -81,6 +81,10 @@ try {
       "1440x900",
     ]);
     assert(handoff.includes("document-handoff-a") && !handoff.includes("quote-done"));
+    for (const action of ["Copy", "Reply"]) {
+      for (const id of ["first", "a"]) assert(!handoff.includes(`"${id}-${action}"`));
+      for (const id of ["q", "done"]) assert(handoff.includes(`"${id}-${action}"`));
+    }
     const opened = capture(
       "handoff-open",
       ["--scene", "document-handoff", "--size", "390x844"],

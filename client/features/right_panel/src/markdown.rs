@@ -1,5 +1,4 @@
-//! Markdown to the rich text field and back, so the user edits formatting and never sees source.
-//! A table is a run of tab-separated lines and a checklist item is a bullet starting with a box.
+//! Use rich editing for simple documents and preserve complex Markdown as editable source.
 
 use std::ops::Range;
 
@@ -192,6 +191,25 @@ fn joined(a: Block, a_text: &str, b: Block, b_text: &str) -> bool {
             && b_text.contains('\t'))
 }
 
+/// Keep source intact when the rich field cannot represent the Markdown losslessly.
+pub fn editor(markdown: &str) -> TextEdit {
+    let advanced = Parser::new_ext(markdown, Options::all()).any(|event| {
+        matches!(
+            event,
+            Event::Start(
+                Tag::Table(_) | Tag::Image { .. } | Tag::CodeBlock(_) | Tag::FootnoteDefinition(_)
+            ) | Event::Html(_)
+                | Event::InlineMath(_)
+                | Event::DisplayMath(_)
+        )
+    });
+    if advanced {
+        TextEdit::new(markdown)
+    } else {
+        document(markdown)
+    }
+}
+
 /// The rich field for a document's Markdown.
 pub fn document(markdown: &str) -> TextEdit {
     let mut reader = Reader::default();
@@ -334,6 +352,9 @@ fn inline(text: &str, line: Range<usize>, marks: &[MarkRange]) -> String {
 
 /// The Markdown a rich field stands for.
 pub fn markdown(edit: &TextEdit) -> String {
+    if !edit.is_rich() {
+        return edit.text.to_string();
+    }
     let text: &str = &edit.text;
     let blocks = edit.blocks();
     let mut lines = Vec::new();
@@ -445,6 +466,15 @@ mod tests {
     use super::*;
 
     const DOC: &str = "# Vegetarian dinners\n\nThree dinners, **₹1,320** in *total*, see [the plan](https://example.com).\n\n## This week\n\n| Day | Dish | Cost |\n| --- | --- | --- |\n| Mon | Chana masala | ₹420 |\n| Wed | Paneer wraps | ₹510 |\n\n- [ ] Chickpeas, 500 g\n- [x] Paneer, 400 g\n    1. nested\n\n> Soak overnight.\n>\n> Then boil.\n\n---\n\n```\nlet a = *b;\n\nc\n```\n\n~~old~~ and `a_b`";
+
+    #[test]
+    fn preserve_table_source_including_alignment_and_empty_cells() {
+        let source = "| Name | Value |\n| :--- | ---: |\n| | **5** |";
+        let edit = editor(source);
+        assert!(!edit.is_rich());
+        assert_eq!(markdown(&edit), source);
+        assert!(editor("## Title\n\nText").is_rich());
+    }
 
     #[test]
     fn a_document_survives_the_editor() {

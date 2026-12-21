@@ -96,6 +96,9 @@ pub(super) fn workspace(state: &mut State, scene: &str) {
         doc.body = body.replace("Paneer", "Tofu");
         doc.revision = 2;
     }
+    if scene == "table" {
+        messages[2].artifact.as_mut().expect("table fixture document").body="## Weekly Layout\n\n| Day | Focus |\n| --- | --- |\n| Day 1 | Full Body A |\n| Day 2 | Rest or light walk |\n| Day 3 | Full Body B |\n\n## Day 1 • Full Body A\n\n| Exercise | Sets | Rest |\n| --- | ---: | ---: |\n| Squat or leg press | 3 × 6–10 | 2–3 min |\n| Bench press | 3 × 6–10 | 2 min |".into();
+    }
     if scene == "no-room" {
         m.selected = None;
     }
@@ -116,9 +119,9 @@ pub(super) fn workspace(state: &mut State, scene: &str) {
         "quote" => {
             m.intent(Intent::Reply(reply, None));
         }
-        "document" | "editing" | "discard" | "changes" | "updated" | "updating" => {
+        "table" | "document" | "editing" | "discard" | "changes" | "updated" | "updating" => {
             m.intent(Intent::OpenArtifact("plan".into()));
-            if !matches!(scene, "document" | "updated") {
+            if !matches!(scene, "table" | "document" | "updated") {
                 m.intent(Intent::EditArtifact(body.replace("Paneer", "Tofu")));
             }
             if scene == "updating" {
@@ -183,5 +186,6 @@ pub(super) fn workspace(state: &mut State, scene: &str) {
         }
         _ => {}
     }
+    state.composer_room = state.model.selected.clone();
     state.sync_document();
 }

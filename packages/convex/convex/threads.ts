@@ -163,7 +163,20 @@ export const send = mutation({
     ...turn,
     body: v.string(),
     references: v.optional(
-      v.object({ taskIds: v.array(v.id("tasks")), replyTo: v.optional(v.string()) }),
+      v.object({
+        taskIds: v.array(v.id("tasks")),
+        replyTo: v.optional(v.string()),
+        citations: v.optional(
+          v.array(
+            v.object({
+              source: v.string(),
+              document: v.boolean(),
+              quote: v.string(),
+              note: v.string(),
+            }),
+          ),
+        ),
+      }),
     ),
     decision: v.optional(
       v.union(
@@ -185,6 +198,7 @@ export const send = mutation({
       (!body.trim() &&
         !decision &&
         !artifactEdit &&
+        !references?.citations?.length &&
         !references?.taskIds.length &&
         !references?.replyTo) ||
       body.length > 16000 ||
@@ -198,6 +212,25 @@ export const send = mutation({
       .unique();
     if (previous) return present(ctx, previous);
     await limits.limit(ctx, "generation", { key: row.userId, throws: true });
+    const citations = references?.citations ?? [];
+    if (
+      citations.length > 20 ||
+      citations.reduce((n, c) => n + c.quote.length + c.note.length, 0) > 64000
+    )
+      throw new ConvexError("Too many citations");
+    for (const c of citations) {
+      if (!c.quote.trim() || !c.note.trim() || c.source.length > 256)
+        throw new ConvexError("Invalid citation");
+      if (c.document) {
+        if (!(await document(ctx, roomId, c.source))) throw new ConvexError("Invalid citation");
+      } else {
+        const source = await ctx.db
+          .query(TABLE_MESSAGES)
+          .withIndex("by_record_id", (q) => q.eq("id", c.source))
+          .unique();
+        if (source?.thread_id !== roomId) throw new ConvexError("Invalid citation");
+      }
+    }
     if (references?.replyTo) {
       const reply = await ctx.db
         .query(TABLE_MESSAGES)
@@ -268,12 +301,17 @@ export const context = internalQuery({
     const written: string[] = [];
     const turns = [];
     for (const m of rows) {
-      const { body, artifactId } = message(m);
+      const { body, artifactId, citations } = message(m);
       const doc = artifactId && (await document(ctx, roomId, artifactId));
       if (doc) written.push(doc._id);
       turns.push({
         role: m.role as "user" | "assistant",
-        content: String(body) + (doc ? `\n[Document ${doc._id}: ${doc.title}]` : ""),
+        content:
+          String(body) +
+          (citations?.length
+            ? "\nSelected passages and user notes: " + JSON.stringify(citations)
+            : "") +
+          (doc ? `\n[Document ${doc._id}: ${doc.title}]` : ""),
       });
     }
     const latest = await history(ctx, roomId).order("desc").first();
@@ -282,6 +320,7 @@ export const context = internalQuery({
     const references: string[] = [];
     // Full text of the edited, quoted and newest documents, so a rewrite never starts from a cut copy.
     const open = new Set<string>(written.slice(-1));
+    for (const c of submission.citations ?? []) if (c.document) open.add(c.source);
     if (submission.artifactId) {
       open.add(submission.artifactId);
       references.push(

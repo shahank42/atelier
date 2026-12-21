@@ -311,12 +311,26 @@ test("documents are room owned, survive retries and take user edits", async () =
     const artifact = { id, title: "Plan", body: "# Two", revision: 2 };
     expect(reply).toMatchObject({ replyTo: roomId + ":one", artifact });
 
+    const citations = [
+      { source: id, document: true, quote: "Two", note: "Revise this" },
+      { source: reply.id, document: false, quote: "Saved", note: "Explain" },
+    ];
+    for (const citation of citations) {
+      await expect(
+        device.mutation(api.threads.send, {
+          roomId: otherRoom,
+          requestId: "cite",
+          body: "",
+          references: { taskIds: [], citations: [citation] },
+        }),
+      ).rejects.toThrow("Invalid citation");
+    }
     const edit = {
       roomId,
       requestId: "two",
       body: "",
       artifactEdit: { id, body: "# Mine", revision: 2 },
-      references: { replyTo: reply.id, taskIds: [] },
+      references: { replyTo: reply.id, taskIds: [], citations },
     };
     await expect(
       device.mutation(api.threads.send, {
@@ -334,6 +348,8 @@ test("documents are room owned, survive retries and take user edits", async () =
       artifact: { id, body: "# Mine", revision: 3 },
     });
     const { messages } = await t.query(internal.threads.context, { roomId, requestId: "two" });
+    expect(sent).toMatchObject({ citations });
+    expect(messages.at(-1)!.content).toContain("Revise this");
     expect(messages.at(-1)!.content).toContain("# Mine");
     await t.mutation(internal.threads.finish, { roomId, requestId: "two", body: "Noted" });
     const all = await device.query(api.threads.messages, { roomId });

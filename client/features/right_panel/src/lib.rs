@@ -8,7 +8,7 @@ use client_core::{
     Artifact, Decision, DecisionAction, Detent, Intent, Model, RightPanelTab, Subagent, TaskGroup,
     Thread,
 };
-pub use markdown::{document, markdown};
+pub use markdown::{editor as document, markdown};
 use rune::edit::{Block, Mark};
 use rune::{El, GesturePhase, ScrollSpec, TextEdit, Tx, WheelEvent, col, el, row};
 use ui::inbox::{InboxRow, empty_state, group_header, inbox_row, recessed_group};
@@ -555,7 +555,38 @@ fn doc_view<H: Host>(
             },
         );
     }
-    let mut bar = toolbar::<H>(t, model, edit, layer);
+    let mut bar = if edit.is_rich() {
+        toolbar::<H>(t, model, edit, layer)
+    } else {
+        row().px(space::XL).pb(space::SM).child(button::<H>(
+            t,
+            "toggle-markdown",
+            if model.edit_markdown {
+                "Preview"
+            } else {
+                "Edit Markdown"
+            },
+            ButtonKind::Quiet,
+            true,
+            Action::Dispatch(Intent::ToggleMarkdown),
+        ))
+    };
+    let content = if edit.is_rich() || model.edit_markdown {
+        ui::document_editor::<H>(
+            t,
+            "artifact-editor",
+            edit,
+            Draft::Artifact,
+            save::<H>,
+            model.editor_highlight.clone(),
+        )
+    } else {
+        ui::citations::selectable::<H>(
+            ui::chat::reply_body(t, "artifact-preview".into(), edit.text.to_string(), false),
+            id.to_owned(),
+            true,
+        )
+    };
     let mut body = col()
         .key("artifact-scroll")
         .w_full()
@@ -565,13 +596,7 @@ fn doc_view<H: Host>(
         .scroll(ScrollSpec::default())
         .gap(space::MD)
         .children(model.artifact(id).map(|doc| ui::doc_title(t, &doc.title)))
-        .child(ui::document_editor::<H>(
-            t,
-            "artifact-editor",
-            edit,
-            Draft::Artifact,
-            save::<H>,
-        ));
+        .child(content);
     if busy {
         bar = bar.layer_opacity(0.35).inert();
         body = body.inert();
@@ -677,7 +702,13 @@ fn content<H: Host>(
 /// The right panel as a sheet, for windows without room for it beside the room: a right-side
 /// sheet in a medium window, a bottom sheet on a phone. Callers show it only when the window is not
 /// expanded; the desktop layout puts `right_panel` in a column instead.
-pub fn right_panel_sheet<H: Host>(t: &Theme, model: &Model, edit: &TextEdit, layer: &mut Vec<El>) {
+pub fn right_panel_sheet<H: Host>(
+    t: &Theme,
+    model: &Model,
+    edit: &TextEdit,
+    overlay: Vec<El>,
+    layer: &mut Vec<El>,
+) {
     let edge = if t.touch() {
         SheetEdge::Bottom
     } else {
@@ -707,6 +738,13 @@ pub fn right_panel_sheet<H: Host>(t: &Theme, model: &Model, edit: &TextEdit, lay
     } else {
         content::<H>(t, model, edit, false, &mut menus)
     };
+    let body = col()
+        .key("sheet-content")
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .child(body)
+        .children(overlay);
     sheet::<H>(t, spec, body, layer);
     layer.append(&mut menus);
 }

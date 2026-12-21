@@ -93,6 +93,40 @@ try {
       [tap(0.2, "document-handoff-a")],
     );
     assert(opened.includes("artifact-editor"));
+    const documentScene = ["--scene", "document", "--size", "1440x900"];
+    const cite = (x: number, y: number) => [
+      { type: "drag", x, y, dx: 188, dy: 0, dur: 0.35, t: 0.2 },
+      tap(0.9, "citation-note"),
+      type(1.2, "Check this figure"),
+      tap(2, "citation-add"),
+    ];
+    const cited = capture("document-citation", documentScene, [
+      ...cite(997, 201),
+      tap(2.2, "artifact-back"),
+      tap(2.6, "citation-0"),
+    ]);
+    assert(
+      cited.includes("Show original: Three dinners for this") && cited.includes("artifact-editor"),
+    );
+    const sent = capture("chat-citation", documentScene, [...cite(310, 216), tap(2.3, "send")]);
+    assert(sent.includes("Check this figure") && !sent.includes("remove-citation-0"));
+    const phoneCitation = capture(
+      "phone-citation",
+      ["--scene", "document", "--size", "390x844"],
+      cite(24, 361),
+    );
+    assert(
+      phoneCitation.includes("Show original: Three dinners for this") &&
+        !phoneCitation.includes("artifact-editor"),
+    );
+    const table = ["--scene", "table", "--size", "390x844"];
+    const source = capture("table-source", table, [tap(0.2, "toggle-markdown")]);
+    assert(source.includes("artifact-editor") && source.includes("| Day | Focus |"));
+    const preview = capture("table-preview", table, [
+      tap(0.2, "toggle-markdown"),
+      tap(0.6, "toggle-markdown"),
+    ]);
+    assert(preview.includes("Full Body A") && !preview.includes("artifact-editor"));
     const edit = [
       tap(0.2, "artifact-done"),
       tap(1, "artifact-editor"),

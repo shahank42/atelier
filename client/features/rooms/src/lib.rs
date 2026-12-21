@@ -14,6 +14,11 @@ fn preview(message: &client_core::Message) -> String {
     if let Some(draft) = message.room_proposal() {
         return plain_line(&draft.name);
     }
+    if message.body.is_empty()
+        && let Some(c) = message.citations.first()
+    {
+        return plain_line(&c.note);
+    }
     // Sent with document edits and no words.
     match &message.artifact {
         Some(artifact) if message.body.is_empty() => format!("Changes in {}", artifact.title),

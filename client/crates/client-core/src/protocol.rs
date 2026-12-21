@@ -94,6 +94,8 @@ pub enum RoomSetup {
 #[serde(rename_all = "camelCase")]
 pub struct Message {
     #[serde(default)]
+    pub citations: Vec<Citation>,
+    #[serde(default)]
     pub failed: bool,
     pub(crate) setup: Option<RoomSetup>,
     pub id: MessageId,
@@ -253,9 +255,22 @@ pub struct Decision {
     pub revision: u64,
     pub action: DecisionAction,
 }
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Citation {
+    pub source: String,
+    pub document: bool,
+    pub quote: String,
+    pub note: String,
+    #[serde(skip)]
+    pub marks: Vec<(String, std::ops::Range<usize>, String)>,
+    #[serde(skip)]
+    pub range: Option<std::ops::Range<usize>>,
+}
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct References {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub citations: Vec<Citation>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<MessageId>,
     pub task_ids: Vec<SubagentId>,

@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod citations;
 mod scenes;
 
 use std::cell::Cell;
@@ -32,6 +33,7 @@ fn session_key() -> String {
 
 pub struct State {
     model: Model,
+    citing: citations::Citing,
     idea: TextEdit,
     composer: TextEdit,
     document: TextEdit,
@@ -87,6 +89,7 @@ impl Default for State {
         ));
         Self {
             model,
+            citing: Default::default(),
             idea: TextEdit::new(""),
             composer: TextEdit::new(""),
             document: TextEdit::new(""),
@@ -170,6 +173,8 @@ impl State {
             self.composer = TextEdit::new("");
         }
         if self.composer_room != self.model.selected {
+            self.dismiss_citation();
+            self.model.edit_markdown = false;
             let next = self
                 .model
                 .selected
@@ -316,6 +321,52 @@ impl State {
 }
 
 impl Host for State {
+    fn cite(&mut self, c: client_core::Citation) {
+        self.dismiss_citation();
+        self.model.editor_highlight = c.range.clone();
+        self.citing.source = Some(c);
+    }
+    fn citation_note(&mut self) -> &mut TextEdit {
+        &mut self.citing.note
+    }
+    fn add_citation(&mut self, tx: &mut Tx) {
+        let note = self.citing.note.text.trim().to_owned();
+        if note.is_empty() {
+            return;
+        }
+        let Some(mut c) = self.citing.source.clone() else {
+            return;
+        };
+        let existing = self
+            .model
+            .references()
+            .map_or(&[][..], |r| r.citations.as_slice());
+        if existing.len() >= 20
+            || existing
+                .iter()
+                .map(|c| c.quote.len() + c.note.len())
+                .sum::<usize>()
+                + c.quote.len()
+                + note.len()
+                > 64000
+        {
+            self.model.notice = Some("Too much quoted text. Shorten the selection or note.".into());
+            return;
+        }
+        c.note = note;
+        let close = c.document && self.size.get() != SizeClass::Expanded && self.model.agents_open;
+        self.dismiss_citation();
+        self.dispatch(Intent::AddCitation(c));
+        if close {
+            self.dispatch(Intent::ToggleAgents);
+        }
+        tx.clear_text_selection();
+        tx.focus("composer", false);
+    }
+    fn visit_citation(&mut self, index: usize, tx: &mut Tx) {
+        self.visit(index, tx)
+    }
+
     fn model(&self) -> &Model {
         &self.model
     }
@@ -329,6 +380,18 @@ impl Host for State {
                 | Intent::SignUp { .. }
         ) {
             self.password.set_revealed(false);
+        }
+        if matches!(
+            intent,
+            Intent::OpenArtifact(_)
+                | Intent::CloseArtifact
+                | Intent::ToggleMarkdown
+                | Intent::ToggleAgents
+                | Intent::OpenSettings
+                | Intent::Send(_)
+                | Intent::SignOut
+        ) {
+            self.dismiss_citation();
         }
         let cmds = self.model.intent(intent);
         let issued = !cmds.is_empty();
@@ -505,10 +568,15 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         && size != SizeClass::Expanded
         && !(size == SizeClass::Compact && widgets_open(&state.model))
     {
+        let mut overlay = Vec::new();
+        if state.model.agents_open {
+            state.citation_layer(&t, cx, &mut overlay);
+        }
         feature_right_panel::right_panel_sheet::<State>(
             &t,
             &state.model,
             &state.document,
+            overlay,
             &mut layer,
         );
     }
@@ -528,6 +596,9 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         },
         &mut layer,
     );
+    if rooms && (size == SizeClass::Expanded || !state.model.agents_open) {
+        state.citation_layer(&t, cx, &mut layer);
+    }
     if let Some(notice) = &state.model.notice {
         toast_notice::<State>(&t, notice, Intent::DismissNotice, &mut layer);
     }
@@ -773,7 +844,13 @@ fn on_key(state: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
 }
 
 /// Escape in the focused document editor would only blur it; ask to discard the edit right away.
-fn on_key_capture(state: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
+fn on_key_capture(state: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if ev.key == Key::Escape && state.citing.source.is_some() {
+        state.dismiss_citation();
+        tx.clear_text_selection();
+        tx.blur();
+        return true;
+    }
     let discard = ev.key == Key::Escape
         && matches!(
             back_intent(&state.model, state.size.get()),
@@ -813,6 +890,7 @@ pub fn spec() -> AppSpec<State> {
         ("chat", |state| scenes::workspace(state, "chat")),
         ("quote", |state| scenes::workspace(state, "quote")),
         ("ready", |state| scenes::workspace(state, "ready")),
+        ("table", |state| scenes::workspace(state, "table")),
         ("document", |state| scenes::workspace(state, "document")),
         ("editing", |state| scenes::workspace(state, "editing")),
         ("discard", |state| scenes::workspace(state, "discard")),
@@ -895,8 +973,8 @@ pub fn spec() -> AppSpec<State> {
             state.dispatch(Intent::OpenAccount);
         }
     });
-    spec.poll = Some(|state: &mut State, now, _: &mut Tx| {
-        let mut changed = false;
+    spec.poll = Some(|state: &mut State, now, tx: &mut Tx| {
+        let mut changed = state.poll_citation(now, tx);
         if state
             .model
             .copied

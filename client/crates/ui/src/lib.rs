@@ -10,6 +10,7 @@ use rune_kit::{
 };
 
 pub mod chat;
+pub mod citations;
 pub mod context;
 pub mod icons;
 pub mod inbox;
@@ -275,6 +276,10 @@ pub enum Action {
 }
 
 pub trait Host: 'static {
+    fn cite(&mut self, source: client_core::Citation);
+    fn citation_note(&mut self) -> &mut TextEdit;
+    fn add_citation(&mut self, tx: &mut rune::Tx);
+    fn visit_citation(&mut self, index: usize, tx: &mut rune::Tx);
     fn model(&self) -> &Model;
     fn dispatch(&mut self, intent: Intent) -> bool;
     fn draft(&mut self, draft: Draft) -> &mut TextEdit;
@@ -502,6 +507,16 @@ pub fn root(t: &Theme, shell: El, layer: Vec<El>) -> El {
         .instant_changes()
         .instant_entrances()
         .hover_motion_within(fade(), fade())
+}
+
+pub fn citation_tray(t: &Theme, chips: El, pill: El) -> El {
+    col()
+        .w_full()
+        .min_w(0.0)
+        .radius(24.0)
+        .fill(t.p.shelf)
+        .child(chips)
+        .child(pill)
 }
 
 pub fn panel(t: &Theme, content: El) -> El {
@@ -1927,8 +1942,12 @@ pub fn document_editor<H: Host>(
     edit: &TextEdit,
     draft: Draft,
     changed: fn(&mut H),
+    highlight: Option<std::ops::Range<usize>>,
 ) -> El {
     let field = rune::text_input(edit, font::MESSAGE)
+        .text_highlights(highlight.map(|range| {
+            rune::TextHighlight::new(range, t.p.accent.alpha(0.4)).key("citation-highlight")
+        }))
         .key(key.to_owned())
         .label("Document".to_owned())
         .color(t.p.body)

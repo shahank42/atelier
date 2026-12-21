@@ -206,6 +206,9 @@ pub enum Intent {
     AcceptRoomName(MessageId),
     ToggleTask(SubagentId),
     /// Shows an artifact from the selected room in the right panel.
+    AddCitation(crate::Citation),
+    RemoveCitation(usize),
+    ToggleMarkdown,
     OpenArtifact(String),
     /// Hides the artifact; unsaved edits are kept.
     CloseArtifact,
@@ -376,6 +379,8 @@ pub struct Model {
     pub drafts: HashMap<RoomId, References>,
     pub sending: HashMap<String, (RoomId, Submission)>,
     /// The artifact shown for the selected room.
+    pub edit_markdown: bool,
+    pub editor_highlight: Option<std::ops::Range<usize>>,
     pub open_artifact: Option<String>,
     /// Unsaved edits in the selected room; `None` while the artifact is unchanged.
     pub artifact_draft: Option<Artifact>,
@@ -453,6 +458,8 @@ impl Default for Model {
             waiting: HashMap::new(),
             drafts: HashMap::new(),
             sending: HashMap::new(),
+            edit_markdown: false,
+            editor_highlight: None,
             open_artifact: None,
             artifact_draft: None,
             confirm_discard: false,
@@ -827,6 +834,7 @@ impl Model {
                 reply_to: submission.references.reply_to.clone(),
                 task_ids: submission.references.task_ids.clone(),
                 artifact,
+                citations: submission.references.citations.clone(),
                 document_handoff: None,
                 setup: None,
                 failed: false,
@@ -1029,7 +1037,30 @@ impl Model {
                 self.detent = detent;
                 Vec::new()
             }
+            Intent::AddCitation(citation) => {
+                if let Some(room) = self.selected.clone() {
+                    self.drafts
+                        .entry(room)
+                        .or_default()
+                        .citations
+                        .push(citation);
+                }
+                Vec::new()
+            }
+            Intent::RemoveCitation(index) => {
+                if let Some(d) = self.selected.as_ref().and_then(|r| self.drafts.get_mut(r))
+                    && index < d.citations.len()
+                {
+                    d.citations.remove(index);
+                }
+                Vec::new()
+            }
+            Intent::ToggleMarkdown => {
+                self.edit_markdown = !self.edit_markdown;
+                Vec::new()
+            }
             Intent::OpenArtifact(id) => {
+                self.edit_markdown = false;
                 if self.artifact(&id).is_none() {
                     return Vec::new();
                 }
@@ -1111,6 +1142,7 @@ impl Model {
                         body: last.body.clone(),
                         request_id: uuid::Uuid::new_v4().to_string(),
                         references: References {
+                            citations: last.citations.clone(),
                             reply_to: last.reply_to.clone(),
                             task_ids: last.task_ids.clone(),
                         },
@@ -1154,6 +1186,7 @@ impl Model {
                             body: decision.action.label().into(),
                             request_id: uuid::Uuid::new_v4().to_string(),
                             references: References {
+                                citations: Vec::new(),
                                 task_ids: vec![decision.task_id.clone()],
                                 reply_to: None,
                             },
@@ -1175,6 +1208,7 @@ impl Model {
                             body: "Yes".into(),
                             request_id: uuid::Uuid::new_v4().to_string(),
                             references: References {
+                                citations: Vec::new(),
                                 reply_to: Some(id),
                                 task_ids: Vec::new(),
                             },
@@ -1192,7 +1226,9 @@ impl Model {
                     && let Some(room) = self.selected.clone()
                     && (!body.is_empty()
                         || artifact_edit.is_some()
-                        || self.references().is_some_and(|d| !d.task_ids.is_empty()))
+                        || self
+                            .references()
+                            .is_some_and(|d| !d.task_ids.is_empty() || !d.citations.is_empty()))
                 {
                     let references = self.drafts.remove(&room).unwrap_or_default();
                     return self.submit(
@@ -2202,6 +2238,25 @@ mod tests {
         assert_eq!(m.selected, Some(room));
         assert_eq!(m.selected_streaming()[0].body, "AA");
         assert!(matches!(m.selected_thread(),Some(Thread::Ready(rows)) if rows.len()==1));
+    }
+
+    #[test]
+    fn citations_can_be_removed_and_sent_without_body() {
+        let mut m = online();
+        let c = crate::Citation {
+            source: "msg".into(),
+            quote: "A passage".into(),
+            note: "Explain".into(),
+            ..Default::default()
+        };
+        m.intent(Intent::AddCitation(c.clone()));
+        m.intent(Intent::RemoveCitation(0));
+        assert!(m.intent(Intent::Send(String::new())).is_empty());
+        m.intent(Intent::AddCitation(c.clone()));
+        assert!(
+            matches!(m.intent(Intent::Send(String::new())).as_slice(),[Cmd::Send(_,s)] if s.references.citations==[c])
+        );
+        assert!(m.references().is_none());
     }
 
     #[test]

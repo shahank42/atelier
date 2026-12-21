@@ -236,14 +236,33 @@ fn message_row<H: Host>(t: &Theme, m: &Model, messages: &[Message], index: usize
     if mine && let Some(artifact) = &entry.artifact {
         item = item.child(changes_line(t, &artifact.title));
     }
+    for citation in &entry.citations {
+        item = item.child(
+            col()
+                .w_full()
+                .items_end()
+                .gap(4.0)
+                .child(
+                    ui::label(t, format!("“{}”", citation.quote), Tone::Accent)
+                        .wrap()
+                        .selectable(true),
+                )
+                .child(user_bubble(t, citation.note.clone(), false)),
+        );
+    }
     let proposal = entry.room_proposal();
     let text = message_text(entry);
     if !text.is_empty() {
-        item = item.child(if mine {
+        let content = if mine {
             user_bubble(t, text.to_owned(), false)
         } else {
             reply_body(t, format!("{id}-md"), text.to_owned(), false)
-        });
+        };
+        item = item.child(ui::citations::selectable::<H>(
+            content,
+            id.to_owned(),
+            false,
+        ));
     }
     if let Some(draft) = proposal {
         item = item.child(ui::chat::room_proposal::<H>(
@@ -317,7 +336,12 @@ fn message_row<H: Host>(t: &Theme, m: &Model, messages: &[Message], index: usize
         .map_or(0, |i| i + 1);
     let copy = messages[start..=index]
         .iter()
-        .map(message_text)
+        .flat_map(|msg| {
+            msg.citations
+                .iter()
+                .map(|c| format!("“{}”\n{}", c.quote, c.note))
+                .chain(std::iter::once(message_text(msg).to_owned()))
+        })
         .filter(|text| !text.is_empty())
         .collect::<Vec<_>>()
         .join("\n\n");
@@ -538,7 +562,13 @@ fn tail_row<H: Host>(t: &Theme, m: &Model, index: usize) -> El {
         .collect();
     if let Some((_, s)) = failed.get(index) {
         return message_column(t)
-            .child(user_bubble(t, s.body.clone(), true))
+            .children(
+                s.references
+                    .citations
+                    .iter()
+                    .map(|c| user_bubble(t, c.note.clone(), true)),
+            )
+            .children((!s.body.is_empty()).then(|| user_bubble(t, s.body.clone(), true)))
             .child(unsent_note::<H>(
                 t,
                 format!("retry-{}", s.request_id),
@@ -612,6 +642,11 @@ fn tail_row<H: Host>(t: &Theme, m: &Model, index: usize) -> El {
 }
 
 fn excerpt(m: &Model, msg: &Message) -> String {
+    if msg.body.is_empty()
+        && let Some(c) = msg.citations.first()
+    {
+        return c.note.chars().take(100).collect();
+    }
     if msg.body.is_empty()
         && let Some(artifact) = &msg.artifact
     {
@@ -759,9 +794,19 @@ fn composer<H: Host>(t: &Theme, model: &Model, draft: &TextEdit) -> El {
         Draft::Composer,
         Intent::Send,
     );
-    let ready = !draft.text.trim().is_empty() || target.is_some() || changes.is_some();
+    let citations = references.map_or(&[][..], |r| r.citations.as_slice());
+    let ready = !citations.is_empty()
+        || !draft.text.trim().is_empty()
+        || target.is_some()
+        || changes.is_some();
     let send = send_button::<H>(t, model.can_send() && ready, offline, Intent::Send);
-    composer_shelf(t, strips, shown, composer_pill(t, input, send))
+    let pill = composer_pill(t, input, send);
+    let content = if citations.is_empty() {
+        pill
+    } else {
+        ui::citation_tray(t, ui::citations::chips::<H>(t, citations), pill)
+    };
+    composer_shelf(t, strips, shown, content)
 }
 
 pub fn front_desk<H: Host>(t: &Theme, model: &Model, draft: &TextEdit, class: SizeClass) -> El {

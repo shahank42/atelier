@@ -286,6 +286,7 @@ fn message_row<H: Host>(t: &Theme, m: &Model, messages: &[Message], index: usize
     }
     item.child(actions::<H>(
         t,
+        m,
         id,
         text,
         Intent::Reply(entry.id.clone(), None),

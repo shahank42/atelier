@@ -278,6 +278,14 @@ pub trait Host: 'static {
     fn model(&self) -> &Model;
     fn dispatch(&mut self, intent: Intent) -> bool;
     fn draft(&mut self, draft: Draft) -> &mut TextEdit;
+    /// Copies `text` and shows a check on button `key` for a moment.
+    fn copy(&mut self, tx: &mut rune::Tx, key: &str, text: String) {
+        tx.copy(text);
+        let until = tx.clock() + 1.5;
+        self.mark_copied(key.to_owned(), until);
+        tx.wake_at(until);
+    }
+    fn mark_copied(&mut self, _key: String, _until: f64) {}
     /// Decoded profile picture pixels for the current user, if loaded.
     fn user_avatar(&self) -> Option<&Pixels> {
         None
@@ -989,6 +997,12 @@ pub enum ButtonKind {
     Danger,
 }
 
+/// The kit's hover tint is invisible on the light Submit fill, so darken it.
+fn darker_states(skin: rune_kit::ButtonSkin) -> rune_kit::ButtonSkin {
+    skin.hover(rune::Color::BLACK.alpha(0.10))
+        .pressed(rune::Color::BLACK.alpha(0.20))
+}
+
 pub fn button<H: Host>(
     t: &Theme,
     key: &str,
@@ -1004,6 +1018,13 @@ pub fn button<H: Host>(
     };
     let button = Button::new(name)
         .variant(variant)
+        .skin_with(move |skin| {
+            if kind == ButtonKind::Primary {
+                darker_states(skin)
+            } else {
+                skin
+            }
+        })
         .disabled(!enabled)
         .on_press(move |host: &mut H| host.perform(&action))
         .build(&t.kit)
@@ -1131,8 +1152,8 @@ pub fn bare_area<H: Host>(
         .max_h(200.0)
 }
 
-/// Left-aligned text tabs for side panels. The active pill slides between tabs on `TAB_SPRING`
-/// (a matched element), so the pill and `swipe_tabs` content move as one paired unit.
+/// Left-aligned text tabs for side panels. The active fill cross-fades between tabs; a sliding
+/// matched pill drew over the labels mid-flight.
 pub fn panel_tabs<H: Host, T: Copy + PartialEq + 'static>(
     t: &Theme,
     key: &'static str,
@@ -1146,10 +1167,16 @@ pub fn panel_tabs<H: Host, T: Copy + PartialEq + 'static>(
         let active = *value == current;
         let ink = if active { t.p.text } else { t.p.secondary };
         let value = *value;
-        let mut tab = el()
+        let tab = el()
             .key(format!("{key}-{index}"))
             .h(tab_h)
             .radius(8.0)
+            .fill(if active {
+                t.kit.c.layer_02
+            } else {
+                Color::TRANSPARENT
+            })
+            .animated_changes()
             .hover(if active { Color::TRANSPARENT } else { hover(t) })
             .press(t.kit.c.pressed)
             .press_motion(Anim::INSTANT, Anim::INSTANT)
@@ -1157,20 +1184,6 @@ pub fn panel_tabs<H: Host, T: Copy + PartialEq + 'static>(
             .on_press(move |host: &mut H| {
                 host.dispatch(to_intent(value));
             });
-        if active {
-            tab = tab.child(
-                el().key(format!("{key}-pill-{index}"))
-                    .matched(format!("{key}-pill"))
-                    .animated_changes()
-                    .matched_motion(TAB_SPRING)
-                    .absolute(0.0, 0.0)
-                    .w_full()
-                    .h_full()
-                    .radius(8.0)
-                    .fill(t.kit.c.layer_02)
-                    .inert(),
-            );
-        }
         bar = bar.child(
             tab.child(row().h_full().px(space::MD).center_y().child(styled(
                 *name,
@@ -1686,6 +1699,14 @@ pub fn resize_handle<H: Host>(
 }
 
 /// A square icon-only button. `name` is its accessible name and hover help.
+/// The copy glyph, or a check while `key` was just copied.
+pub fn copy_icon(model: &Model, key: &str) -> &'static rune::Icon {
+    match &model.copied {
+        Some((k, _)) if k == key => &icons::CHECK,
+        _ => &icons::COPY,
+    }
+}
+
 pub fn icon_button<H: Host>(
     t: &Theme,
     key: &str,
@@ -1699,8 +1720,10 @@ pub fn icon_button<H: Host>(
     } else {
         rune_kit::IconButtonVariant::Ghost
     };
+    let submit = variant == rune_kit::IconButtonVariant::Submit;
     let button = rune_kit::IconButton::new(icon)
         .variant(variant)
+        .skin_with(move |skin| if submit { darker_states(skin) } else { skin })
         .label(name)
         .disabled(!enabled);
     // Touch screens get no hover help: a tap would leave the tooltip up.

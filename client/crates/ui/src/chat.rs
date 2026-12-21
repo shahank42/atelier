@@ -1,7 +1,7 @@
 //! The room's conversation: user bubbles, plain replies, quotes, handoff links, artifact cards,
 //! copy and reply, the composer and its states (context strip, offline), thinking and loading.
 
-use client_core::Intent;
+use client_core::{Intent, Model};
 use rune::{Anim, Color, El, col, el, row};
 use rune_kit::Markdown;
 
@@ -80,9 +80,22 @@ pub fn changes_line(t: &Theme, title: &str) -> El {
 }
 
 /// Copy and Reply under a finished message. Always in place, so nothing shifts and touch has them.
-pub fn actions<H: Host>(t: &Theme, key: &str, copy: String, reply: Intent, end: bool) -> El {
+pub fn actions<H: Host>(
+    t: &Theme,
+    model: &Model,
+    key: &str,
+    copy: String,
+    reply: Intent,
+    end: bool,
+) -> El {
+    let copy_key = format!("{key}-Copy");
     let hit = if t.touch() { crate::size::TOUCH } else { 28.0 };
-    let button = |name: &'static str, icon| {
+    let button = |name: &'static str, icon: &'static rune::Icon| {
+        let tone = if std::ptr::eq(icon, &icons::CHECK) {
+            Tone::Secondary
+        } else {
+            Tone::Fainter
+        };
         row()
             .key(format!("{key}-{name}"))
             .size(hit, 28.0)
@@ -91,15 +104,14 @@ pub fn actions<H: Host>(t: &Theme, key: &str, copy: String, reply: Intent, end: 
             .hover(hover(t))
             .focus_ring(2.0, 1.0, t.p.accent)
             .label(name)
-            .child(glyph(t, icon, 14.0, Tone::Fainter))
+            .child(glyph(t, icon, 14.0, tone).animated_changes())
     };
     let bar = row()
         .w_full()
         .gap(2.0)
         .child(
-            button("Copy", &icons::COPY).on_press(move |_: &mut H, tx: &mut rune::Tx| {
-                tx.copy(copy.clone());
-            }),
+            button("Copy", crate::copy_icon(model, &copy_key))
+                .on_press(move |h: &mut H, tx: &mut rune::Tx| h.copy(tx, &copy_key, copy.clone())),
         )
         .child(
             button("Reply", &icons::REPLY).on_press(move |h: &mut H, tx: &mut rune::Tx| {

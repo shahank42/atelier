@@ -484,12 +484,12 @@ fn doc_view<H: Host>(t: &Theme, model: &Model, edit: &TextEdit, id: &str) -> El 
             ui::icon_button::<H>(
                 t,
                 "artifact-copy",
-                &icons::COPY,
+                ui::copy_icon(model, "artifact-copy"),
                 "Copy",
                 true,
                 Action::Dispatch(Intent::CancelDiscard),
             )
-            .on_press(move |_: &mut H, tx: &mut Tx| tx.copy(body.clone())),
+            .on_press(move |h: &mut H, tx: &mut Tx| h.copy(tx, "artifact-copy", body.clone())),
         );
     }
     let pane = col()

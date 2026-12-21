@@ -341,6 +341,8 @@ pub enum TaskGroup {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Model {
+    /// The copy button that just copied, and the app clock time its check mark ends.
+    pub copied: Option<(String, f64)>,
     pub connection: ConnectionState,
     pub rooms: Vec<Room>,
     pub selected: Option<RoomId>,
@@ -422,6 +424,7 @@ pub struct Model {
 impl Default for Model {
     fn default() -> Self {
         Self {
+            copied: None,
             connection: ConnectionState::Connecting { attempt: 1 },
             rooms: Vec::new(),
             selected: None,

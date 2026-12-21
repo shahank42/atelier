@@ -214,7 +214,12 @@ pub fn room_row<H: Host>(t: &Theme, spec: RoomRow<'_>) -> El {
     item
 }
 
+/// Collapsed-rail content: faded out with the slide so nothing pokes past the shrinking highlight.
 fn inert_if(el: El, inert: bool) -> El {
+    let el = el
+        .animated_changes()
+        .opacity(if inert { 0.0 } else { 1.0 })
+        .opacity_motion(crate::TAB_SPRING);
     if inert { el.inert() } else { el }
 }
 

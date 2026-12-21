@@ -86,6 +86,9 @@ pub(super) fn workspace(state: &mut State, scene: &str) {
         doc.body = body.replace("Paneer", "Tofu");
         doc.revision = 2;
     }
+    if scene == "no-room" {
+        m.selected = None;
+    }
     if scene == "empty-room" {
         messages.clear();
         m.rooms[0].onboarding = true;

@@ -327,6 +327,10 @@ impl Host for State {
         issued
     }
 
+    fn mark_copied(&mut self, key: String, until: f64) {
+        self.model.copied = Some((key, until));
+    }
+
     fn draft(&mut self, draft: Draft) -> &mut TextEdit {
         match draft {
             Draft::RoomIdea => &mut self.idea,
@@ -795,6 +799,7 @@ pub fn spec() -> AppSpec<State> {
         ("rooms", |state| scenes::workspace(state, "rooms")),
         ("loading", |state| scenes::workspace(state, "loading")),
         ("empty-room", |state| scenes::workspace(state, "empty-room")),
+        ("no-room", |state| scenes::workspace(state, "no-room")),
         ("login", |state| scenes::workspace(state, "login")),
         ("busy", |state| scenes::workspace(state, "busy")),
         ("error", |state| scenes::workspace(state, "error")),
@@ -867,8 +872,17 @@ pub fn spec() -> AppSpec<State> {
             state.dispatch(Intent::OpenAccount);
         }
     });
-    spec.poll = Some(|state: &mut State, _, _: &mut Tx| {
+    spec.poll = Some(|state: &mut State, now, _: &mut Tx| {
         let mut changed = false;
+        if state
+            .model
+            .copied
+            .as_ref()
+            .is_some_and(|(_, until)| now >= *until)
+        {
+            state.model.copied = None;
+            changed = true;
+        }
         while let Ok(msg) = state.inbox.try_recv() {
             let cmds = state.model.apply(msg);
             state.run(cmds);

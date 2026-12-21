@@ -151,7 +151,21 @@ export const answer = internalAction({
       execute: async ({ name }) =>
         ctx.runMutation(internal.threads.skill, { ...args, name, value: null }),
     });
+    const writeDocument = createTool({
+      id: "write_document",
+      description:
+        "Save a markdown document the user will keep or edit. To revise one, pass its id and the complete new text.",
+      inputSchema: z.object({
+        documentId: z.string().optional(),
+        title: z.string().trim().min(1).max(200),
+        body: z.string().min(1).max(64000),
+      }),
+      execute: async (input) => ({
+        documentId: await ctx.runMutation(internal.threads.writeDocument, { ...args, ...input }),
+      }),
+    });
     const tools = {
+      write_document: writeDocument,
       read_skill: readSkill,
       ...(process.env.FIRECRAWL_API_KEY ? { web_search: search } : {}),
     };

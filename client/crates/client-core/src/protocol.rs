@@ -104,7 +104,26 @@ pub struct Message {
     pub reply_to: Option<MessageId>,
     #[serde(default)]
     pub task_ids: Vec<SubagentId>,
+    #[serde(default)]
+    pub artifact: Option<Artifact>,
     pub created_at: i64,
+}
+
+/// A document attached to a message; a later revision replaces an earlier one.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Artifact {
+    pub id: String,
+    pub title: String,
+    pub body: String,
+    pub revision: i64,
+}
+
+/// The user's change to an artifact, against the revision they edited.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ArtifactEdit {
+    pub id: String,
+    pub body: String,
+    pub revision: i64,
 }
 
 impl Message {
@@ -249,4 +268,6 @@ pub struct Submission {
     pub references: References,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub decision: Option<Decision>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub artifact_edit: Option<ArtifactEdit>,
 }

@@ -1,25 +1,30 @@
 #![forbid(unsafe_code)]
 
+mod markdown;
+
 use std::cell::Cell;
 
 use client_core::{
-    Decision, DecisionAction, Detent, Intent, Model, RightPanelTab, Subagent, TaskGroup,
+    Artifact, Decision, DecisionAction, Detent, Intent, Model, RightPanelTab, Subagent, TaskGroup,
+    Thread,
 };
-use rune::{El, GesturePhase, ScrollSpec, Tx, WheelEvent, col};
+pub use markdown::{document, markdown};
+use rune::edit::{Block, Mark};
+use rune::{El, GesturePhase, ScrollSpec, TextEdit, Tx, WheelEvent, col, el, row};
 use ui::inbox::{InboxRow, empty_state, group_header, inbox_row, recessed_group};
 use ui::rail::Signal;
 use ui::{
-    Action, ButtonKind, Host, SheetEdge, SheetSpec, Theme, button, icons, panel, panel_tabs,
-    scroll_area, sheet, space, swipe_tabs,
+    Action, ButtonKind, DialogSpec, Draft, Host, SheetEdge, SheetSpec, Theme, Tone, button, icons,
+    panel, panel_tabs, scroll_area, sheet, space, swipe_tabs,
 };
 
 const TABS: &[(RightPanelTab, &str, &rune::Icon)] = &[
-    (RightPanelTab::Threads, "Agents", &icons::THREADS),
+    (RightPanelTab::Artifacts, "Artifacts", &icons::FILE),
     (RightPanelTab::Widgets, "Widgets", &icons::WIDGETS),
 ];
 
-pub fn right_panel<H: Host>(t: &Theme, model: &Model) -> El {
-    panel(t, content::<H>(t, model, false))
+pub fn right_panel<H: Host>(t: &Theme, model: &Model, edit: &TextEdit) -> El {
+    panel(t, content::<H>(t, model, edit, false))
         .w_full()
         .min_w(0.0)
         .min_h(0.0)
@@ -232,13 +237,309 @@ fn widgets_tab(t: &Theme) -> El {
     )
 }
 
-/// Right panel with Threads (subagents) and Widgets tabs, switchable by clicking or by two-finger
-/// horizontal touchpad swipe.
-const UNSEEN: &[(RightPanelTab, &str, &rune::Icon)] = &[
-    (RightPanelTab::Threads, "Agents •", &icons::THREADS),
-    TABS[1],
-];
-fn content<H: Host>(t: &Theme, model: &Model, folded: bool) -> El {
+/// The newest revision of every document in the selected room, newest first.
+fn artifacts(model: &Model) -> Vec<(&Artifact, i64)> {
+    let Some(Thread::Ready(messages)) = model.selected_thread() else {
+        return Vec::new();
+    };
+    let mut found: Vec<(&Artifact, i64)> = Vec::new();
+    for message in messages.iter().rev() {
+        let Some(artifact) = &message.artifact else {
+            continue;
+        };
+        match found.iter_mut().find(|(a, _)| a.id == artifact.id) {
+            Some(kept) if kept.0.revision < artifact.revision => kept.0 = artifact,
+            Some(_) => {}
+            None => found.push((artifact, message.created_at)),
+        }
+    }
+    found
+}
+
+/// The user's edit to `id` is on its way to the assistant.
+fn updating(model: &Model, id: &str) -> bool {
+    model.sending.values().any(|(room, s)| {
+        model.selected.as_ref() == Some(room)
+            && s.artifact_edit.as_ref().is_some_and(|e| e.id == id)
+    })
+}
+
+fn artifact_list<H: Host>(t: &Theme, model: &Model) -> El {
+    if matches!(model.selected_thread(), Some(Thread::Loading)) {
+        return ui::chat::loading_rows(t).key("artifacts-loading");
+    }
+    let found = artifacts(model);
+    if found.is_empty() {
+        return empty_state(
+            t,
+            "artifacts-empty",
+            "No artifacts yet",
+            "Documents the assistant writes for you show up here.",
+        );
+    }
+    let now = found.iter().map(|(_, at)| *at).max().unwrap_or_default();
+    let rows = found.into_iter().map(|(a, at)| {
+        let draft = model.artifact_draft.as_ref().filter(|d| d.id == a.id);
+        let busy = updating(model, &a.id);
+        let meta = if busy {
+            "Updating…".to_owned()
+        } else if draft.is_some() {
+            "Edited".to_owned()
+        } else {
+            time_ago(now, at)
+        };
+        ui::inbox::document_row::<H>(
+            t,
+            format!("artifact-{}", a.id),
+            &a.title,
+            &meta,
+            busy,
+            draft.is_some() && !busy,
+            Intent::OpenArtifact(a.id.clone()),
+        )
+    });
+    let list = col()
+        .key("artifacts-scroll")
+        .w_full()
+        .min_w(0.0)
+        .px(space::SM)
+        .py(space::XS)
+        .gap(2.0)
+        .scroll(ScrollSpec::default())
+        .children(rows);
+    scroll_area(t, "artifacts-area", "artifacts-scroll", list)
+}
+
+/// Hands the field's text back to the model as Markdown.
+fn save<H: Host>(host: &mut H) {
+    let body = markdown(host.draft(Draft::Artifact));
+    host.dispatch(Intent::EditArtifact(body));
+}
+
+fn toggle_checklist(edit: &mut TextEdit) {
+    let caret = edit.anchor.min(edit.focus);
+    let start = edit.text[..caret].rfind('\n').map_or(0, |i| i + 1);
+    let line = edit.text[start..].split('\n').next().unwrap_or_default();
+    let boxed = [markdown::TODO, markdown::DONE]
+        .into_iter()
+        .find(|b| line.starts_with(b));
+    match boxed {
+        // Ticks the box, then clears it; the list button removes the item.
+        Some(markdown::TODO) => swap_prefix(edit, start, markdown::TODO, markdown::DONE),
+        Some(found) => swap_prefix(edit, start, found, ""),
+        None => {
+            if !matches!(current_block(edit), Block::Bullet(_)) {
+                edit.set_block(Block::Bullet(0));
+            }
+            swap_prefix(edit, start, "", markdown::TODO);
+        }
+    }
+}
+
+fn swap_prefix(edit: &mut TextEdit, start: usize, old: &str, new: &str) {
+    let caret = edit.anchor.min(edit.focus);
+    edit.set_selection(start, start + old.len());
+    edit.insert(new);
+    let caret = (caret + new.len())
+        .saturating_sub(old.len())
+        .max(start + new.len());
+    edit.set_selection(caret, caret);
+}
+
+fn current_block(edit: &TextEdit) -> Block {
+    let line = edit.text[..edit.focus].matches('\n').count();
+    edit.blocks().get(line).copied().unwrap_or_default()
+}
+
+fn tool<H: Host>(
+    t: &Theme,
+    name: &'static str,
+    icon: &'static rune::Icon,
+    apply: fn(&mut TextEdit),
+) -> El {
+    // The action list has no formatting entry, so the button gets its own press handler.
+    ui::icon_button::<H>(
+        t,
+        name,
+        icon,
+        name,
+        true,
+        Action::Dispatch(Intent::CancelDiscard),
+    )
+    .on_press(move |host: &mut H| {
+        apply(host.draft(Draft::Artifact));
+        save(host);
+    })
+}
+
+fn toolbar<H: Host>(t: &Theme, edit: &TextEdit) -> El {
+    let style = match current_block(edit) {
+        Block::Heading(1) => "Title",
+        Block::Heading(_) => "Heading",
+        _ => "Text",
+    };
+    let block = button::<H>(
+        t,
+        "Block style",
+        style,
+        ButtonKind::Quiet,
+        true,
+        Action::Dispatch(Intent::CancelDiscard),
+    )
+    .on_press(|host: &mut H| {
+        let edit = host.draft(Draft::Artifact);
+        edit.set_block(match current_block(edit) {
+            Block::Paragraph => Block::Heading(1),
+            Block::Heading(1) => Block::Heading(2),
+            _ => Block::Paragraph,
+        });
+        save(host);
+    });
+    row()
+        .key("artifact-toolbar")
+        .px(space::LG)
+        .pb(space::XS)
+        .gap(2.0)
+        .center_y()
+        .child(block)
+        .child(tool::<H>(t, "Bold", &icons::BOLD, |e| {
+            e.toggle_mark(Mark::Bold);
+        }))
+        .child(tool::<H>(t, "Italic", &icons::ITALIC, |e| {
+            e.toggle_mark(Mark::Italic);
+        }))
+        .child(tool::<H>(t, "Bulleted list", &icons::LIST, |e| {
+            e.toggle_block(Block::Bullet(0));
+        }))
+        .child(tool::<H>(
+            t,
+            "Checklist",
+            &icons::CHECKLIST,
+            toggle_checklist,
+        ))
+        .child(tool::<H>(t, "Quote", &icons::QUOTE, |e| {
+            e.toggle_block(Block::Quote);
+        }))
+}
+
+fn doc_error<H: Host>(t: &Theme, id: &str) -> El {
+    col()
+        .key("artifact-error")
+        .w_full()
+        .min_w(0.0)
+        .px(space::XXL)
+        .py(48.0)
+        .gap(space::SM)
+        .items_center()
+        .child(ui::glyph(t, &icons::FILE_X, 24.0, Tone::Muted))
+        .child(ui::label(t, "Couldn't open this document", Tone::Strong))
+        .child(ui::label(t, "Check your connection, then try again.", Tone::Faint).wrap())
+        .child(button::<H>(
+            t,
+            "artifact-retry",
+            "Try again",
+            ButtonKind::Quiet,
+            true,
+            Action::Dispatch(Intent::OpenArtifact(id.to_owned())),
+        ))
+}
+
+/// One document: the way back, the formatting bar and the formatted text.
+fn doc_view<H: Host>(t: &Theme, model: &Model, edit: &TextEdit, id: &str) -> El {
+    let found = model.artifact(id).is_some();
+    let busy = updating(model, id);
+    let mut head = row()
+        .key("artifact-head")
+        .w_full()
+        .min_w(0.0)
+        .px(space::MD)
+        .py(space::XS)
+        .gap(space::SM)
+        .center_y()
+        .child(ui::icon_text_button::<H>(
+            t,
+            "artifact-back",
+            &icons::BACK,
+            "Artifacts",
+            ButtonKind::Quiet,
+            true,
+            Action::Dispatch(Intent::CloseArtifact),
+        ));
+    if busy {
+        head = head
+            .child(ui::rail::status_icon(t, Signal::Working, 11.0))
+            .child(ui::label(t, "Updating…", Tone::Working));
+    }
+    if found && !busy {
+        let body = markdown(edit);
+        head = head.child(el().grow(1.0)).child(
+            ui::icon_button::<H>(
+                t,
+                "artifact-copy",
+                &icons::COPY,
+                "Copy",
+                true,
+                Action::Dispatch(Intent::CancelDiscard),
+            )
+            .on_press(move |_: &mut H, tx: &mut Tx| tx.copy(body.clone())),
+        );
+    }
+    let pane = col()
+        .key(format!("artifact-doc-{id}"))
+        .w_full()
+        .min_w(0.0)
+        .h_full()
+        .min_h(0.0)
+        .child(head);
+    if !found {
+        return pane.child(
+            if matches!(model.selected_thread(), Some(Thread::Loading)) {
+                ui::chat::loading_rows(t).key("artifact-loading")
+            } else {
+                doc_error::<H>(t, id)
+            },
+        );
+    }
+    let mut bar = toolbar::<H>(t, edit);
+    let mut body = col()
+        .key("artifact-scroll")
+        .w_full()
+        .min_w(0.0)
+        .px(space::XXL)
+        .py(space::MD)
+        .scroll(ScrollSpec::default())
+        .gap(space::MD)
+        .children(
+            model
+                .artifact(id)
+                .map(|doc| ui::dialog_title(t, &doc.title)),
+        )
+        .child(ui::document_editor::<H>(
+            t,
+            "artifact-editor",
+            edit,
+            Draft::Artifact,
+            save::<H>,
+        ));
+    if busy {
+        bar = bar.layer_opacity(0.35).inert();
+        body = body.inert();
+    }
+    pane.child(bar)
+        .child(scroll_area(t, "artifact-area", "artifact-scroll", body))
+}
+
+/// The Artifacts tab: the list, or the open document.
+fn artifacts_tab<H: Host>(t: &Theme, model: &Model, edit: &TextEdit) -> El {
+    match &model.open_artifact {
+        Some(id) => doc_view::<H>(t, model, edit, id),
+        None => artifact_list::<H>(t, model),
+    }
+}
+
+/// Right panel with Artifacts and Widgets tabs, switchable by clicking or by two-finger
+/// horizontal touchpad swipe. The agents list has no tab and shows only when the model asks.
+fn content<H: Host>(t: &Theme, model: &Model, edit: &TextEdit, folded: bool) -> El {
     let tabs = col()
         .w_full()
         .min_w(0.0)
@@ -248,16 +549,16 @@ fn content<H: Host>(t: &Theme, model: &Model, folded: bool) -> El {
         .child(panel_tabs::<H, RightPanelTab>(
             t,
             "right-panel-tabs",
-            if model.right_panel_tab == RightPanelTab::Widgets && model.unseen() {
-                UNSEEN
-            } else {
-                TABS
-            },
+            TABS,
             model.right_panel_tab,
             Intent::SetRightPanelTab,
         ));
 
-    let threads_scroller = threads_tab::<H>(t, model, folded);
+    let first = if model.right_panel_tab == RightPanelTab::Threads {
+        threads_tab::<H>(t, model, folded)
+    } else {
+        artifacts_tab::<H>(t, model, edit)
+    };
     let widgets_scroller = scroll_area(
         t,
         "right-panel-widgets-area",
@@ -293,7 +594,7 @@ fn content<H: Host>(t: &Theme, model: &Model, folded: bool) -> El {
                     let target = if next < 0.0 {
                         RightPanelTab::Widgets
                     } else {
-                        RightPanelTab::Threads
+                        RightPanelTab::Artifacts
                     };
                     host.dispatch(Intent::SetRightPanelTab(target));
                 }
@@ -313,7 +614,7 @@ fn content<H: Host>(t: &Theme, model: &Model, folded: bool) -> El {
         .child(swipe_tabs(
             "right-panel-swipe",
             active_index,
-            threads_scroller,
+            first,
             widgets_scroller,
         ))
 }
@@ -321,22 +622,23 @@ fn content<H: Host>(t: &Theme, model: &Model, folded: bool) -> El {
 /// The right panel as a sheet, for windows without room for it beside the room: a right-side
 /// sheet in a medium window, a bottom sheet on a phone. Callers show it only when the window is not
 /// expanded; the desktop layout puts `right_panel` in a column instead.
-pub fn right_panel_sheet<H: Host>(t: &Theme, model: &Model, layer: &mut Vec<El>) {
+pub fn right_panel_sheet<H: Host>(t: &Theme, model: &Model, edit: &TextEdit, layer: &mut Vec<El>) {
     let edge = if t.touch() {
         SheetEdge::Bottom
     } else {
         SheetEdge::Right
     };
-    // Phones pull the drawer to two heights: about half, then nearly the whole screen.
+    // Phones pull the drawer to two heights: a list or document height, then nearly the screen.
     let full = model.detent == Detent::Full;
+    let open = model.open_artifact.is_some();
     let spec = SheetSpec {
         key: "agents-sheet",
-        title: "",
+        title: if t.touch() && !open { "Artifacts" } else { "" },
         description: "",
         open: model.agents_open,
         close: Intent::ToggleAgents,
         edge,
-        height: (t.touch() && !full).then_some(440.0),
+        height: (t.touch() && !full).then_some(if open { 680.0 } else { 520.0 }),
         expanded: t.touch() && full,
         grab: t.touch().then_some(Intent::SetDetent(if full {
             Detent::Half
@@ -344,5 +646,76 @@ pub fn right_panel_sheet<H: Host>(t: &Theme, model: &Model, layer: &mut Vec<El>)
             Detent::Full
         })),
     };
-    sheet::<H>(t, spec, content::<H>(t, model, t.touch() && !full), layer);
+    let body = if t.touch() {
+        artifacts_tab::<H>(t, model, edit)
+    } else {
+        content::<H>(t, model, edit, false)
+    };
+    sheet::<H>(t, spec, body, layer);
+}
+
+/// The phone's Widgets page. The shell draws it in place of the drawer and handles the swipe.
+pub fn phone_widgets<H: Host>(t: &Theme) -> El {
+    col()
+        .key("phone-widgets")
+        .w_full()
+        .min_w(0.0)
+        .h_full()
+        .min_h(0.0)
+        .child(
+            row()
+                .w_full()
+                .h(52.0)
+                .px(space::MD)
+                .gap(space::SM)
+                .center_y()
+                .child(ui::icon_button::<H>(
+                    t,
+                    "widgets-back",
+                    &icons::BACK,
+                    "Back",
+                    true,
+                    Action::Dispatch(Intent::ToggleAgents),
+                ))
+                .child(ui::title(t, "Widgets")),
+        )
+        .child(widgets_tab(t))
+}
+
+/// Asks before unsent edits are thrown away. Call every frame.
+pub fn discard_dialog<H: Host>(t: &Theme, model: &Model, layer: &mut Vec<El>) {
+    let title = model
+        .artifact_draft
+        .as_ref()
+        .map_or("this document", |d| d.title.as_str());
+    let description =
+        format!("Your edits to {title} will be undone, and the document goes back to how it was.");
+    let spec = DialogSpec {
+        key: "discard-artifact",
+        title: "Discard your changes?",
+        description: &description,
+        open: model.confirm_discard,
+        close: Intent::CancelDiscard,
+    };
+    let actions = row()
+        .w_full()
+        .gap(space::SM)
+        .justify_end()
+        .child(button::<H>(
+            t,
+            "discard-keep",
+            "Keep editing",
+            ButtonKind::Quiet,
+            true,
+            Action::Dispatch(Intent::CancelDiscard),
+        ))
+        .child(button::<H>(
+            t,
+            "discard-confirm",
+            "Discard",
+            ButtonKind::Danger,
+            true,
+            Action::Dispatch(Intent::DiscardArtifact),
+        ));
+    ui::dialog_sized::<H>(t, spec, 400.0, None, actions, layer);
 }

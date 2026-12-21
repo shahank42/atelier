@@ -16,7 +16,7 @@ use serde_json::{Value as Json, json};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::state::Msg;
-use crate::{ApiError, Cmd, ServerEvent};
+use crate::{ApiError, Cmd, RoomId, ServerEvent, Submission};
 
 const UNREACHABLE: &str = "Couldn't reach Atelier Cloud.";
 const SIGN_IN_FAILED: &str = "Couldn't sign in. Check your email and password.";
@@ -456,14 +456,31 @@ fn decode<T: serde::de::DeserializeOwned>(result: FunctionResult) -> Result<T, A
         row => std::slice::from_mut(row),
     } {
         for key in ["createdAt", "updatedAt", "revision"] {
-            if let Some(n) = row.get(key).and_then(Json::as_f64)
-                && n.fract() == 0.0
-            {
-                row[key] = json!(n as i64);
-            }
+            whole_number(row, key);
+        }
+        if let Some(artifact) = row.get_mut("artifact") {
+            whole_number(artifact, "revision");
         }
     }
     serde_json::from_value(value).map_err(|e| ApiError::Malformed(e.to_string()))
+}
+
+/// Convex validators reject `null` for an optional field, so an absent edit is left out.
+fn send_args(room: &RoomId, submission: &Submission) -> Json {
+    let mut args = json!({"roomId":room,"body":submission.body,"requestId":submission.request_id,"references":submission.references,"decision":submission.decision});
+    if let Some(edit) = &submission.artifact_edit {
+        args["artifactEdit"] = json!(edit);
+        args["artifactEdit"]["revision"] = json!(edit.revision as f64);
+    }
+    args
+}
+
+fn whole_number(row: &mut Json, key: &str) {
+    if let Some(n) = row.get(key).and_then(Json::as_f64)
+        && n.fract() == 0.0
+    {
+        row[key] = json!(n as i64);
+    }
 }
 
 async fn workspace(client: &mut ConvexClient, cmd: Cmd) -> Option<Msg> {
@@ -501,11 +518,7 @@ async fn workspace(client: &mut ConvexClient, cmd: Cmd) -> Option<Msg> {
         Cmd::CreateOnboardingRoom => Msg::RoomCreated(call!(mutation, "threads:create", json!({}))),
         Cmd::Send(id, submission) => Msg::Sent(
             submission.request_id.clone(),
-            call!(
-                mutation,
-                "threads:send",
-                json!({"roomId":id,"body":submission.body,"requestId":submission.request_id,"references":submission.references,"decision":submission.decision})
-            ),
+            call!(mutation, "threads:send", send_args(&id, &submission)),
         ),
         Cmd::PinRoom(id, pinned) => Msg::RoomPinned(call!(
             mutation,
@@ -577,5 +590,30 @@ mod tests {
         let rooms: Vec<crate::Room> =
             decode(FunctionResult::Value(Value::try_from(rows).unwrap())).unwrap();
         assert_eq!(rooms[0].created_at, 1700000000000);
+    }
+
+    #[test]
+    fn reads_artifact_revisions_and_sends_an_edit_only_when_there_is_one() {
+        let rows = json!([{"id":"m","roomId":"r","author":"front_desk","body":"","createdAt":1.0,
+            "artifact":{"id":"a","title":"T","body":"B","revision":2.0}}]);
+        let messages: Vec<crate::Message> =
+            decode(FunctionResult::Value(Value::try_from(rows).unwrap())).unwrap();
+        assert_eq!(messages[0].artifact.as_ref().unwrap().revision, 2);
+
+        let room: RoomId = serde_json::from_value(json!("r")).unwrap();
+        let mut submission = Submission {
+            request_id: "q".into(),
+            body: String::new(),
+            references: Default::default(),
+            decision: None,
+            artifact_edit: None,
+        };
+        assert!(send_args(&room, &submission).get("artifactEdit").is_none());
+        submission.artifact_edit = Some(crate::ArtifactEdit {
+            id: "a".into(),
+            body: "C".into(),
+            revision: 2,
+        });
+        assert_eq!(send_args(&room, &submission)["artifactEdit"]["body"], "C");
     }
 }

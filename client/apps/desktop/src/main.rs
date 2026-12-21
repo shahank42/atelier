@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
 
 fn main() {
-    rune::run(atelier_desktop::spec());
+    atelier_desktop::app().run();
 }

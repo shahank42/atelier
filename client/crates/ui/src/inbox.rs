@@ -170,3 +170,72 @@ pub fn empty_state(t: &Theme, key: &str, title: &str, line: &str) -> El {
         .child(styled(title, font::ROW, t.p.secondary))
         .child(styled(line, font::BODY, t.p.faint).wrap())
 }
+
+/// One document in the list: its tile, title and a line about its state.
+pub fn document_row<H: Host>(
+    t: &Theme,
+    key: String,
+    title: &str,
+    meta: &str,
+    busy: bool,
+    edited: bool,
+    open: Intent,
+) -> El {
+    let icon = if busy {
+        crate::rail::status_icon(t, Signal::Working, 14.0)
+    } else {
+        rune::icon(&crate::icons::FILE, 16.0).color(t.p.accent)
+    };
+    let mut line = row()
+        .key(key)
+        .w_full()
+        .min_w(0.0)
+        .px(10.0)
+        .py(10.0)
+        .gap(12.0)
+        .center_y()
+        .radius(10.0)
+        .hover(crate::hover(t))
+        .press(t.kit.c.pressed)
+        .focus_ring(2.0, 1.0, t.p.accent)
+        .label(format!("Open {title}"))
+        .child(
+            row()
+                .size(34.0, 34.0)
+                .shrink_by(0.0)
+                .center()
+                .radius(8.0)
+                .fill(t.p.accent_tint)
+                .child(icon),
+        )
+        .child(
+            col()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .gap(2.0)
+                .child(styled(title.to_owned(), font::AUTHOR, t.p.text).truncate())
+                .child(styled(
+                    meta.to_owned(),
+                    font::LABEL,
+                    if busy || edited {
+                        t.p.working
+                    } else {
+                        t.p.faint
+                    },
+                )),
+        )
+        .on_press(move |host: &mut H| {
+            host.dispatch(open.clone());
+        });
+    if edited {
+        line = line.child(
+            rune::el()
+                .size(7.0, 7.0)
+                .shrink_by(0.0)
+                .radius(3.5)
+                .fill(t.p.working),
+        );
+    }
+    line
+}

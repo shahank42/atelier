@@ -9,9 +9,9 @@ use client_core::{
 };
 use rune::{El, GrowthSpec, ScrollSpec, Spring, TextEdit, col, el, row};
 use ui::chat::{
-    ChatMessage, Context, Speaker, composer_pill, composer_shelf, context_strip, failed_note,
-    handoff_link, handoffs, hover_reply, loading_rows, message_block, offline_strip, reply_quote,
-    send_button, thread_note, typing_row, unsent_note,
+    Context, actions, artifact_card, changes_line, composer_pill, composer_shelf, context_strip,
+    failed_note, handoff_link, loading_rows, message_column, offline_strip, reply_body,
+    reply_quote, send_button, thinking_row, thread_note, unsent_note, user_bubble,
 };
 use ui::rail::{Signal, placeholder_tile, room_tile};
 use ui::{
@@ -19,44 +19,17 @@ use ui::{
     placeholder_title, scroll_area, size, space, title,
 };
 
-/// Formats a Unix millisecond timestamp as `HH:MM` (UTC).
-pub(crate) fn format_time(ms: i64) -> String {
-    if ms <= 0 {
-        return String::new();
-    }
-    let secs = (ms / 1000).rem_euclid(86_400);
-    let hours = secs / 3600;
-    let mins = (secs % 3600) / 60;
-    format!("{hours:02}:{mins:02}")
-}
-
-/// The agents button: a tray, with an accent dot when something needs the user.
-fn agents_button<H: Host>(t: &Theme, model: &Model) -> El {
-    let needs = !model.inbox()[0].is_empty();
-    let button = icon_button::<H>(
+fn artifacts_button<H: Host>(t: &Theme) -> El {
+    icon_button::<H>(
         t,
-        "agents-toggle",
-        &icons::INBOX,
-        "Agents",
+        "artifacts-toggle",
+        &icons::WIDGETS,
+        "Artifacts",
         true,
-        Action::Dispatch(Intent::ToggleAgents),
-    );
-    if !needs {
-        return button;
-    }
-    el().child(button).child(
-        row()
-            .absolute(0.0, 0.0)
-            .w_full()
-            .justify_end()
-            .pt(if t.touch() { 10.0 } else { 4.0 })
-            .pr(if t.touch() { 10.0 } else { 4.0 })
-            .inert()
-            .child(ui::rail::unread_dot(t)),
+        Action::Dispatch(Intent::ShowArtifacts),
     )
 }
 
-/// The room header: name and purpose on desktop; tile, name and the agents button on a phone.
 fn header<H: Host>(t: &Theme, model: &Model, class: SizeClass) -> El {
     let Some(room) = model.selected_room() else {
         return el();
@@ -79,6 +52,7 @@ fn header<H: Host>(t: &Theme, model: &Model, class: SizeClass) -> El {
             .gap(space::SM)
             .center_y()
             .label("Rooms")
+            .child(ui::glyph(t, &icons::MENU, 20.0, Tone::Secondary))
             .child(tile)
             .child(name.truncate().shrink().min_w(0.0))
             .on_press(|h: &mut H| {
@@ -93,7 +67,7 @@ fn header<H: Host>(t: &Theme, model: &Model, class: SizeClass) -> El {
             .pr(size::TOUCH_HEADER_INSET)
             .center_y()
             .child(open_rooms.grow(1.0).shrink().min_w(0.0))
-            .child(agents_button::<H>(t, model));
+            .child(artifacts_button::<H>(t));
     }
     let mut bar = row()
         .key("room-header")
@@ -114,7 +88,7 @@ fn header<H: Host>(t: &Theme, model: &Model, class: SizeClass) -> El {
     }
     bar = bar.child(el().grow(1.0));
     if class == SizeClass::Medium {
-        bar = bar.child(agents_button::<H>(t, model));
+        bar = bar.child(artifacts_button::<H>(t));
     }
     bar
 }
@@ -145,30 +119,12 @@ fn empty_workspace<H: Host>(t: &Theme) -> El {
         ))
 }
 
-/// The room's speaker: its name (or "New room") and tile.
-pub(crate) fn room_speaker(model: &Model) -> (&str, Speaker<'_>) {
+/// The room's name, or "New room".
+fn room_name(model: &Model) -> &str {
     match model.selected_room() {
-        Some(room) if room.unnamed() => (
-            "New room",
-            Speaker::Room {
-                seed: room.id.as_str(),
-                unnamed: true,
-            },
-        ),
-        Some(room) => (
-            room.name.as_str(),
-            Speaker::Room {
-                seed: room.id.as_str(),
-                unnamed: false,
-            },
-        ),
-        None => (
-            "Atelier",
-            Speaker::Room {
-                seed: "",
-                unnamed: true,
-            },
-        ),
+        Some(room) if room.unnamed() => "New room",
+        Some(room) => room.name.as_str(),
+        None => "Atelier",
     }
 }
 
@@ -191,17 +147,6 @@ fn readable(content: El) -> El {
         )
 }
 
-fn grouped(messages: &[Message], index: usize) -> bool {
-    let entry = &messages[index];
-    (entry.reply_to.is_none() || follows_on(messages, index, entry.author, entry.reply_to.as_ref()))
-        && index > 0
-        && messages[index - 1].author == entry.author
-        && entry
-            .created_at
-            .saturating_sub(messages[index - 1].created_at)
-            <= 300_000
-}
-
 /// The next message of a reply sent as several: same author, answering the same message.
 fn follows_on(
     messages: &[Message],
@@ -216,15 +161,13 @@ fn follows_on(
         && messages[index - 1].reply_to.as_ref() == reply_to
 }
 
-/// The "replying to" block above the message at `index`. A streaming reply is passed with
+/// The quoted line above the message at `index`. A streaming reply is passed with
 /// `index == messages.len()` so it quotes exactly as its final message will.
-#[allow(clippy::too_many_arguments)]
 fn quote_row<H: Host>(
     t: &Theme,
     m: &Model,
     messages: &[Message],
     index: usize,
-    avatar: Option<&rune::Pixels>,
     id: &MessageId,
     author: Author,
     reply_to: Option<&MessageId>,
@@ -241,90 +184,60 @@ fn quote_row<H: Host>(
     {
         return None;
     }
-    let (room_name, room) = room_speaker(m);
     Some(match messages.iter().find(|x| &x.id == target) {
-        Some(source) => {
-            let (name, who) = match source.author {
-                Author::You => (m.display_name(), Speaker::You(avatar)),
-                Author::FrontDesk => (room_name, room),
-            };
-            reply_quote::<H>(
-                t,
-                format!("quote-{}", id.as_str()),
-                name,
-                who,
-                excerpt(m, source),
-                format!("msg-{}", target.as_str()),
-            )
-        }
+        Some(source) => reply_quote::<H>(
+            t,
+            format!("quote-{}", id.as_str()),
+            excerpt(m, source),
+            format!("msg-{}", target.as_str()),
+            author == Author::You,
+        ),
         None => thread_note(t, "Original message unavailable"),
     })
 }
 
-fn message_row<H: Host>(
-    t: &Theme,
-    m: &Model,
-    messages: &[Message],
-    index: usize,
-    avatar: Option<&rune::Pixels>,
-) -> El {
+fn message_row<H: Host>(t: &Theme, m: &Model, messages: &[Message], index: usize) -> El {
     let entry = &messages[index];
+    let id = entry.id.as_str();
+    let mut item = message_column(t).key(format!("msg-{id}"));
     if m.is_failed_reply(entry) {
         let latest = index + 1 == messages.len() && m.can_send();
-        return col().w_full().min_w(0.0).child(failed_note::<H>(
+        return item.child(failed_note::<H>(
             t,
-            format!("msg-{}", entry.id.as_str()),
+            format!("failed-{id}"),
             latest.then_some(Intent::ResendLast),
         ));
     }
-    let (room_name, room) = room_speaker(m);
-    let ts = format_time(entry.created_at);
-    let (author, speaker) = match entry.author {
-        Author::You => (m.display_name(), Speaker::You(avatar)),
-        Author::FrontDesk => (room_name, room),
-    };
-    let proposal = entry.room_proposal();
-    let block = message_block(
-        t,
-        ChatMessage {
-            key: format!("msg-{index}"),
-            author_name: author,
-            timestamp: &ts,
-            body: if proposal.is_some() {
-                "How about this?".to_owned()
-            } else {
-                entry.body.clone()
-            },
-            grouped: grouped(messages, index),
-            streaming: false,
-            unsent: false,
-            speaker,
-        },
-    );
-    let id = entry.id.as_str();
-    let mut item = col().w_full().min_w(0.0).key(format!("msg-{id}"));
+    let mine = entry.author == Author::You;
     if let Some(quote) = quote_row::<H>(
         t,
         m,
         messages,
         index,
-        avatar,
         &entry.id,
         entry.author,
         entry.reply_to.as_ref(),
     ) {
         item = item.child(quote);
     }
-    item = item.child(hover_reply::<H>(
-        t,
-        block,
-        &format!("reply-{id}"),
-        Intent::Reply(entry.id.clone(), None),
-        m.references()
-            .is_some_and(|d| d.reply_to.as_ref() == Some(&entry.id)),
-    ));
+    if mine && let Some(artifact) = &entry.artifact {
+        item = item.child(changes_line(t, &artifact.title));
+    }
+    let proposal = entry.room_proposal();
+    let text = if proposal.is_some() {
+        "How about this?".to_owned()
+    } else {
+        entry.body.clone()
+    };
+    if !text.is_empty() {
+        item = item.child(if mine {
+            user_bubble(t, text.clone(), false)
+        } else {
+            reply_body(t, format!("{id}-md"), text.clone(), false)
+        });
+    }
     if let Some(draft) = proposal {
-        return item.child(ui::chat::room_proposal::<H>(
+        item = item.child(ui::chat::room_proposal::<H>(
             t,
             entry.room_id.as_str(),
             draft,
@@ -333,18 +246,11 @@ fn message_row<H: Host>(
                 .map(|_| Intent::AcceptRoomName(entry.id.clone())),
         ));
     }
-    let linked = m.handoffs(entry);
-    if linked.is_empty() {
-        return item;
-    }
-    let links = linked
-        .into_iter()
-        .filter_map(|task| {
-            let key = format!("reference-{id}-{}", task.as_str());
-            let a = m.selected_subagents().iter().find(|a| &a.id == task)?;
-            Some(handoff_link::<H>(
+    for task in m.handoffs(entry) {
+        if let Some(a) = m.selected_subagents().iter().find(|a| &a.id == task) {
+            item = item.child(handoff_link::<H>(
                 t,
-                key,
+                format!("reference-{id}-{}", task.as_str()),
                 &a.name,
                 Signal::of(a.status),
                 if a.summary.is_empty() {
@@ -353,10 +259,57 @@ fn message_row<H: Host>(
                     &a.summary
                 },
                 Intent::TargetTask(a.id.clone()),
-            ))
-        })
-        .collect();
-    item.child(handoffs(t, links))
+            ));
+        }
+    }
+    if !mine && let Some(artifact) = &entry.artifact {
+        let edited = m
+            .artifact_draft
+            .as_ref()
+            .is_some_and(|d| d.id == artifact.id);
+        let meta = if edited {
+            "Edited"
+        } else if artifact.revision > 1 {
+            "Updated"
+        } else {
+            "Document"
+        };
+        item = item.child(artifact_card::<H>(
+            t,
+            format!("artifact-{id}"),
+            &artifact.title,
+            meta,
+            edited,
+            m.open_artifact.as_ref() == Some(&artifact.id),
+            Intent::OpenArtifact(artifact.id.clone()),
+        ));
+    }
+    item.child(actions::<H>(
+        t,
+        id,
+        text,
+        Intent::Reply(entry.id.clone(), None),
+        mine,
+    ))
+}
+
+/// The middle of a room that has no name or messages yet.
+fn new_room_prompt(t: &Theme) -> El {
+    col()
+        .key("thread-new-room")
+        .w_full()
+        .min_w(0.0)
+        .grow(1.0)
+        .min_h(0.0)
+        .center()
+        .gap(space::SM)
+        .px(space::XL)
+        .child(title(t, "What should this room be for?"))
+        .child(body(
+            t,
+            "Tell the assistant in a sentence. It will name the room and remember the context.",
+            Tone::Faint,
+        ))
 }
 
 fn thread_area<H: Host>(t: &Theme, model: &Model, class: SizeClass) -> El {
@@ -390,6 +343,9 @@ fn thread_area<H: Host>(t: &Theme, model: &Model, class: SizeClass) -> El {
                 .w_full()
                 .scroll(ScrollSpec::stick_bottom())
                 .child(readable(thread_note(t, "No messages yet")));
+            if model.selected_room().is_some_and(|r| r.unnamed()) {
+                return new_room_prompt(t);
+            }
             return scroll_area(t, "thread-area", "thread", empty);
         }
         Some(Thread::Ready(messages)) => {
@@ -412,14 +368,19 @@ fn thread_area<H: Host>(t: &Theme, model: &Model, class: SizeClass) -> El {
     let held = model.selected_held().len();
     let total_rows = msg_count + unsent + streaming.len().max(usize::from(has_tail)) + held;
     let dark = t.dark();
-    let room_name = model
-        .selected_room()
-        .map_or_else(|| "Atelier".to_owned(), |r| r.name.clone());
+    let artifacts: Vec<_> = match model.selected_thread() {
+        Some(Thread::Ready(ms)) => ms
+            .iter()
+            .filter_map(|m| m.artifact.as_ref())
+            .map(|a| (a.id.clone(), a.title.clone(), a.revision))
+            .collect(),
+        _ => Vec::new(),
+    };
     let version = (
         model.selected.clone(),
-        room_name,
-        model.profile.name.clone(),
-        model.profile.avatar_url.clone(),
+        artifacts,
+        model.artifact_draft.as_ref().map(|d| d.id.clone()),
+        model.open_artifact.clone(),
         dark,
         class as u8,
         (msg_count, held),
@@ -501,9 +462,9 @@ fn thread_area<H: Host>(t: &Theme, model: &Model, class: SizeClass) -> El {
                     _ => &[],
                 };
                 if index < msgs.len() {
-                    message_row::<H>(t, m, msgs, index, host.user_avatar())
+                    message_row::<H>(t, m, msgs, index)
                 } else {
-                    tail_row::<H>(t, m, index - msgs.len(), host.user_avatar())
+                    tail_row::<H>(t, m, index - msgs.len())
                 }
             },
         )
@@ -530,32 +491,16 @@ fn thread_area<H: Host>(t: &Theme, model: &Model, class: SizeClass) -> El {
     scroll_area(t, "thread-area", "thread", scroller)
 }
 
-/// Rows after the saved messages: unsent messages, live replies, then the typing row.
-fn tail_row<H: Host>(t: &Theme, m: &Model, index: usize, avatar: Option<&rune::Pixels>) -> El {
+/// Rows after the saved messages: unsent messages, live replies, then the thinking row.
+fn tail_row<H: Host>(t: &Theme, m: &Model, index: usize) -> El {
     let failed: Vec<_> = m
         .failed
         .iter()
         .filter(|(r, _)| Some(r) == m.selected.as_ref())
         .collect();
-    let (room_name, room) = room_speaker(m);
     if let Some((_, s)) = failed.get(index) {
-        let block = message_block(
-            t,
-            ChatMessage {
-                key: format!("unsent-{}", s.request_id),
-                author_name: m.display_name(),
-                timestamp: "",
-                body: s.body.clone(),
-                grouped: false,
-                streaming: false,
-                unsent: true,
-                speaker: Speaker::You(avatar),
-            },
-        );
-        return col()
-            .w_full()
-            .min_w(0.0)
-            .child(el().w_full().px(ui::chat::inset(t)).child(block))
+        return message_column(t)
+            .child(user_bubble(t, s.body.clone(), true))
             .child(unsent_note::<H>(
                 t,
                 format!("retry-{}", s.request_id),
@@ -568,37 +513,17 @@ fn tail_row<H: Host>(t: &Theme, m: &Model, index: usize, avatar: Option<&rune::P
     if let Some(i) = index.checked_sub(streaming.len().max(1))
         && i < m.selected_held().len()
     {
-        return message_row::<H>(t, m, m.selected_held(), i, avatar);
+        return message_row::<H>(t, m, m.selected_held(), i);
     }
     if let Some(live) = streaming.get(index) {
-        let grouped = matches!(
-            m.selected_thread(),
-            Some(Thread::Ready(msgs)) if msgs.last().is_some_and(|last| last.author == Author::FrontDesk)
-        );
-        let block = message_block(
-            t,
-            ChatMessage {
-                key: format!("msg-{}", live.id.as_str()),
-                author_name: room_name,
-                timestamp: "",
-                body: live.body.clone(),
-                grouped,
-                streaming: true,
-                unsent: false,
-                speaker: room,
-            },
-        );
-        let mut item = col()
-            .w_full()
-            .min_w(0.0)
-            .key(format!("msg-{}", live.id.as_str()));
+        let id = live.id.as_str();
+        let mut item = message_column(t).key(format!("msg-{id}"));
         if let Some(Thread::Ready(msgs)) = m.selected_thread()
             && let Some(quote) = quote_row::<H>(
                 t,
                 m,
                 msgs,
                 msgs.len(),
-                avatar,
                 &live.id,
                 Author::FrontDesk,
                 live.reply_to.as_ref(),
@@ -606,7 +531,7 @@ fn tail_row<H: Host>(t: &Theme, m: &Model, index: usize, avatar: Option<&rune::P
         {
             item = item.child(quote);
         }
-        return item.child(el().w_full().px(ui::chat::inset(t)).child(block));
+        return item.child(reply_body(t, format!("{id}-md"), live.body.clone(), true));
     }
     let active: Vec<_> = m
         .selected_subagents()
@@ -623,22 +548,23 @@ fn tail_row<H: Host>(t: &Theme, m: &Model, index: usize, avatar: Option<&rune::P
             )
         })
         .collect();
-    if !active.is_empty() {
-        return col()
-            .w_full()
-            .min_w(0.0)
-            .child(typing_row(t, room_name, room, "Working…"))
-            .child(handoffs(t, active));
-    }
-    let wait_note = match m.reply_state() {
-        ReplyState::Slow => Some("Still thinking…"),
-        ReplyState::VerySlow => Some("Taking longer than usual"),
-        ReplyState::Idle | ReplyState::Pending | ReplyState::Failed => None,
+    let status = match m.reply_state() {
+        _ if !active.is_empty() => "Working…",
+        ReplyState::Slow => "Still thinking…",
+        ReplyState::VerySlow => "Taking longer than usual",
+        ReplyState::Idle | ReplyState::Pending | ReplyState::Failed => "Thinking…",
     };
-    typing_row(t, room_name, room, wait_note.unwrap_or_default())
+    message_column(t)
+        .child(thinking_row(t, status))
+        .children(active)
 }
 
-pub(crate) fn excerpt(m: &Model, msg: &Message) -> String {
+fn excerpt(m: &Model, msg: &Message) -> String {
+    if msg.body.is_empty()
+        && let Some(artifact) = &msg.artifact
+    {
+        return artifact.title.clone();
+    }
     if let Some(draft) = msg.room_proposal() {
         return draft.name.clone();
     }
@@ -676,6 +602,7 @@ pub(crate) fn excerpt(m: &Model, msg: &Message) -> String {
 enum Strip {
     Offline,
     Reply(String, String),
+    Changes(String),
     Agent(String, Signal, client_core::SubagentId),
 }
 
@@ -683,23 +610,41 @@ thread_local! {
     static LEAVING: std::cell::RefCell<Vec<Strip>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+fn visible_draft(model: &Model) -> Option<&client_core::Artifact> {
+    model
+        .artifact_draft
+        .as_ref()
+        .filter(|d| model.open_artifact.as_ref() == Some(&d.id))
+}
+
 /// The composer: context strip (reply or agent) and offline strip in a shelf around the pill.
 fn composer<H: Host>(t: &Theme, model: &Model, draft: &TextEdit) -> El {
-    let (room_name, _) = room_speaker(model);
+    let room_name = room_name(model);
     let references = model.references();
     let reply = references.and_then(|d| d.reply_to.as_ref());
     let target = references
         .filter(|d| d.reply_to.is_none())
         .and_then(|d| d.task_ids.first())
         .and_then(|id| model.selected_subagents().iter().find(|a| &a.id == id));
+    // The chip shows exactly when Send would carry the edit: its document is the open one.
+    let changes = visible_draft(model);
+    let new_room = model.selected_room().is_some_and(|r| r.unnamed())
+        && matches!(model.selected_thread(), Some(Thread::Ready(ms)) if ms.is_empty());
     let placeholder = if target.is_some() {
         "Message this agent".to_owned()
+    } else if changes.is_some() {
+        format!("Tell {room_name} about your changes")
+    } else if new_room {
+        "e.g. Planning the garden this spring".to_owned()
     } else {
         format!("Message {room_name}")
     };
     let mut now = Vec::new();
     if model.connection != ConnectionState::Online {
         now.push(Strip::Offline);
+    }
+    if let Some(artifact) = changes {
+        now.push(Strip::Changes(artifact.title.clone()));
     }
     if let Some(id) = reply {
         let source = match model.selected_thread() {
@@ -732,6 +677,9 @@ fn composer<H: Host>(t: &Theme, model: &Model, draft: &TextEdit) -> El {
         .iter()
         .map(|strip| match strip {
             Strip::Offline => offline_strip::<H>(t, None),
+            Strip::Changes(title) => {
+                context_strip::<H>(t, Context::Changes { title }, Intent::RequestDiscard, shown)
+            }
             Strip::Reply(author, text) => context_strip::<H>(
                 t,
                 Context::Reply { author, text },
@@ -758,7 +706,7 @@ fn composer<H: Host>(t: &Theme, model: &Model, draft: &TextEdit) -> El {
         Intent::Send,
     );
     let offline = model.connection != ConnectionState::Online;
-    let ready = !draft.text.trim().is_empty() || target.is_some();
+    let ready = !draft.text.trim().is_empty() || target.is_some() || changes.is_some();
     let send = send_button::<H>(t, model.can_send() && ready, offline, Intent::Send);
     composer_shelf(t, strips, shown, composer_pill(t, input, send))
 }
@@ -783,6 +731,10 @@ pub fn front_desk<H: Host>(t: &Theme, model: &Model, draft: &TextEdit, class: Si
                 host.dispatch(Intent::ClearTarget);
                 return true;
             }
+            if visible_draft(m).is_some() {
+                host.dispatch(Intent::RequestDiscard);
+                return true;
+            }
             false
         })
         .w_full()
@@ -794,6 +746,10 @@ pub fn front_desk<H: Host>(t: &Theme, model: &Model, draft: &TextEdit, class: Si
         .child(thread_area::<H>(t, model, class));
     pane.child(
         readable(composer::<H>(t, model, draft))
+            .layer_opacity(match model.selected_thread() {
+                None | Some(Thread::Loading) => 0.6,
+                Some(Thread::Ready(_)) => 1.0,
+            })
             .key("composer-slot")
             .px(if t.touch() { space::SM } else { space::LG })
             .pb(if t.touch() { space::SM } else { space::LG })

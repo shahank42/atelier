@@ -1,184 +1,113 @@
-//! The room's conversation: messages, the hover Reply, handoff links, quoted replies, the
-//! composer and its states (context strip, offline, unsent), typing and loading rows.
+//! The room's conversation: user bubbles, plain replies, quotes, handoff links, artifact cards,
+//! copy and reply, the composer and its states (context strip, offline), thinking and loading.
 
 use client_core::Intent;
-use rune::{Anim, Color, El, Pixels, col, el, row};
+use rune::{Anim, Color, El, col, el, row};
 use rune_kit::Markdown;
 
-use crate::rail::{Signal, placeholder_tile, room_tile, status_icon, status_tile};
-use crate::{
-    Action, Draft, Host, Theme, Tone, font, glyph, hover, icons, space, styled, tone, user_avatar,
-};
-
-const AVATAR: f32 = 28.0;
-const AVATAR_GAP: f32 = 12.0;
-/// Message block inner padding; the hover fill reaches this far around the text.
-const BLOCK_PAD: f32 = 8.0;
-
-/// Who speaks: the user, or the room (under the room's own name and tile).
-#[derive(Clone, Copy)]
-pub enum Speaker<'a> {
-    You(Option<&'a Pixels>),
-    Room {
-        seed: &'a str,
-        unnamed: bool,
-    },
-    /// One of the room's agents, drawn as its status tile.
-    Agent(Signal),
-}
-
-pub struct ChatMessage<'a> {
-    pub key: String,
-    pub author_name: &'a str,
-    pub timestamp: &'a str,
-    pub body: String,
-    /// Follows a message from the same sender: no avatar or name.
-    pub grouped: bool,
-    pub streaming: bool,
-    /// Not delivered yet: the text dims.
-    pub unsent: bool,
-    pub speaker: Speaker<'a>,
-}
+use crate::rail::{Signal, room_tile, status_icon};
+use crate::{Action, Draft, Host, Theme, Tone, font, glyph, hover, icons, space, styled, tone};
 
 /// Side inset of the conversation column.
 pub fn inset(t: &Theme) -> f32 {
     if t.touch() { space::SM } else { space::LG }
 }
 
-/// Left edge of message text, from the column's edge: where handoff links and notes line up.
-pub fn text_indent(t: &Theme) -> f32 {
-    inset(t) + BLOCK_PAD + AVATAR + AVATAR_GAP
-}
-
-fn speaker_avatar(t: &Theme, name: &str, speaker: Speaker<'_>, side: f32) -> El {
-    match speaker {
-        Speaker::You(pixels) => user_avatar(t, name, pixels, side),
-        Speaker::Room { unnamed: true, .. } => placeholder_tile(t, side),
-        Speaker::Room { seed, .. } => room_tile(t, name, seed, side),
-        Speaker::Agent(signal) => status_tile(t, signal, side),
-    }
-}
-
-fn message_body(t: &Theme, spec: &ChatMessage<'_>) -> El {
-    let body = match spec.speaker {
-        Speaker::You(_) => styled(spec.body.clone(), font::MESSAGE, t.p.body).wrap(),
-        Speaker::Room { .. } | Speaker::Agent(_) => Markdown::new(spec.body.clone())
-            .key(format!("{}-md", spec.key))
-            .streaming(spec.streaming)
-            .streaming_motion(false)
-            .windowed(false)
-            .selectable(t.touch())
-            .scroll_wide(true)
-            .build(&t.kit)
-            .w_full()
-            .min_w(0.0),
-    };
-    let body = body.w_full().min_w(0.0);
-    if spec.unsent {
-        body.layer_opacity(0.5)
-    } else {
-        body
-    }
-}
-
-/// One message block: avatar, name and time, text. Grouped messages keep only the text.
-pub fn message_block(t: &Theme, spec: ChatMessage<'_>) -> El {
-    let body = message_body(t, &spec);
-    let leading = if spec.grouped {
-        el().w(AVATAR).shrink_by(0.0)
-    } else {
-        speaker_avatar(t, spec.author_name, spec.speaker, AVATAR).mt(2.0)
-    };
-    let mut content = col().grow(1.0).shrink().min_w(0.0).gap(3.0);
-    if !spec.grouped {
-        let mut header =
-            row()
-                .center_y()
-                .gap(space::SM)
-                .child(styled(spec.author_name, font::AUTHOR, t.p.text));
-        if !spec.timestamp.is_empty() {
-            header = header.child(styled(spec.timestamp, font::TIMESTAMP, t.p.fainter));
-        }
-        content = content.child(header);
-    }
-    row()
-        .key(spec.key)
+/// One message: its parts stacked, with half the gap between messages above and below.
+pub fn message_column(t: &Theme) -> El {
+    col()
         .w_full()
         .min_w(0.0)
-        .items_start()
-        .gap(AVATAR_GAP)
-        .px(BLOCK_PAD)
-        .py(if spec.grouped { 3.0 } else { 6.0 })
-        .child(leading)
-        .child(content.child(body))
+        .px(inset(t))
+        .py(if t.touch() { 9.0 } else { 11.0 })
+        .gap(if t.touch() { 8.0 } else { 10.0 })
 }
 
-/// The hover area of a message: only the block (not its handoff links) lights up, and a Reply
-/// button floats on its own raised surface just above the block's top-right corner. Touch
-/// screens have no hover, so tapping the block focuses it and focus lights the group instead.
-pub fn hover_reply<H: Host>(t: &Theme, block: El, key: &str, reply: Intent, replying: bool) -> El {
-    let inset = inset(t);
-    let lit = row()
-        .key(format!("{key}-block"))
-        .focusable(t.touch())
+/// The user's words in a right-aligned bubble.
+pub fn user_bubble(t: &Theme, body: String, unsent: bool) -> El {
+    let bubble = col()
+        .min_w(0.0)
+        .max_w(if t.touch() { 300.0 } else { 460.0 })
+        .px(14.0)
+        .py(10.0)
+        .radius(18.0)
+        .fill(t.p.selected)
+        .child(styled(body, font::MESSAGE, t.p.body).wrap());
+    let line = col().w_full().min_w(0.0).items_end().child(bubble);
+    if unsent {
+        line.layer_opacity(0.6)
+    } else {
+        line
+    }
+}
+
+/// The assistant's reply: plain markdown, no bubble and no avatar.
+pub fn reply_body(t: &Theme, key: String, body: String, streaming: bool) -> El {
+    Markdown::new(body)
+        .key(key)
+        .streaming(streaming)
+        .streaming_motion(false)
+        .windowed(false)
+        .selectable(t.touch())
+        .scroll_wide(true)
+        .build(&t.kit)
         .w_full()
         .min_w(0.0)
-        // The fill is its own layer behind the text, not `.hover`, so it moves in the same pass
-        // as the text when the column slides; a `.hover` fill trailed it by a frame.
-        .child(
-            el().absolute(0.0, 0.0)
-                .w_full()
-                .h_full()
-                .radius(8.0)
-                .group_fill(if t.touch() {
-                    Color::TRANSPARENT
-                } else {
-                    t.p.card
-                }),
-        )
-        .child(block.shrink().min_w(0.0));
-    let lit = el().w_full().min_w(0.0).px(inset).child(lit);
-    let button = t
-        .kit
-        .elevation
-        .raised
-        .iter()
-        .rev()
-        .copied()
-        .fold(
-            row()
-                .key(format!("{key}-button"))
-                .h(28.0)
-                .px(10.0)
-                .gap(5.0)
-                .center_y()
-                .radius(9.0)
-                .fill(t.p.selected)
-                .box_shadow(crate::hairline(t.p.field_edge)),
-            El::box_shadow,
-        )
-        .hover(t.p.selected_strong)
-        .press(t.p.raised)
-        .press_motion(Anim::INSTANT, Anim::INSTANT)
-        .label("Reply")
-        .focus_ring(2.0, 1.0, t.p.accent)
-        // The message already being replied to needs no second Reply.
-        .group_opacity(0.0, if replying { 0.0 } else { 1.0 })
-        .child(glyph(t, &icons::REPLY, 13.0, Tone::Secondary))
-        .child(styled("Reply", font::LABEL, t.p.secondary))
-        .on_press(move |h: &mut H, tx: &mut rune::Tx| {
-            h.dispatch(reply.clone());
-            tx.focus("composer", false);
-        });
-    // The hover group spans the block and the floating button.
-    el().w_full().min_w(0.0).hover_group().child(lit).child(
+}
+
+/// A small line above a user bubble, right-aligned.
+fn aside(line: El) -> El {
+    row().w_full().min_w(0.0).justify_end().child(line)
+}
+
+/// "Changes in <title>" above a message sent with document edits.
+pub fn changes_line(t: &Theme, title: &str) -> El {
+    aside(
         row()
-            .absolute(0.0, -14.0)
-            .w_full()
-            .justify_end()
-            .pr(inset + space::SM)
-            .child(button),
+            .min_w(0.0)
+            .gap(6.0)
+            .px(space::XS)
+            .center_y()
+            .child(glyph(t, &icons::FILE, 12.0, Tone::Muted))
+            .child(styled("Changes in", font::LABEL, t.p.faint).shrink_by(0.0))
+            .child(
+                styled(title.to_owned(), font::SECTION, t.p.secondary)
+                    .truncate()
+                    .shrink()
+                    .min_w(0.0),
+            ),
     )
+}
+
+/// Copy and Reply under a finished message. Always in place, so nothing shifts and touch has them.
+pub fn actions<H: Host>(t: &Theme, key: &str, copy: String, reply: Intent, end: bool) -> El {
+    let hit = if t.touch() { crate::size::TOUCH } else { 28.0 };
+    let button = |name: &'static str, icon| {
+        row()
+            .key(format!("{key}-{name}"))
+            .size(hit, 28.0)
+            .center()
+            .radius(7.0)
+            .hover(hover(t))
+            .focus_ring(2.0, 1.0, t.p.accent)
+            .label(name)
+            .child(glyph(t, icon, 14.0, Tone::Fainter))
+    };
+    let bar = row()
+        .w_full()
+        .gap(2.0)
+        .child(
+            button("Copy", &icons::COPY).on_press(move |_: &mut H, tx: &mut rune::Tx| {
+                tx.copy(copy.clone());
+            }),
+        )
+        .child(
+            button("Reply", &icons::REPLY).on_press(move |h: &mut H, tx: &mut rune::Tx| {
+                h.dispatch(reply.clone());
+                tx.focus("composer", false);
+            }),
+        );
+    if end { bar.justify_end() } else { bar }
 }
 
 /// One handoff under a room message: ↳, the task name as a link, its status icon, a live line.
@@ -209,8 +138,8 @@ pub fn handoff_link<H: Host>(
                 .max_w(260.0),
         )
         .child(status_icon(t, signal, 13.0));
-    // The spinner already says it's working; live progress text beside it only churns.
-    if !detail.is_empty() && !matches!(signal, Signal::Working) {
+    // The icon says working or done; only a question or a failure needs words.
+    if !detail.is_empty() && !matches!(signal, Signal::Working | Signal::Done) {
         line = line.child(
             styled(detail, font::BODY, t.p.faint)
                 .truncate()
@@ -224,16 +153,66 @@ pub fn handoff_link<H: Host>(
     })
 }
 
-/// The column under a message that holds its handoff links, indented to the text.
-pub fn handoffs(t: &Theme, links: Vec<El>) -> El {
+/// An artifact the assistant wrote. `edited` marks unsent changes of the user's.
+pub fn artifact_card<H: Host>(
+    t: &Theme,
+    key: String,
+    title: &str,
+    meta: &str,
+    edited: bool,
+    selected: bool,
+    open: Intent,
+) -> El {
+    let card = row()
+        .key(key)
+        .w_full()
+        .min_w(0.0)
+        .px(12.0)
+        .py(12.0)
+        .gap(12.0)
+        .center_y()
+        .radius(12.0)
+        .fill(t.p.card)
+        .box_shadow(crate::hairline(if selected {
+            t.p.accent
+        } else {
+            t.p.field_edge
+        }))
+        .hover(t.p.selected)
+        .focus_ring(2.0, 2.0, t.p.accent)
+        .label(format!("Open {title}"))
+        .child(
+            row()
+                .size(40.0, 40.0)
+                .shrink_by(0.0)
+                .center()
+                .radius(8.0)
+                .fill(t.p.selected)
+                .child(rune::icon(&icons::FILE, 18.0).color(t.p.accent)),
+        )
+        .child(
+            col()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .gap(2.0)
+                .child(styled(title.to_owned(), font::AUTHOR, t.p.text).truncate())
+                .child(styled(
+                    meta.to_owned(),
+                    font::LABEL,
+                    if edited { t.p.failed } else { t.p.faint },
+                )),
+        )
+        .child(glyph(t, &icons::CHEVRON_RIGHT, 16.0, Tone::Fainter))
+        .on_press(move |h: &mut H| {
+            h.dispatch(open.clone());
+        });
+    let width = if t.touch() { f32::INFINITY } else { 340.0 };
     col()
         .w_full()
         .min_w(0.0)
-        .pl(text_indent(t))
-        .pr(inset(t))
-        .pb(space::SM)
-        .gap(0.0)
-        .children(links)
+        .items_start()
+        .child(card.max_w(width))
 }
 
 /// Preview the room tile and description before applying the suggestion.
@@ -277,49 +256,29 @@ pub fn room_proposal<H: Host>(
             Action::Dispatch(accept),
         ));
     }
-    col()
-        .w_full()
-        .pl(text_indent(t))
-        .pr(inset(t))
-        .pb(space::SM)
-        .child(card)
+    col().w_full().child(card)
 }
 
-/// The quoted message above a reply (Discord): a curved line from the avatar column, then the
-/// quoted sender's small tile, name and a one-line snippet. Pressing it scrolls to the original.
+/// The quoted line above a reply. Pressing it scrolls to the original.
 pub fn reply_quote<H: Host>(
     t: &Theme,
     key: String,
-    author: &str,
-    speaker: Speaker<'_>,
     snippet: String,
     target: String,
+    end: bool,
 ) -> El {
-    let curve_left = inset(t) + BLOCK_PAD + AVATAR * 0.5;
-    let spacer = AVATAR * 0.5 + AVATAR_GAP - 6.0;
-    row()
+    let line = row()
         .key(key)
-        .w_full()
         .min_w(0.0)
-        .h(22.0)
-        .mt(space::XS)
-        .pl(curve_left)
-        .pr(inset(t))
+        .max_w(if t.touch() { 300.0 } else { 460.0 })
+        .h(if t.touch() { 32.0 } else { 20.0 })
+        .px(space::XS)
         .gap(6.0)
         .center_y()
         .hover_group()
-        .label(format!("Show original: {author} · {snippet}"))
-        // Spacer keeps the tile where it was; the elbow itself is drawn absolutely.
-        .child(el().w(spacer).shrink_by(0.0))
-        .child(
-            el().absolute(curve_left - 0.75, 10.25)
-                .w(spacer + 6.0 - 4.0 + 0.75)
-                .h(19.0)
-                .radius(6.0)
-                .border_sides([1.5, 0.0, 0.0, 1.5], t.p.selected_strong),
-        )
-        .child(speaker_avatar(t, author, speaker, 16.0))
-        .child(styled(author, font::SECTION, t.p.secondary).shrink_by(0.0))
+        .focus_ring(2.0, 1.0, t.p.accent)
+        .label(format!("Show original: {snippet}"))
+        .child(glyph(t, &icons::REPLY, 12.0, Tone::Fainter))
         .child(
             styled(snippet, font::LABEL, t.p.faint)
                 .group_color(t.p.secondary)
@@ -330,123 +289,100 @@ pub fn reply_quote<H: Host>(
         .on_press(move |_: &mut H, tx: &mut rune::Tx| {
             tx.scroll_center_in("thread", target.clone());
             tx.live_only();
-        })
+        });
+    if end {
+        aside(line)
+    } else {
+        row().w_full().min_w(0.0).child(line)
+    }
 }
 
-/// Under an undelivered message: "Not sent · Tap to retry" in orange.
+/// Under an undelivered bubble: "Couldn't send. Try again".
 pub fn unsent_note<H: Host>(t: &Theme, key: String, enabled: bool, retry: Intent) -> El {
     let note = row()
         .key(key)
-        .h(24.0)
+        .h(if t.touch() { 32.0 } else { 24.0 })
         .gap(6.0)
         .center_y()
-        .label("Not sent. Tap to retry")
-        .child(glyph(t, &icons::RETRY, 13.0, Tone::Danger))
-        .child(styled("Not sent · Tap to retry", font::LABEL, t.p.failed));
-    let note = if enabled {
+        .label("Couldn't send. Try again")
+        .child(glyph(t, &icons::ALERT, 13.0, Tone::Danger))
+        .child(styled("Couldn't send.", font::LABEL, t.p.failed))
+        .child(styled("Try again", font::SECTION, t.p.text));
+    aside(if enabled {
         note.on_press(move |h: &mut H| {
             h.dispatch(retry.clone());
         })
     } else {
         note
-    };
-    row().w_full().pl(text_indent(t)).pb(space::SM).child(note)
+    })
 }
 
-/// The room is writing a reply: its tile, three dots and one line of status.
-pub fn typing_row(t: &Theme, name: &str, speaker: Speaker<'_>, status: &str) -> El {
-    let dot = || {
-        el().size(5.0, 5.0)
-            .shrink_by(0.0)
-            .radius(2.5)
-            .fill(t.p.faint)
-    };
+/// The assistant is at work: a spinner and one line.
+pub fn thinking_row(t: &Theme, status: &str) -> El {
     row()
         .key("thread-thinking")
         .w_full()
         .min_w(0.0)
-        .px(inset(t) + BLOCK_PAD)
-        .py(6.0)
-        .gap(AVATAR_GAP)
+        .h(22.0)
+        .gap(space::SM)
         .center_y()
-        .child(speaker_avatar(t, name, speaker, AVATAR))
+        .child(status_icon(t, Signal::Working, 12.0))
         .child(
-            row()
-                .min_w(0.0)
-                .shrink()
-                .gap(space::SM)
-                .center_y()
-                .child(
-                    row()
-                        .shrink_by(0.0)
-                        .gap(4.0)
-                        .center_y()
-                        .child(dot())
-                        .child(dot())
-                        .child(dot()),
-                )
-                .child(styled(status, font::BODY, t.p.faint).truncate().shrink()),
+            styled(status.to_owned(), font::BODY, t.p.faint)
+                .truncate()
+                .shrink(),
         )
 }
 
-/// In place of a failed reply: "Couldn't reply · Retry" in orange. `retry` is absent once the
-/// conversation has moved on.
+/// In place of a failed reply. `retry` is absent once the conversation has moved on.
 pub fn failed_note<H: Host>(t: &Theme, key: String, retry: Option<Intent>) -> El {
-    let text = if retry.is_some() {
-        "Couldn't reply · Retry"
-    } else {
-        "Couldn't reply"
-    };
-    let note = row()
+    let mut note = row()
         .key(key)
-        .h(24.0)
-        .gap(6.0)
+        .min_h(36.0)
+        .min_w(0.0)
+        .px(12.0)
+        .gap(space::SM)
         .center_y()
-        .label(text)
-        .child(glyph(t, &icons::RETRY, 13.0, Tone::Danger))
-        .child(styled(text, font::LABEL, t.p.failed));
-    let note = match retry {
-        Some(retry) => note.on_press(move |h: &mut H| {
-            h.dispatch(retry.clone());
-        }),
-        None => note,
-    };
-    row().w_full().pl(text_indent(t)).py(space::SM).child(note)
+        .radius(10.0)
+        .fill(t.p.failed_tile)
+        .label("Couldn't finish this reply")
+        .child(glyph(t, &icons::ALERT, 14.0, Tone::Danger))
+        .child(styled(
+            "Couldn't finish this reply.",
+            font::LABEL,
+            t.p.failed,
+        ));
+    if let Some(retry) = retry {
+        note = note
+            .child(styled("Try again", font::SECTION, t.p.text))
+            .on_press(move |h: &mut H| {
+                h.dispatch(retry.clone());
+            });
+    }
+    col().w_full().items_start().child(note)
 }
 
-/// Placeholder rows while a room's messages load.
+/// Placeholders in the shape of the conversation while a room's messages load.
 pub fn loading_rows(t: &Theme) -> El {
-    let bar = |w: f32| {
-        el().w_full()
-            .max_w(w)
-            .h(10.0)
-            .radius(5.0)
-            .fill(t.p.selected)
-    };
+    let bar = |w: f32, h: f32| el().w_full().max_w(w).h(h).radius(6.0).fill(t.p.selected);
     let mut rows = col()
         .key("thread-loading")
         .w_full()
-        .gap(space::LG)
+        .gap(26.0)
+        .px(inset(t))
         .py(space::LG);
-    for widths in [[90.0, 320.0], [70.0, 240.0], [110.0, 380.0]] {
-        rows = rows.child(
-            row()
-                .w_full()
-                .px(inset(t) + BLOCK_PAD)
-                .gap(AVATAR_GAP)
-                .items_start()
-                .child(el().size(AVATAR, AVATAR).radius(11.0).fill(t.p.selected))
-                .child(
-                    col()
-                        .grow(1.0)
-                        .shrink()
-                        .min_w(0.0)
-                        .gap(space::SM)
-                        .pt(4.0)
-                        .child(bar(widths[0]))
-                        .child(bar(widths[1])),
-                ),
-        );
+    for (user, reply) in [
+        (320.0, &[560.0, 480.0, 200.0][..]),
+        (200.0, &[600.0, 380.0][..]),
+    ] {
+        rows = rows
+            .child(col().w_full().items_end().child(bar(user, 40.0)))
+            .child(
+                col()
+                    .w_full()
+                    .gap(space::SM)
+                    .children(reply.iter().map(|w| bar(*w, 12.0))),
+            );
     }
     rows.label("Loading messages")
 }
@@ -455,8 +391,8 @@ pub fn loading_rows(t: &Theme) -> El {
 pub fn thread_note(t: &Theme, text: &str) -> El {
     row()
         .w_full()
-        .px(inset(t) + BLOCK_PAD)
-        .py(space::LG)
+        .px(inset(t))
+        .py(space::SM)
         .child(styled(text, font::BODY, t.p.faint).wrap())
 }
 
@@ -466,11 +402,22 @@ pub enum Context<'a> {
     Reply { author: &'a str, text: &'a str },
     /// Talking to one agent.
     Agent { name: &'a str, signal: Signal },
+    /// Unsent edits to a document. × asks before discarding them.
+    Changes { title: &'a str },
 }
 
 /// The one-line strip above the pill: reply arrow or agent status, the words, and ×.
 /// `live` false draws a leaving copy: same look, its own keys, no controls that act.
 pub fn context_strip<H: Host>(t: &Theme, context: Context<'_>, clear: Intent, live: bool) -> El {
+    let (key, x) = match &context {
+        Context::Changes { .. } => ("composer-changes", "clear-changes"),
+        Context::Reply { .. } | Context::Agent { .. } => ("composer-context", "clear-reply"),
+    };
+    let (key, x) = if live {
+        (key.to_owned(), x.to_owned())
+    } else {
+        (format!("leaving-{key}"), format!("leaving-{x}"))
+    };
     let (leading, words): (El, El) = match context {
         Context::Reply { author, text } => (
             glyph(t, &icons::REPLY, 14.0, Tone::Muted),
@@ -495,13 +442,23 @@ pub fn context_strip<H: Host>(t: &Theme, context: Context<'_>, clear: Intent, li
                     .min_w(0.0),
             ),
         ),
+        Context::Changes { title } => (
+            glyph(t, &icons::FILE, 14.0, Tone::Muted),
+            row()
+                .gap(6.0)
+                .min_w(0.0)
+                .shrink()
+                .child(styled("Changes in", font::LABEL, t.p.faint).shrink_by(0.0))
+                .child(
+                    styled(title.to_owned(), font::SECTION, t.p.secondary)
+                        .truncate()
+                        .shrink()
+                        .min_w(0.0),
+                ),
+        ),
     };
     row()
-        .key(if live {
-            "composer-context"
-        } else {
-            "leaving-strip"
-        })
+        .key(key)
         .w_full()
         .min_w(0.0)
         .h(30.0)
@@ -511,12 +468,7 @@ pub fn context_strip<H: Host>(t: &Theme, context: Context<'_>, clear: Intent, li
         .center_y()
         .child(leading)
         .child(words.grow(1.0))
-        .child(close_button::<H>(
-            t,
-            if live { "clear-reply" } else { "leaving-x" },
-            "Remove",
-            clear,
-        ))
+        .child(close_button::<H>(t, &x, "Remove", clear))
 }
 
 fn close_button<H: Host>(t: &Theme, key: &str, name: &str, intent: Intent) -> El {
@@ -558,15 +510,11 @@ pub fn offline_strip<H: Host>(t: &Theme, retry: Option<Intent>) -> El {
         .fill(t.p.offline_strip)
         .child(glyph(t, &icons::WIFI_OFF, 14.0, Tone::Danger))
         .child(
-            styled(
-                "Offline. Your message will send when you're back.",
-                font::LABEL,
-                t.p.failed,
-            )
-            .wrap()
-            .grow(1.0)
-            .shrink()
-            .min_w(0.0),
+            styled("Offline. Sends when you're back.", font::LABEL, t.p.failed)
+                .wrap()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0),
         );
     if let Some(intent) = retry {
         strip = strip.child(

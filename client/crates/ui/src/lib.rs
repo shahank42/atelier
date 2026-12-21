@@ -56,7 +56,6 @@ mod font {
     pub const TITLE: TextStyle = TextStyle::new(16.0, 600.0);
     pub const PHONE_TITLE: TextStyle = TextStyle::new(17.0, 600.0);
     pub const DIALOG_TITLE: TextStyle = TextStyle::new(18.0, 600.0);
-    pub const TIMESTAMP: TextStyle = TextStyle::new(12.0, 400.0);
     pub const AUTHOR: TextStyle = TextStyle::new(14.0, 600.0);
     pub const MESSAGE: TextStyle = TextStyle::new(15.0, 400.0);
     pub const ROW: TextStyle = TextStyle::new(14.0, 600.0);
@@ -234,6 +233,7 @@ pub enum Tone {
     Danger,
     Accent,
     AccentStrong,
+    Working,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -251,6 +251,7 @@ pub enum Status {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Draft {
+    Artifact,
     RoomIdea,
     Composer,
     Email,
@@ -336,6 +337,7 @@ fn tone(t: &Theme, tone: Tone) -> Color {
         Tone::Danger => t.p.failed,
         Tone::Accent => t.p.accent,
         Tone::AccentStrong => t.p.accent_strong,
+        Tone::Working => t.p.working,
     }
 }
 
@@ -419,6 +421,181 @@ pub fn panel(t: &Theme, content: El) -> El {
         // The spec's 1 pt panel edge, rgba(255,255,255,0.05), as a real border.
         content.radius(PANEL_RADIUS).border(1.0, t.p.panel_edge)
     }
+}
+
+// Sign-in and settings form pieces.
+
+/// A filled 44 pt form field. `name` is its accessible name, even with an empty placeholder.
+#[allow(clippy::too_many_arguments)]
+pub fn filled_field<H: Host>(
+    t: &Theme,
+    key: &str,
+    name: &str,
+    edit: &TextEdit,
+    placeholder: &str,
+    draft: Draft,
+    on_enter: Action,
+    error: bool,
+) -> El {
+    let input = TextInput::new(edit);
+    let input = match draft {
+        Draft::Email => input.input_mode(rune::InputMode::Email),
+        Draft::Password | Draft::AiApiKey => input.secure(),
+        _ => input,
+    };
+    let field = input
+        .label(name.to_owned())
+        .placeholder(placeholder)
+        .height(size::TOUCH)
+        .on_edit(move |host: &mut H| host.draft(draft))
+        .on_submit(move |host: &mut H, _| host.perform(&on_enter))
+        .build(&t.kit)
+        .w_full()
+        .min_w(0.0)
+        .radius(12.0)
+        .fill(t.p.field)
+        .key(key.to_owned());
+    if error {
+        field.border(1.0, t.p.failed)
+    } else {
+        field
+    }
+}
+
+/// The accent, 44 pt button of a form. Busy shows a spinner beside its name.
+pub fn form_button<H: Host>(
+    t: &Theme,
+    key: &str,
+    name: &str,
+    enabled: bool,
+    busy: bool,
+    action: Action,
+) -> El {
+    let fill = if busy {
+        Color::srgb(tokens::ROOM_COLORS[0])
+    } else {
+        t.p.accent
+    };
+    let ink = if busy { Color::WHITE } else { t.p.on_accent };
+    let button = row()
+        .key(key.to_owned())
+        .label(name.to_owned())
+        .h(size::TOUCH)
+        .px(space::LG)
+        .gap(space::SM)
+        .center()
+        .radius(12.0)
+        .fill(fill)
+        .opacity(if enabled || busy { 1.0 } else { 0.5 })
+        .children(busy.then(|| rune_kit::Spinner::new().size(14.0).color(ink).build(&t.kit)))
+        .child(styled(name, font::ROW, ink));
+    if enabled {
+        button.on_press(move |host: &mut H| host.perform(&action))
+    } else {
+        button
+    }
+}
+
+/// An accent text link with a full touch target.
+pub fn link<H: Host>(t: &Theme, key: &str, name: &str, action: Action) -> El {
+    row()
+        .key(key.to_owned())
+        .label(name.to_owned())
+        .min_h(t.row_height())
+        .center_y()
+        .child(styled(name, font::ROW, t.p.accent))
+        .on_press(move |host: &mut H| host.perform(&action))
+}
+
+/// The app logo in a solid accent tile.
+pub fn logo_tile(t: &Theme) -> El {
+    let _ = t;
+    row()
+        .w(size::TOUCH)
+        .h(size::TOUCH)
+        .center()
+        .radius(12.0)
+        .fill(Color::srgb(tokens::ROOM_COLORS[0]))
+        .child(rune::icon(&icons::LOGO, 24.0).color(Color::WHITE))
+}
+
+/// The large heading of a full page form.
+pub fn page_heading(t: &Theme, text: &str) -> El {
+    styled(text, TextStyle::new(22.0, 700.0), t.p.text).wrap()
+}
+
+/// A one-of-many mark.
+pub fn radio(t: &Theme, on: bool) -> El {
+    el().w(18.0).h(18.0).radius(9.0).border(
+        if on { 5.0 } else { 1.5 },
+        if on { t.p.accent } else { t.p.fainter },
+    )
+}
+
+/// One of two or three side-by-side choices: tinted when current.
+pub fn choice_tile(t: &Theme, icon: &'static rune::Icon, name: &str, detail: &str, on: bool) -> El {
+    let (ink, fill, edge) = if on {
+        (Tone::Accent, t.p.accent_tint, t.p.accent.alpha(0.25))
+    } else {
+        (Tone::Faint, t.p.field, Color::TRANSPARENT)
+    };
+    row()
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .gap(10.0)
+        .padding(space::MD)
+        .center_y()
+        .radius(10.0)
+        .fill(fill)
+        .border(1.0, edge)
+        .child(glyph(t, icon, 16.0, ink).shrink_by(0.0))
+        .child(
+            col()
+                .gap(2.0)
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .child(body(t, name, Tone::Strong))
+                .child(styled(detail, font::LABEL, tone(t, Tone::Faint)).wrap()),
+        )
+}
+
+/// A page on the window ground instead of an inset panel.
+pub fn plain_page(t: &Theme, content: El) -> El {
+    content.fill(t.p.window)
+}
+
+/// Phones: a modal page that fills the screen, inside the system insets.
+pub fn phone_page<H: Host>(
+    t: &Theme,
+    key: &str,
+    name: &str,
+    close: Intent,
+    content: El,
+    layer: &mut Vec<El>,
+) {
+    let [top, right, bottom, left] = t.safe;
+    let page = col()
+        .w_full()
+        .h_full()
+        .pt(top)
+        .pr(right)
+        .pb(bottom)
+        .pl(left)
+        .fill(t.p.window)
+        .child(content);
+    rune_kit::headless::Dialog::new(key.to_owned())
+        .open(true)
+        .modal(true)
+        .label(name.to_owned())
+        .scrim(el().fill(t.p.window))
+        .layer_box(col().w_full().h_full())
+        .content(page)
+        .on_close(move |host: &mut H| {
+            host.dispatch(close.clone());
+        })
+        .build(layer);
 }
 
 /// The phone chat panel, at rest or pushed aside by the sidebar: rounded on every corner with the
@@ -1317,8 +1494,8 @@ pub fn split_dialog<H: Host>(
         .copied()
         .fold(
             row()
-                .w(760.0)
-                .h(540.0)
+                .w(880.0)
+                .h(640.0)
                 .radius(20.0)
                 .clip_rounded(20.0)
                 .fill(t.p.panel)
@@ -1641,4 +1818,26 @@ pub fn icon_text_button<H: Host>(
     } else {
         button
     }
+}
+
+/// A borderless rich-text document. `changed` runs after each edit of the text or its formatting.
+pub fn document_editor<H: Host>(
+    t: &Theme,
+    key: &str,
+    edit: &TextEdit,
+    draft: Draft,
+    changed: fn(&mut H),
+) -> El {
+    let field = rune::text_input(edit, font::MESSAGE)
+        .key(key.to_owned())
+        .label("Document".to_owned())
+        .color(t.p.body)
+        .rich_style(rune::edit::RichStyle {
+            link: t.p.accent,
+            quote_bar: t.p.working,
+            ..Default::default()
+        })
+        .on_edit(move |host: &mut H| host.draft(draft))
+        .on_input_change(move |host: &mut H, _| changed(host));
+    rune::auto_grow(field, 1, usize::MAX).w_full().min_w(0.0)
 }

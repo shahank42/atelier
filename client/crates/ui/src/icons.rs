@@ -154,3 +154,35 @@ pub static CHEVRON_RIGHT: Icon = lucide(
     "atelier-chevron-right",
     stroke!(r#"<path d="M9 6l6 6-6 6"/>"#),
 );
+pub static COPY: Icon = lucide(
+    "atelier-copy",
+    stroke!(r#"<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4V4h11v1"/>"#),
+);
+pub static FILE: Icon = lucide(
+    "atelier-file",
+    stroke!(r#"<path d="M14 3H6v18h12V7z"/><path d="M14 3v4h4M9 13h6M9 17h6"/>"#),
+);
+pub static FILE_X: Icon = lucide(
+    "atelier-file-x",
+    stroke!(r#"<path d="M14 3H6v18h12V7z"/><path d="M14 3v4h4M9.5 12.5l5 5M14.5 12.5l-5 5"/>"#),
+);
+pub static BOLD: Icon = lucide(
+    "atelier-bold",
+    stroke!(r#"<path d="M7 5h6a3.5 3.5 0 0 1 0 7H7zM7 12h7a3.5 3.5 0 0 1 0 7H7z"/>"#),
+);
+pub static ITALIC: Icon = lucide(
+    "atelier-italic",
+    stroke!(r#"<path d="M19 4h-9M14 20H5M15 4 9 20"/>"#),
+);
+pub static LIST: Icon = lucide(
+    "atelier-list",
+    stroke!(r#"<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>"#),
+);
+pub static CHECKLIST: Icon = lucide(
+    "atelier-checklist",
+    stroke!(r#"<path d="M13 6h8M13 12h8M13 18h8M3 17l2 2 4-4M3 7l2 2 4-4"/>"#),
+);
+pub static QUOTE: Icon = lucide(
+    "atelier-quote",
+    stroke!(r#"<path d="M17 6H3M21 12H8M21 18H8M3 12v6"/>"#),
+);

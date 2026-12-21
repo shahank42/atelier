@@ -11,11 +11,14 @@ use ui::rail::{RoomRow, rail_brand, rail_footer, room_row};
 use ui::{Action, Host, Theme, scroll_area, size, space};
 
 fn preview(message: &client_core::Message) -> String {
-    plain_line(
-        message
-            .room_proposal()
-            .map_or(&message.body, |draft| &draft.name),
-    )
+    if let Some(draft) = message.room_proposal() {
+        return plain_line(&draft.name);
+    }
+    // Sent with document edits and no words.
+    match &message.artifact {
+        Some(artifact) if message.body.is_empty() => format!("Changes in {}", artifact.title),
+        _ => plain_line(&message.body),
+    }
 }
 
 /// The first non-blank line with markdown syntax removed: heading and list markers, emphasis,

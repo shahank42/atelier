@@ -1,4 +1,4 @@
-use crate::{Decision, DecisionAction, References, SubagentId, Submission};
+use crate::{Artifact, ArtifactEdit, Decision, DecisionAction, References, SubagentId, Submission};
 use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
@@ -84,6 +84,7 @@ pub enum Detent {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RightPanelTab {
     #[default]
+    Artifacts,
     Threads,
     Widgets,
 }
@@ -191,6 +192,16 @@ pub enum Intent {
     Send(String),
     AcceptRoomName(MessageId),
     ToggleTask(SubagentId),
+    /// Shows an artifact from the selected room in the right panel.
+    OpenArtifact(String),
+    /// Hides the artifact; unsaved edits are kept.
+    CloseArtifact,
+    /// Replaces the open artifact's text with the user's edit.
+    EditArtifact(String),
+    /// Asks before throwing away unsaved edits.
+    RequestDiscard,
+    CancelDiscard,
+    DiscardArtifact,
     Reply(MessageId, Option<SubagentId>),
     ClearReply,
     Retry(String),
@@ -221,6 +232,10 @@ pub enum Intent {
     ResizePanel(f32),
     SetRightPanelTab(RightPanelTab),
     SetSettingsTab(SettingsTab),
+    /// Phones: back from a Settings section to the list of sections.
+    ShowSettingsMenu,
+    /// Swaps the account form between signing in and creating an account.
+    SetCreatingAccount(bool),
     SaveProfile {
         name: String,
         avatar_url: String,
@@ -242,6 +257,7 @@ pub enum Intent {
     ShowRooms,
     /// Opens or closes the agents panel (sheet in medium and compact).
     ToggleAgents,
+    ShowArtifacts,
     OpenAccount,
     /// Goes back to Settings from the account page.
     CloseAccount,
@@ -341,6 +357,15 @@ pub struct Model {
     pub waiting: HashMap<RoomId, (Option<MessageId>, Option<Patience>)>,
     pub drafts: HashMap<RoomId, References>,
     pub sending: HashMap<String, (RoomId, Submission)>,
+    /// The artifact shown for the selected room.
+    pub open_artifact: Option<String>,
+    /// Unsaved edits in the selected room; `None` while the artifact is unchanged.
+    pub artifact_draft: Option<Artifact>,
+    pub confirm_discard: bool,
+    /// The room the three fields above belong to.
+    artifact_room: Option<RoomId>,
+    /// Open artifact and unsaved edits of the other rooms.
+    parked_artifacts: HashMap<RoomId, (Option<String>, Option<Artifact>)>,
     pub failed: Vec<(RoomId, Submission)>,
     pub history_open: bool,
     pub dismissed: HashMap<RoomId, HashMap<SubagentId, (Option<u64>, i64)>>,
@@ -374,6 +399,10 @@ pub struct Model {
     pub right_panel_tab: RightPanelTab,
     /// Active section in the Settings dialog.
     pub settings_tab: SettingsTab,
+    /// Phones show the list of sections instead of `settings_tab`.
+    pub settings_menu: bool,
+    /// The account form is creating an account.
+    pub creating_account: bool,
     /// User's display name and profile picture (from the current Convex subscription).
     pub profile: Profile,
     /// Which screen a compact window shows.
@@ -404,6 +433,11 @@ impl Default for Model {
             waiting: HashMap::new(),
             drafts: HashMap::new(),
             sending: HashMap::new(),
+            open_artifact: None,
+            artifact_draft: None,
+            confirm_discard: false,
+            artifact_room: None,
+            parked_artifacts: HashMap::new(),
             failed: Vec::new(),
             history_open: false,
             dismissed: HashMap::new(),
@@ -417,15 +451,17 @@ impl Default for Model {
             page: Page::Rooms,
             zoom: 1.0,
             rail_width: 272.0,
-            panel_width: 310.0,
+            panel_width: 340.0,
             new_room: NewRoom::Closed,
             menu: None,
             menu_section: None,
             room_menu: None,
             confirm_delete: None,
             rail_open: true,
-            right_panel_tab: RightPanelTab::Threads,
+            right_panel_tab: RightPanelTab::Artifacts,
             settings_tab: SettingsTab::General,
+            settings_menu: false,
+            creating_account: false,
             profile: Profile::default(),
             screen: Screen::Room,
             agents_open: false,
@@ -584,6 +620,87 @@ impl Model {
         [needs, working, settled]
     }
 
+    /// The newest revision of an artifact in the selected room.
+    pub fn artifact(&self, id: &str) -> Option<&Artifact> {
+        let Thread::Ready(messages) = self.selected_thread()? else {
+            return None;
+        };
+        messages
+            .iter()
+            .filter_map(|m| m.artifact.as_ref())
+            .filter(|a| a.id == id)
+            .max_by_key(|a| a.revision)
+    }
+
+    /// The edit the next message carries: only the one the user can see.
+    fn pending_edit(&self) -> Option<ArtifactEdit> {
+        let draft = self.artifact_draft.as_ref()?;
+        (self.open_artifact.as_ref() == Some(&draft.id)).then(|| ArtifactEdit {
+            id: draft.id.clone(),
+            body: draft.body.clone(),
+            revision: draft.revision,
+        })
+    }
+
+    fn edit_artifact(&mut self, body: String) {
+        let Some(id) = self.open_artifact.clone() else {
+            return;
+        };
+        let Some(base) = self
+            .artifact_draft
+            .clone()
+            .or_else(|| self.artifact(&id).cloned())
+        else {
+            return;
+        };
+        let unchanged = self
+            .artifact(&id)
+            .is_some_and(|a| a.revision == base.revision && a.body == body);
+        self.artifact_draft = (!unchanged).then_some(Artifact { body, ..base });
+    }
+
+    /// The server took an edit: drop the draft it came from, or move later typing onto the new revision.
+    fn settle_artifact(&mut self, room: &RoomId, edit: &ArtifactEdit) {
+        let draft = if self.artifact_room.as_ref() == Some(room) {
+            &mut self.artifact_draft
+        } else if let Some((_, draft)) = self.parked_artifacts.get_mut(room) {
+            draft
+        } else {
+            return;
+        };
+        let Some(current) = draft
+            .as_mut()
+            .filter(|d| d.id == edit.id && d.revision == edit.revision)
+        else {
+            return;
+        };
+        if current.body == edit.body {
+            *draft = None;
+            if self.artifact_room.as_ref() == Some(room) {
+                self.confirm_discard = false;
+            }
+        } else {
+            current.revision += 1;
+        }
+    }
+
+    /// Parks the shown room's artifact state and brings back `id`'s.
+    fn switch_artifacts(&mut self, id: Option<&RoomId>) {
+        if self.artifact_room.as_ref() == id {
+            return;
+        }
+        let shown = (self.open_artifact.take(), self.artifact_draft.take());
+        if let Some(previous) = self.artifact_room.take() {
+            self.parked_artifacts.insert(previous, shown);
+        }
+        if let Some(id) = id {
+            (self.open_artifact, self.artifact_draft) =
+                self.parked_artifacts.remove(id).unwrap_or_default();
+        }
+        self.artifact_room = id.cloned();
+        self.confirm_discard = false;
+    }
+
     /// The agent the composer is talking to, when there is no reply.
     pub fn target(&self) -> Option<&Subagent> {
         let d = self.references().filter(|d| d.reply_to.is_none())?;
@@ -676,6 +793,7 @@ impl Model {
                 body: submission.body.clone(),
                 reply_to: submission.references.reply_to.clone(),
                 task_ids: submission.references.task_ids.clone(),
+                artifact: None,
                 setup: None,
                 failed: false,
                 created_at: std::time::SystemTime::now()
@@ -694,7 +812,21 @@ impl Model {
         if msg.author == Author::You
             && let Some(id) = &msg.request_id
         {
-            if self.sending.remove(id).is_some()
+            let sent = self.sending.remove(id);
+            let edit = sent
+                .as_ref()
+                .map(|(_, s)| s)
+                .or_else(|| {
+                    self.failed
+                        .iter()
+                        .map(|(_, s)| s)
+                        .find(|s| &s.request_id == id)
+                })
+                .and_then(|s| s.artifact_edit.clone());
+            if let Some(edit) = edit {
+                self.settle_artifact(&msg.room_id, &edit);
+            }
+            if sent.is_some()
                 && let Some(Thread::Ready(messages)) = self.threads.get_mut(&msg.room_id)
                 && let Some(local) = messages.iter_mut().find(|m| m.id.as_str() == id)
             {
@@ -863,6 +995,44 @@ impl Model {
                 self.detent = detent;
                 Vec::new()
             }
+            Intent::OpenArtifact(id) => {
+                if self.artifact(&id).is_none() {
+                    return Vec::new();
+                }
+                self.right_panel_tab = RightPanelTab::Artifacts;
+                self.agents_open = true;
+                // One draft per room: another artifact waits until it is sent or discarded.
+                if self.artifact_draft.as_ref().is_some_and(|d| d.id != id) {
+                    self.open_artifact = self.artifact_draft.as_ref().map(|d| d.id.clone());
+                    self.confirm_discard = true;
+                } else {
+                    self.open_artifact = Some(id);
+                    self.confirm_discard = false;
+                }
+                Vec::new()
+            }
+            Intent::CloseArtifact => {
+                self.open_artifact = None;
+                self.confirm_discard = false;
+                Vec::new()
+            }
+            Intent::EditArtifact(body) => {
+                self.edit_artifact(body);
+                Vec::new()
+            }
+            Intent::RequestDiscard => {
+                self.confirm_discard = self.artifact_draft.is_some();
+                Vec::new()
+            }
+            Intent::CancelDiscard => {
+                self.confirm_discard = false;
+                Vec::new()
+            }
+            Intent::DiscardArtifact => {
+                self.artifact_draft = None;
+                self.confirm_discard = false;
+                Vec::new()
+            }
             Intent::Reply(id, section) => {
                 if let Some(room) = self.selected.clone()
                     && let Some(Thread::Ready(messages)) = self.selected_thread()
@@ -911,6 +1081,12 @@ impl Model {
                             task_ids: last.task_ids.clone(),
                         },
                         decision: None,
+                        // The server refuses an empty message, so an edit-only one sends its document again.
+                        artifact_edit: last.artifact.as_ref().map(|a| ArtifactEdit {
+                            id: a.id.clone(),
+                            body: a.body.clone(),
+                            revision: a.revision,
+                        }),
                     };
                     return self.submit(room, submission);
                 }
@@ -948,6 +1124,7 @@ impl Model {
                                 reply_to: None,
                             },
                             decision: Some(decision),
+                            artifact_edit: None,
                         },
                     );
                 }
@@ -968,6 +1145,7 @@ impl Model {
                                 task_ids: Vec::new(),
                             },
                             decision: None,
+                            artifact_edit: None,
                         },
                     );
                 }
@@ -975,9 +1153,11 @@ impl Model {
             }
             Intent::Send(body) => {
                 let body = body.trim();
+                let artifact_edit = self.pending_edit();
                 if self.can_send()
                     && let Some(room) = self.selected.clone()
                     && (!body.is_empty()
+                        || artifact_edit.is_some()
                         || self.references().is_some_and(|d| !d.task_ids.is_empty()))
                 {
                     let references = self.drafts.remove(&room).unwrap_or_default();
@@ -988,6 +1168,7 @@ impl Model {
                             request_id: uuid::Uuid::new_v4().to_string(),
                             references,
                             decision: None,
+                            artifact_edit,
                         },
                     );
                 }
@@ -995,6 +1176,7 @@ impl Model {
             }
             Intent::OpenSettings => {
                 self.page = Page::Settings;
+                self.settings_menu = true;
                 Vec::new()
             }
             Intent::CloseSettings => {
@@ -1062,6 +1244,13 @@ impl Model {
                 self.room_menu = None;
                 Vec::new()
             }
+            Intent::ShowArtifacts => {
+                self.open_artifact = None;
+                self.right_panel_tab = RightPanelTab::Artifacts;
+                self.agents_open = true;
+                self.detent = Detent::Half;
+                Vec::new()
+            }
             Intent::ToggleAgents => {
                 self.agents_open = !self.agents_open;
                 self.detent = Detent::Half;
@@ -1069,6 +1258,7 @@ impl Model {
             }
             Intent::OpenAccount => {
                 self.page = Page::Account;
+                self.creating_account = false;
                 Vec::new()
             }
             Intent::CloseAccount => {
@@ -1124,6 +1314,15 @@ impl Model {
             }
             Intent::SetSettingsTab(tab) => {
                 self.settings_tab = tab;
+                self.settings_menu = false;
+                Vec::new()
+            }
+            Intent::ShowSettingsMenu => {
+                self.settings_menu = true;
+                Vec::new()
+            }
+            Intent::SetCreatingAccount(creating) => {
+                self.creating_account = creating;
                 Vec::new()
             }
             Intent::SaveProfile { name, avatar_url } => {
@@ -1409,6 +1608,7 @@ impl Model {
 
     fn sign_out(&mut self) -> Vec<Cmd> {
         self.profile = Profile::default();
+        self.creating_account = false;
         self.page = Page::Account;
         self.cloud = CloudState::SignedOut;
         self.notifications.clear();
@@ -1421,6 +1621,8 @@ impl Model {
         self.drafts.clear();
         self.sending.clear();
         self.failed.clear();
+        self.switch_artifacts(None);
+        self.parked_artifacts.clear();
         self.seen.clear();
         self.arriving.clear();
         self.ai_settings = None;
@@ -1521,6 +1723,15 @@ impl Model {
                     .retain(|id, _| self.rooms.iter().any(|r| &r.id == id));
                 self.failed
                     .retain(|(id, _)| self.rooms.iter().any(|r| &r.id == id));
+                if self
+                    .artifact_room
+                    .as_ref()
+                    .is_some_and(|id| !self.rooms.iter().any(|r| &r.id == id))
+                {
+                    self.switch_artifacts(None);
+                }
+                self.parked_artifacts
+                    .retain(|id, _| self.rooms.iter().any(|r| &r.id == id));
                 self.sending
                     .retain(|_, (id, _)| self.rooms.iter().any(|r| r.id == *id));
                 self.seen
@@ -1634,6 +1845,10 @@ impl Model {
         self.streaming.remove(id);
         self.held.remove(id);
         self.drafts.remove(id);
+        if self.artifact_room.as_ref() == Some(id) {
+            self.switch_artifacts(None);
+        }
+        self.parked_artifacts.remove(id);
         self.failed.retain(|(r, _)| r != id);
         self.sending.retain(|_, (r, _)| r != id);
         self.seen.retain(|(r, _), _| r != id);
@@ -1659,6 +1874,7 @@ impl Model {
     fn select(&mut self, id: RoomId) -> Vec<Cmd> {
         self.unread.remove(&id);
         self.selected = Some(id.clone());
+        self.switch_artifacts(Some(&id));
         let mut cmds = Vec::new();
         if !self.threads.contains_key(&id) {
             self.threads.insert(id.clone(), Thread::Loading);
@@ -3154,5 +3370,206 @@ mod cloud_tests {
             Page::Settings,
             "back from the account goes to settings"
         );
+    }
+}
+
+#[cfg(test)]
+mod artifact_tests {
+    use super::*;
+
+    fn id(room: &str) -> RoomId {
+        serde_json::from_value(serde_json::json!(room)).unwrap()
+    }
+
+    fn message(room: &str, message: &str, author: &str, artifact: Option<&str>) -> Message {
+        serde_json::from_value(serde_json::json!({
+            "id": message, "roomId": room, "author": author, "body": "hi", "createdAt": 1,
+            "artifact": artifact.map(|a| serde_json::json!(
+                {"id": a, "title": "Plan", "body": "old", "revision": 1})),
+        }))
+        .unwrap()
+    }
+
+    /// Two ready rooms; `a` is selected and holds artifacts `doc` and `other`.
+    fn model() -> Model {
+        let mut model = Model::default();
+        let rooms = ["a", "b"].map(|r| {
+            serde_json::from_value(serde_json::json!(
+                {"id": r, "name": r, "status": "ready", "createdAt": 1}))
+            .unwrap()
+        });
+        model.apply(Msg::Event(ServerEvent::Connected {
+            rooms: rooms.to_vec(),
+        }));
+        model.apply(Msg::ThreadLoaded(
+            id("a"),
+            Ok(vec![
+                message("a", "u", "you", None),
+                message("a", "m", "front_desk", Some("doc")),
+                message("a", "n", "front_desk", Some("other")),
+            ]),
+        ));
+        model.intent(Intent::SelectRoom(id("a")));
+        model
+    }
+
+    fn edited() -> Model {
+        let mut model = model();
+        model.intent(Intent::OpenArtifact("doc".into()));
+        model.intent(Intent::EditArtifact("new".into()));
+        model
+    }
+
+    fn sent(cmds: Vec<Cmd>) -> Submission {
+        match cmds.into_iter().next() {
+            Some(Cmd::Send(_, submission)) => submission,
+            other => panic!("expected a send, got {other:?}"),
+        }
+    }
+
+    fn echo(submission: &Submission) -> Message {
+        let mut echo = message("a", "server", "you", None);
+        echo.request_id = Some(submission.request_id.clone());
+        echo
+    }
+
+    #[test]
+    fn opening_shows_the_artifacts_panel_and_only_a_change_makes_a_draft() {
+        let mut model = model();
+        model.right_panel_tab = RightPanelTab::Widgets;
+        model.intent(Intent::OpenArtifact("missing".into()));
+        assert_eq!(model.open_artifact, None);
+        model.intent(Intent::OpenArtifact("doc".into()));
+        assert!(model.agents_open);
+        assert_eq!(model.right_panel_tab, RightPanelTab::Artifacts);
+        model.intent(Intent::EditArtifact("new".into()));
+        assert_eq!(model.artifact_draft.as_ref().unwrap().body, "new");
+        model.intent(Intent::EditArtifact("old".into()));
+        assert_eq!(model.artifact_draft, None);
+    }
+
+    #[test]
+    fn an_edit_alone_sends_and_clears_once_accepted() {
+        let mut model = edited();
+        let submission = sent(model.intent(Intent::Send("  ".into())));
+        let edit = submission.artifact_edit.as_ref().unwrap();
+        assert_eq!(
+            (edit.id.as_str(), edit.body.as_str(), edit.revision),
+            ("doc", "new", 1)
+        );
+        assert!(model.artifact_draft.is_some());
+        model.apply(Msg::Sent(
+            submission.request_id.clone(),
+            Ok(echo(&submission)),
+        ));
+        assert_eq!(model.artifact_draft, None);
+    }
+
+    #[test]
+    fn a_failed_send_keeps_the_edit_and_retry_carries_it() {
+        let mut model = edited();
+        let submission = sent(model.intent(Intent::Send(String::new())));
+        model.apply(Msg::Sent(
+            submission.request_id.clone(),
+            Err(ApiError::Rejected(500)),
+        ));
+        assert_eq!(model.artifact_draft.as_ref().unwrap().body, "new");
+        let again = sent(model.intent(Intent::Retry(submission.request_id.clone())));
+        assert_eq!(again.artifact_edit, submission.artifact_edit);
+    }
+
+    #[test]
+    fn typing_during_a_send_survives_on_the_next_revision() {
+        let mut model = edited();
+        let submission = sent(model.intent(Intent::Send(String::new())));
+        model.intent(Intent::EditArtifact("newer".into()));
+        model.apply(Msg::Sent(
+            submission.request_id.clone(),
+            Ok(echo(&submission)),
+        ));
+        let draft = model.artifact_draft.unwrap();
+        assert_eq!((draft.body.as_str(), draft.revision), ("newer", 2));
+    }
+
+    #[test]
+    fn drafts_stay_in_their_room_and_settle_there() {
+        let mut model = edited();
+        let submission = sent(model.intent(Intent::Send(String::new())));
+        model.apply(Msg::Sent(
+            submission.request_id.clone(),
+            Err(ApiError::Rejected(500)),
+        ));
+        model.intent(Intent::SelectRoom(id("b")));
+        assert_eq!(
+            (&model.open_artifact, &model.artifact_draft),
+            (&None, &None)
+        );
+        model.intent(Intent::SelectRoom(id("a")));
+        assert_eq!(model.artifact_draft.as_ref().unwrap().body, "new");
+        model.intent(Intent::SelectRoom(id("b")));
+        model.apply(Msg::Event(ServerEvent::MessageAdded {
+            message: echo(&submission),
+        }));
+        model.intent(Intent::SelectRoom(id("a")));
+        assert_eq!(model.artifact_draft, None);
+    }
+
+    #[test]
+    fn discarding_is_confirmed_and_another_artifact_cannot_replace_a_draft() {
+        let mut model = edited();
+        model.intent(Intent::OpenArtifact("other".into()));
+        assert!(model.confirm_discard);
+        assert_eq!(model.open_artifact.as_deref(), Some("doc"));
+        model.intent(Intent::CancelDiscard);
+        model.intent(Intent::CloseArtifact);
+        assert!(model.artifact_draft.is_some());
+        assert!(model.intent(Intent::Send(String::new())).is_empty());
+        model.intent(Intent::RequestDiscard);
+        model.intent(Intent::DiscardArtifact);
+        assert_eq!((model.artifact_draft, model.confirm_discard), (None, false));
+    }
+
+    #[test]
+    fn resending_an_edit_only_message_carries_its_document() {
+        let mut model = model();
+        let mut mine = message("a", "e", "you", Some("doc"));
+        mine.body = String::new();
+        let mut reply = message("a", "f", "front_desk", None);
+        reply.failed = true;
+        model
+            .threads
+            .insert(id("a"), Thread::Ready(vec![mine, reply]));
+        let submission = sent(model.intent(Intent::ResendLast));
+        assert_eq!(submission.artifact_edit.unwrap().id, "doc");
+    }
+
+    #[test]
+    fn replies_reach_both_your_messages_and_the_front_desks() {
+        let mut model = model();
+        for target in ["u", "m"] {
+            let target = MessageId(target.into());
+            model.intent(Intent::Reply(target.clone(), None));
+            assert_eq!(model.drafts[&id("a")].reply_to, Some(target));
+        }
+    }
+}
+
+#[cfg(test)]
+mod screen_state_tests {
+    use super::*;
+
+    #[test]
+    fn settings_opens_on_the_menu_and_account_on_sign_in() {
+        let mut model = Model::default();
+        model.intent(Intent::OpenSettings);
+        assert!(model.settings_menu);
+        model.intent(Intent::SetSettingsTab(SettingsTab::Profile));
+        assert!(!model.settings_menu);
+        model.intent(Intent::ShowSettingsMenu);
+        assert!(model.settings_menu);
+        model.intent(Intent::SetCreatingAccount(true));
+        assert!(model.creating_account);
+        model.intent(Intent::OpenAccount);
+        assert!(!model.creating_account);
     }
 }

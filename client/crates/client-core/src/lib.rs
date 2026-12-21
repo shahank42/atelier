@@ -8,8 +8,9 @@ mod state;
 pub use api::{ApiError, fetch_bytes};
 pub use cloud::{CloudClient, CloudCmd, CloudMsg, Notification, Profile, Session, configured_url};
 pub use protocol::{
-    AiSettings, Author, Decision, DecisionAction, Message, MessageId, References, Room, RoomDraft,
-    RoomId, RoomStatus, ServerEvent, Subagent, SubagentId, SubagentStatus, Submission,
+    AiSettings, Artifact, ArtifactEdit, Author, Decision, DecisionAction, Message, MessageId,
+    References, Room, RoomDraft, RoomId, RoomStatus, ServerEvent, Subagent, SubagentId,
+    SubagentStatus, Submission,
 };
 pub use state::{
     Appearance, CloudState, Cmd, ConnectionState, Detent, Intent, Model, Msg, NewRoom, Page,

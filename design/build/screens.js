@@ -17,7 +17,7 @@ const ROOMS = [
 ];
 
 // ---------- primitives ----------
-const T = (content, o = {}) => ({ type: "text", name: o.name || content.slice(0, 28), content, fontFamily: "Inter", fontSize: o.s || 14, fontWeight: String(o.w || 400), fill: o.c || C.t1, lineHeight: o.lh || 1.5, ...(o.fill ? { width: "fill_container", textGrowth: "fixed-width" } : {}), ...(o.width ? { width: o.width, textGrowth: "fixed-width" } : {}), ...(o.x || {}) });
+const T = (content, o = {}) => ({ type: "text", name: o.name || content.slice(0, 28), content, fontFamily: "Inter", fontSize: o.s || 14, fontWeight: String(o.w || 400), fill: o.c || C.t1, lineHeight: o.lh || 1.5, ...(o.fill ? { width: "fill_container", textGrowth: "fixed-width" } : {}), ...(o.width ? { width: o.width, textGrowth: "fixed-width" } : {}), ...o.x });
 const F = (name, o, children = []) => ({ type: "frame", name, ...o, children: children.filter(Boolean) });
 const Row = (name, o, ch) => F(name, { layout: "horizontal", alignItems: "center", ...o }, ch);
 const Col = (name, o, ch) => F(name, { layout: "vertical", ...o }, ch);
@@ -31,7 +31,7 @@ const Spacer = () => F("spacer", { width: "fill_container", height: 1 });
 const Btn = (label, kind = "ghost", o = {}) => Row("Button " + label, {
   padding: o.pad || [8, 14], cornerRadius: 10, gap: 6, justifyContent: "center",
   fill: kind === "primary" ? C.ac : kind === "danger" ? C.rd : kind === "soft" ? C.s3 : undefined,
-  stroke: kind === "ghost" ? C.line2 : undefined, strokeWidth: kind === "ghost" ? 1 : undefined, ...(o.x || {}),
+  stroke: kind === "ghost" ? C.line2 : undefined, strokeWidth: kind === "ghost" ? 1 : undefined, ...o.x,
 }, [o.icon && I(o.icon, 14, kind === "primary" || kind === "danger" ? C.bg : C.t2), T(label, { s: o.s || 13, w: 600, c: kind === "primary" || kind === "danger" ? C.bg : C.t1 })]);
 const IconBtn = (icon, o = {}) => Row("IconButton " + icon, { width: o.size || 32, height: o.size || 32, cornerRadius: o.r || 8, justifyContent: "center", fill: o.fill }, [I(icon, o.i || 16, o.c || C.t3)]);
 const Tile = (room, size = 40, r = 10) => Row("Room tile " + room.n, { width: size, height: size, cornerRadius: r, fill: room.c, justifyContent: "center" }, [T(room.l, { s: Math.round(size * 0.42), w: 700, c: "#ffffff" })]);
@@ -59,7 +59,7 @@ const AI = (parts) => Col("Assistant message", { width: "fill_container", gap: 1
 ]);
 const Rich = (segs) => T(segs.map((x) => x[0]).join(""), { fill: true, c: "#dad7d2", lh: 1.6 });
 // Handoff: the assistant passed work to a background task. States: working, done, failed, needs.
-const Handoff = (title, state, detail) => Row("Handoff · " + state, { gap: 8, padding: [2, 0] }, [
+const Handoff = (title, state, _detail) => Row("Handoff · " + state, { gap: 8, padding: [2, 0] }, [
   I("corner-down-right", 14, C.t4),
   T(title, { s: 13, w: 500, c: C.ac }),
   Row("status", { width: 14, height: 14, justifyContent: "center" }, [state === "working" ? Spinner(12) : state === "done" ? I("check", 13, C.gn) : state === "failed" ? I("circle-alert", 13, C.rd) : I("circle-help", 13, C.am)]),
@@ -83,7 +83,6 @@ const Card = (state, o = {}) => {
 const Thinking = (label = "Thinking…") => Row("Assistant thinking", { height: 22, gap: 8 }, [Spinner(12, C.t3), T(label, { s: 13, c: C.t3 })]);
 const Streaming = (text) => T(text + " ▍", { name: "Streaming reply", fill: true, c: "#dad7d2", lh: 1.6 });
 const ReplyFailed = () => Row("Reply failed", { gap: 8, padding: [8, 12], cornerRadius: 10, fill: C.rdBg }, [I("circle-alert", 14, C.rd), T("Couldn't finish this reply.", { s: 13, c: C.rd }), T("Try again", { s: 13, w: 600, c: C.t1 })]);
-const DayLine = (label) => Row("Day divider", { width: "fill_container", gap: 12 }, [R("line", "fill_container", 1, C.line, 0), T(label, { s: 11, w: 600, c: C.t4 }), R("line", "fill_container", 1, C.line, 0)]);
 
 // ---------- composer ----------
 // Composer as in the original design: a dark tray holding an optional context line above the input pill.
@@ -133,13 +132,13 @@ const ARTS = [
   { t: "Invoice reminder draft", m: "Yesterday" },
   { t: "Weekend hike packing", m: "Mon" },
 ];
-const ArtList = (o = {}) => Col("Artifact list", { width: "fill_container", height: "fill_container", padding: [4, 8], gap: 2 }, [
-  ...(o.items || ARTS).map((a, i) => Row("Artifact row " + a.t, { width: "fill_container", padding: 10, gap: 12, cornerRadius: 10, fill: i === o.hover ? C.s2 : undefined }, [
+const ArtList = (o = {}) => Col("Artifact list", { width: "fill_container", height: "fill_container", padding: [4, 8], gap: 2 },
+  (o.items || ARTS).map((a, i) => Row("Artifact row " + a.t, { width: "fill_container", padding: 10, gap: 12, cornerRadius: 10, fill: i === o.hover ? C.s2 : undefined }, [
     Row("Doc icon", { width: 34, height: 34, cornerRadius: 8, fill: C.acBg, justifyContent: "center" }, [a.busy ? Spinner(14, C.ac) : I("file-text", 16, C.ac)]),
     Col("Text", { width: "fill_container", gap: 2 }, [T(a.t, { s: 14, w: 600 }), T(a.busy ? "Writing…" : a.m, { s: 12, c: a.busy ? C.am : a.edited ? C.am : C.t3 })]),
     a.edited ? F("edited dot", { width: 7, height: 7, cornerRadius: 99, fill: C.am }) : null,
   ])),
-]);
+);
 const DOC = {
   intro: "Three dinners for this week, ₹1,320 in total, under your ₹1,500 budget. Each serves two with leftovers for lunch.",
   rows: [["Mon", "Chana masala with jeera rice", "₹420"], ["Wed", "Paneer bhurji wraps", "₹510"], ["Fri", "Vegetable khichdi with curd", "₹390"]],
@@ -180,7 +179,7 @@ const DocView = (mode = "view", o = {}) => {
   else body.push(
     F("gap", { width: 1, height: 4 }),
     T("Shopping list", { name: "## Heading 2", s: 16, w: 700, fill: true }),
-    Col("Checklist", { width: "fill_container", gap: 4 }, DOC.shop.map((s, i) => {
+    Col("Checklist", { width: "fill_container", gap: 4 }, DOC.shop.map((s) => {
       const tofu = s.startsWith("Paneer") && changed;
       return Row("- [ ] item", { width: "fill_container", gap: 10, padding: [4, 6], ...mark(tofu) }, [Row("box", { width: 16, height: 16, cornerRadius: 5, stroke: C.t4, strokeWidth: 1.5 }, []), T(tofu ? "Firm tofu, 400 g" : s, { s: 14, c: MD.p })]);
     })),

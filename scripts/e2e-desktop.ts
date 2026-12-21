@@ -59,6 +59,7 @@ try {
     const email = crypto.randomUUID() + "@example.com";
     for (const create of [true, false]) {
       const events = [
+        ...(create ? [tap(0.05, "account-to-create")] : []),
         tap(0.1, "account-email"),
         type(0.2, email),
         tap(0.4, "account-password"),
@@ -68,10 +69,25 @@ try {
       if (create) events.push(tap(2, "empty-new-room"));
       events.push(tap(9, "composer"), tap(12, "thread-column"));
       const tree = capture(create ? "first-device" : "second-device", [], events);
-      assert(tree.includes("What would you like to use this room for?"));
+      assert(tree.includes("What should this room be for?"));
       assert(!tree.includes(password));
     }
   } else {
+    const desktop = ["--scene", "ready", "--size", "1440x900"];
+    const edit = [
+      tap(0.2, "artifact-done"),
+      tap(1, "artifact-editor"),
+      type(1.4, "Extra lemon"),
+      { t: 2, type: "key", name: "Escape" },
+    ];
+    const discard = capture("edit-document", desktop, edit);
+    assert(discard.includes("Changes in") && discard.includes("discard-confirm"));
+    const restored = capture("discard-document", desktop, [...edit, tap(3, "discard-confirm")]);
+    assert(restored.includes("artifact-editor") && !restored.includes("Extra lemon"));
+    const drawer = capture("phone-document", ["--scene", "ready", "--size", "390x844"], [
+      tap(0.2, "artifact-done"),
+    ]);
+    assert(drawer.includes("artifact-editor"));
     const email = "sam+mobile@example.com";
     const compact = capture(
       "account-keyboard",

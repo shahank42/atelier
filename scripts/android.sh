@@ -11,10 +11,12 @@ if command -v mise >/dev/null; then
   export JAVA_HOME="${JAVA_HOME:-$(mise where java)}"
 fi
 
+: "${CONVEX_URL:?Set CONVEX_URL}"
 cd "$(dirname "$0")/../client/apps/android"
-if [ "${1:-}" = build ]; then
-  exec rune android build --abi arm64-v8a
-fi
-# The phone reaches the server on this computer through the USB cable.
-adb reverse tcp:4319 tcp:4319
-exec rune android run --abi arm64-v8a
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+sed -e 's/dev\.atelier\.app/dev.atelier.app.dev/g' -e 's/android:label="Atelier"/android:label="Atelier Dev"/' \
+  AndroidManifest.xml > "$work/AndroidManifest.xml"
+command=run
+if [ "${1:-}" = build ]; then command=build; fi
+rune android "$command" --abi arm64-v8a --android-manifest "$work/AndroidManifest.xml"

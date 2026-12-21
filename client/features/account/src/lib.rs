@@ -1,14 +1,13 @@
 #![forbid(unsafe_code)]
 
-use client_core::{CloudState, Intent, Model, SizeClass, Target};
+use client_core::{CloudState, Intent, Model, SizeClass};
 use rune::{El, TextEdit, col, row};
 use ui::{
-    Action, ButtonKind, Draft, Host, NavRow, Status, Theme, Tone, body, button, card, error_line,
-    form_field, icon_button, icons, label, nav_row, panel, panel_header, password_field, space,
-    status, title,
+    Action, ButtonKind, Draft, Host, Theme, Tone, body, button, card, error_line, form_field,
+    icon_button, icons, label, panel, panel_header, password_field, space, title,
 };
 
-/// The Atelier Cloud page: sign in, this account's computers and notifications.
+/// The Atelier Cloud page: sign in, account and notifications.
 /// The email and password fields are the host's drafts, passed in like the composer.
 pub fn page<H: Host>(
     t: &Theme,
@@ -41,10 +40,10 @@ pub fn page<H: Host>(
     let content = match &model.cloud {
         CloudState::Unavailable => card(
             t,
-            "This computer",
+            "Atelier Cloud",
             body(
                 t,
-                "Atelier Cloud is not set up on this computer. Everything here works without it.",
+                "Atelier Cloud is not set up on this device.",
                 Tone::Muted,
             ),
         ),
@@ -81,7 +80,7 @@ fn signed_out<H: Host>(t: &Theme, model: &Model, email: &TextEdit, password: &Te
         .gap(space::SM)
         .child(body(
             t,
-            "Sign in to reach your other computers from this one.",
+            "Sign in to see your rooms on any device.",
             Tone::Muted,
         ))
         .child(label(t, "Email", Tone::Muted))
@@ -138,48 +137,6 @@ fn signed_out<H: Host>(t: &Theme, model: &Model, email: &TextEdit, password: &Te
 }
 
 fn signed_in<H: Host>(t: &Theme, model: &Model, email: &str) -> El {
-    let mut rows = vec![nav_row::<H>(
-        t,
-        NavRow {
-            key: "account-this-computer".to_owned(),
-            icon: None,
-            name: "This computer",
-            selected: model.target == Target::ThisComputer,
-            compact: false,
-            trailing: None,
-            action: Action::Dispatch(Intent::SwitchTarget(Target::ThisComputer)),
-        },
-    )];
-    for computer in &model.computers {
-        let target = Target::Remote {
-            node_id: computer.id.clone(),
-        };
-        let mut badges = row().gap(space::SM).center_y().child(status(
-            t,
-            if computer.online {
-                Status::Online
-            } else {
-                Status::Offline
-            },
-        ));
-        if computer.active_tasks > 0 {
-            badges = badges.child(status(t, Status::Working));
-        }
-        rows.push(nav_row::<H>(
-            t,
-            NavRow {
-                key: format!("account-computer-{}", computer.id),
-                icon: None,
-                name: &computer.name,
-                selected: model.target == target,
-                compact: false,
-                trailing: Some(badges),
-                action: Action::Dispatch(Intent::SwitchTarget(target)),
-            },
-        ));
-    }
-    let computers = card(t, "Your computers", col().w_full().gap(2.0).children(rows));
-
     let notes: Vec<El> = if model.notifications.is_empty() {
         vec![body(t, "No notifications yet", Tone::Faint)]
     } else {
@@ -228,6 +185,5 @@ fn signed_in<H: Host>(t: &Theme, model: &Model, email: &str) -> El {
         .w_full()
         .gap(space::LG)
         .child(account)
-        .child(computers)
         .child(notifications)
 }

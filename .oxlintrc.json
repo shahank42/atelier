@@ -9,15 +9,9 @@
     "no-underscore-dangle": [
       "error",
       {
-        "allow": [
-          "_tag",
-          "_id"
-        ]
+        "allow": ["_tag", "_id", "_creationTime"]
       }
     ]
   },
-  "ignorePatterns": [
-    "client/**",
-    "node_modules/**"
-  ]
+  "ignorePatterns": ["client/**", "node_modules/**"]
 }

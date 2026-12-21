@@ -9,9 +9,13 @@
  */
 
 import type * as auth from "../auth.js";
+import type * as frontDesk from "../frontDesk.js";
 import type * as http from "../http.js";
-import type * as nodes from "../nodes.js";
+import type * as lifecycle from "../lifecycle.js";
+import type * as limits from "../limits.js";
 import type * as notifications from "../notifications.js";
+import type * as profile from "../profile.js";
+import type * as threads from "../threads.js";
 
 import type {
   ApiFromModules,
@@ -21,9 +25,13 @@ import type {
 
 declare const fullApi: ApiFromModules<{
   auth: typeof auth;
+  frontDesk: typeof frontDesk;
   http: typeof http;
-  nodes: typeof nodes;
+  lifecycle: typeof lifecycle;
+  limits: typeof limits;
   notifications: typeof notifications;
+  profile: typeof profile;
+  threads: typeof threads;
 }>;
 
 /**
@@ -52,4 +60,8 @@ export declare const internal: FilterApi<
   FunctionReference<any, "internal">
 >;
 
-export declare const components: {};
+export declare const components: {
+  stateMachines: import("@convex-dev/state-machines/_generated/component.js").ComponentApi<"stateMachines">;
+  workflow: import("@convex-dev/workflow/_generated/component.js").ComponentApi<"workflow">;
+  rateLimiter: import("@convex-dev/rate-limiter/_generated/component.js").ComponentApi<"rateLimiter">;
+};

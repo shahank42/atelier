@@ -1,4 +1,4 @@
-//! Atelier Cloud: sign-in, this account's computers and notifications, and tunnels to them.
+//! Authenticated Atelier threads, profile and notifications.
 //! Convex's client runs on its own thread with a small tokio runtime; results reach the app as `Msg`s.
 
 use std::collections::BTreeMap;
@@ -6,7 +6,6 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, SystemTime};
 
 use convex::{
     AuthTokenFetcher, AuthenticationToken, ConvexClient, FunctionResult, QuerySubscription, Value,
@@ -16,18 +15,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
-use crate::api::{Api, ApiError};
 use crate::state::Msg;
+use crate::{ApiError, Cmd, ServerEvent};
 
 const UNREACHABLE: &str = "Couldn't reach Atelier Cloud.";
 const SIGN_IN_FAILED: &str = "Couldn't sign in. Check your email and password.";
-const CONNECT_FAILED: &str = "Couldn't open that computer.";
-const LINK_FAILED: &str = "Couldn't make this computer available from your other devices.";
-const UNLINK_FAILED: &str = "Couldn't take this computer off your other devices.";
-/// A connect token lives five minutes; a new one is asked for after four.
-const REFRESH_AFTER: Duration = Duration::from_secs(4 * 60);
-const REFRESH_TICK: Duration = Duration::from_secs(30);
-
 /// What the app keeps so it can sign back in on the next launch.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Session {
@@ -35,20 +27,11 @@ pub struct Session {
     pub refresh_token: String,
 }
 
-/// The signed-in user's profile (display name and profile picture URL), synced with Convex and
-/// cached locally in preferences so it works offline too.
+/// The signed-in user’s current profile from Convex.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Profile {
     pub name: String,
     pub avatar_url: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Computer {
-    pub id: String,
-    pub name: String,
-    pub online: bool,
-    pub active_tasks: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -59,15 +42,9 @@ pub struct Notification {
     pub unread: bool,
 }
 
-/// Where a computer's app is reached: its tunnel address and the short-lived token that opens it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Link {
-    pub base: String,
-    pub token: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum CloudCmd {
+    Workspace(Box<Cmd>),
     SignIn {
         email: String,
         password: String,
@@ -75,10 +52,6 @@ pub enum CloudCmd {
     },
     Restore(Session),
     SignOut,
-    ConnectTo(String),
-    /// Keeps the connect token of the remote computer on screen fresh: its node id and generation.
-    /// `None` when this computer is on screen, which needs no token.
-    KeepFresh(Option<(String, u64)>),
     /// Updates the signed-in user's display name and profile picture URL in Convex.
     UpdateProfile {
         name: String,
@@ -86,8 +59,9 @@ pub enum CloudCmd {
     },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum CloudMsg {
+    Workspace(Box<Msg>),
     SignedIn(Session),
     SignInFailed(String),
     /// The saved session was refused; it is forgotten.
@@ -96,29 +70,17 @@ pub enum CloudMsg {
     Renewed(String),
     /// Renewing the session was refused; the user must sign in again.
     SessionExpired,
-    Computers(Vec<Computer>),
     Notifications(Vec<Notification>),
     Profile(Profile),
-    Connected {
-        node_id: String,
-        link: Link,
-    },
-    /// A new connect token for the computer shown in that generation.
-    Refreshed {
-        generation: u64,
-        link: Link,
-    },
     /// A problem to show as a notice; nothing else changes.
     Problem(String),
 }
 
-/// The cloud address from the build or the run environment (`ATELIER_CLOUD_URL` or `CONVEX_URL`).
-/// Without one, the app is only this computer.
+/// The cloud address from the build or the run environment (`CONVEX_URL`).
 pub fn configured_url() -> Option<String> {
-    std::env::var("ATELIER_CLOUD_URL")
+    std::env::var("CONVEX_URL")
         .ok()
-        .or_else(|| std::env::var("CONVEX_URL").ok())
-        .or_else(|| option_env!("ATELIER_CLOUD_URL").map(str::to_owned))
+        .or_else(|| option_env!("CONVEX_URL").map(str::to_owned))
         .map(|url| url.trim().to_owned())
         .filter(|url| !url.is_empty())
 }
@@ -129,13 +91,7 @@ pub struct CloudClient {
 
 impl CloudClient {
     /// Starts the worker only when an address is configured. It opens no connection until its first command.
-    /// `local` is this computer's app, which is told when the account signs in or out.
-    pub fn new(
-        url: Option<String>,
-        local: String,
-        outbox: Sender<Msg>,
-        wake: impl Fn() + Send + 'static,
-    ) -> Self {
+    pub fn new(url: Option<String>, outbox: Sender<Msg>, wake: impl Fn() + Send + 'static) -> Self {
         let Some(url) = url else {
             return Self { commands: None };
         };
@@ -150,7 +106,7 @@ impl CloudClient {
                 .enable_all()
                 .build()
             {
-                Ok(runtime) => runtime.block_on(Worker::run(url, local, inbox, Box::new(deliver))),
+                Ok(runtime) => runtime.block_on(Worker::run(url, inbox, Box::new(deliver))),
                 Err(_) => deliver(CloudMsg::Problem(UNREACHABLE.to_owned())),
             }
         });
@@ -171,18 +127,15 @@ type Deliver = Box<dyn Fn(CloudMsg) + Send>;
 
 struct Worker {
     url: String,
-    /// This computer's app, for the link and unlink calls.
-    local: Api,
+    rooms: Option<QuerySubscription>,
+    tasks: Option<(crate::RoomId, QuerySubscription)>,
+    last_rooms: Option<Value>,
     client: Option<ConvexClient>,
-    computers: Option<QuerySubscription>,
     notifications: Option<QuerySubscription>,
     profile: Option<QuerySubscription>,
-    /// The remote computer whose connect token is kept fresh, and its generation.
-    keep: Option<(String, u64)>,
-    /// When the connect token on screen was minted.
-    minted: SystemTime,
+    settings: Option<QuerySubscription>,
     /// Where token renewals report back, so the state can keep the refresh token and sign out on failure.
-    renewals: UnboundedSender<Renewal>,
+    renewals: UnboundedReceiver<Renewal>,
     deliver: Deliver,
 }
 
@@ -199,83 +152,46 @@ enum Renewal {
 }
 
 impl Worker {
-    async fn run(
-        url: String,
-        local: String,
-        mut inbox: UnboundedReceiver<CloudCmd>,
-        deliver: Deliver,
-    ) {
-        let (renewals, mut renewal_inbox) = unbounded_channel();
+    async fn run(url: String, mut inbox: UnboundedReceiver<CloudCmd>, deliver: Deliver) {
         let mut worker = Worker {
             url,
-            local: Api::new(local),
+            rooms: None,
+            tasks: None,
+            last_rooms: None,
             client: None,
-            computers: None,
             notifications: None,
             profile: None,
-            keep: None,
-            minted: SystemTime::now(),
-            renewals,
+            settings: None,
+            renewals: unbounded_channel().1,
             deliver,
         };
-        let mut ticks = tokio::time::interval(REFRESH_TICK);
         loop {
             tokio::select! {
                 command = inbox.recv() => match command {
                     Some(command) => worker.handle(command).await,
                     None => return,
                 },
-                Some(result) = next_result(&mut worker.computers) => worker.on_computers(result),
+                Some(result) = next_result(&mut worker.rooms) => {
+                    // Other subscriptions can re-emit this snapshot. Reloading it would issue more queries.
+                    if let FunctionResult::Value(value)=&result {
+                        if worker.last_rooms.as_ref()==Some(value){continue;}
+                        worker.last_rooms=Some(value.clone());
+                    }
+                    if let Ok(rooms)=decode(result) {
+                        (worker.deliver)(CloudMsg::Workspace(Box::new(Msg::Event(ServerEvent::Connected{rooms}))));
+                    } else { (worker.deliver)(CloudMsg::Problem("Couldn’t load your rooms.".into())); }
+                },
+                Some((room,result)) = async {
+                    match &mut worker.tasks {
+                        Some((room, stream)) => stream.next().await.map(|value| (room.clone(), value)),
+                        None => std::future::pending().await,
+                    }
+                } => (worker.deliver)(CloudMsg::Workspace(Box::new(Msg::SubagentsLoaded(room,decode(result))))),
                 Some(result) = next_result(&mut worker.notifications) => worker.on_notifications(result),
+                Some(result) = next_result(&mut worker.settings) => (worker.deliver)(CloudMsg::Workspace(Box::new(Msg::AiSettingsLoaded(decode(result))))),
                 Some(result) = next_result(&mut worker.profile) => worker.on_profile(result),
-                Some(renewal) = renewal_inbox.recv() => worker.on_renewal(renewal),
-                _ = ticks.tick() => worker.keep_fresh().await,
+                Some(renewal) = worker.renewals.recv() => worker.on_renewal(renewal),
             }
-        }
-    }
-
-    /// Mints a new connect token for the remote computer on screen once the last one is four minutes old.
-    /// A failure is retried on the next tick and shows nothing; the old token still works for a while.
-    async fn keep_fresh(&mut self) {
-        let Some((node_id, generation)) = self.keep.clone() else {
-            return;
-        };
-        // A clock that jumped back counts as due, so the token is renewed rather than left to expire.
-        if self.minted.elapsed().is_ok_and(|age| age < REFRESH_AFTER) {
-            return;
-        }
-        if let Some((base, token)) = self.connect_token(&node_id).await {
-            self.minted = SystemTime::now();
-            (self.deliver)(CloudMsg::Refreshed {
-                generation,
-                link: Link { base, token },
-            });
-        }
-    }
-
-    /// Runs one call to this computer's app off the worker, so the cloud keeps answering while it waits.
-    async fn call_local(
-        &self,
-        call: impl FnOnce(&Api) -> Result<(), ApiError> + Send + 'static,
-    ) -> bool {
-        let api = self.local.clone();
-        matches!(
-            tokio::task::spawn_blocking(move || call(&api)).await,
-            Ok(Ok(()))
-        )
-    }
-
-    /// Runs after sign-in is reported, so a slow link never holds up the sign-in screen.
-    async fn link(&self, token: Option<String>) {
-        let Some(token) = token else {
-            return;
-        };
-        let cloud = self.url.clone();
-        if !self
-            .call_local(move |api| api.link_cloud(&cloud, &token))
-            .await
-        {
-            (self.deliver)(CloudMsg::Problem(LINK_FAILED.to_owned()));
         }
     }
 
@@ -299,7 +215,7 @@ impl Worker {
                     "params": { "email": email, "password": password, "flow": flow },
                 });
                 let result = self.authenticate(args).await;
-                let token = result.as_ref().ok().map(|tokens| tokens.token.clone());
+
                 let msg = match result {
                     Ok(tokens) => CloudMsg::SignedIn(Session {
                         email,
@@ -309,12 +225,11 @@ impl Worker {
                     Err(Failure::Refused) => CloudMsg::SignInFailed(SIGN_IN_FAILED.to_owned()),
                 };
                 (self.deliver)(msg);
-                self.link(token).await;
             }
             CloudCmd::Restore(session) => {
                 let args = json!({ "refreshToken": session.refresh_token });
                 let result = self.authenticate(args).await;
-                let token = result.as_ref().ok().map(|tokens| tokens.token.clone());
+
                 let msg = match result {
                     Ok(tokens) => CloudMsg::SignedIn(Session {
                         email: session.email,
@@ -324,43 +239,64 @@ impl Worker {
                     Err(Failure::Refused) => CloudMsg::RestoreFailed,
                 };
                 (self.deliver)(msg);
-                self.link(token).await;
             }
             CloudCmd::SignOut => {
                 // Dropping the subscriptions stops them; the fetcher goes with the client's auth.
-                self.computers = None;
                 self.notifications = None;
                 self.profile = None;
-                self.keep = None;
+                self.settings = None;
                 if let Some(client) = &mut self.client {
+                    let _ = client.action("auth:signOut", BTreeMap::new()).await;
                     client.set_auth_callback(None).await;
                 }
-                if !self.call_local(|api| api.unlink_cloud()).await {
-                    (self.deliver)(CloudMsg::Problem(UNLINK_FAILED.to_owned()));
+                self.client = None;
+                self.renewals.close();
+                self.rooms = None;
+                self.tasks = None;
+                self.last_rooms = None;
+            }
+            CloudCmd::Workspace(cmd) => {
+                if let Some(client) = self.client.as_mut()
+                    && self.rooms.is_some()
+                {
+                    let msg = match *cmd {
+                        Cmd::LoadSubagents(id) => {
+                            self.tasks = None;
+                            match client
+                                .subscribe("threads:tasks", to_args(json!({"roomId":id})))
+                                .await
+                            {
+                                Ok(stream) => {
+                                    self.tasks = Some((id, stream));
+                                    None
+                                }
+                                Err(err) => Some(Msg::SubagentsLoaded(
+                                    id,
+                                    Err(ApiError::Unreachable(err.to_string())),
+                                )),
+                            }
+                        }
+                        cmd => workspace(client, cmd).await,
+                    };
+                    if let Some(msg) = msg {
+                        (self.deliver)(CloudMsg::Workspace(Box::new(msg)));
+                    }
                 }
             }
-            CloudCmd::KeepFresh(target) => {
-                self.keep = target;
-                self.minted = SystemTime::now();
-            }
-            CloudCmd::ConnectTo(node_id) => {
-                let msg = match self.connect_token(&node_id).await {
-                    Some((base, token)) => CloudMsg::Connected {
-                        node_id,
-                        link: Link { base, token },
-                    },
-                    None => CloudMsg::Problem(CONNECT_FAILED.to_owned()),
-                };
-                (self.deliver)(msg);
-            }
             CloudCmd::UpdateProfile { name, avatar_url } => {
-                if let Ok(client) = self.client().await {
-                    let _ = client
-                        .mutation(
-                            "profile:update",
-                            to_args(json!({ "name": name, "image": avatar_url })),
-                        )
-                        .await;
+                if let Some(client) = self.client.as_mut()
+                    && self.profile.is_some()
+                    && !matches!(
+                        client
+                            .mutation(
+                                "profile:update",
+                                to_args(json!({ "name": name, "image": avatar_url }))
+                            )
+                            .await,
+                        Ok(FunctionResult::Value(_))
+                    )
+                {
+                    (self.deliver)(CloudMsg::Problem("Couldn’t save your profile.".into()));
                 }
             }
         }
@@ -380,7 +316,7 @@ impl Worker {
 
     /// Runs `auth:signIn`, sets the token fetcher on the client and starts the lists.
     async fn authenticate(&mut self, args: Json) -> Result<Tokens, Failure> {
-        let renewals = self.renewals.clone();
+        let (renewals, inbox) = unbounded_channel();
         let url = self.url.clone();
         let client = self.client().await?;
         let tokens = exchange(client, args).await?;
@@ -388,56 +324,29 @@ impl Worker {
         client
             .set_auth_callback(Some(renewer(url, tokens.clone(), renewals)))
             .await;
-        let computers = client
-            .subscribe("nodes:list", BTreeMap::new())
+        let rooms = client
+            .subscribe("threads:list", BTreeMap::new())
             .await
             .map_err(|_| Failure::Unreachable)?;
         let notifications = client
             .subscribe("notifications:list", BTreeMap::new())
             .await
             .map_err(|_| Failure::Unreachable)?;
-        self.profile = client.subscribe("profile:get", BTreeMap::new()).await.ok();
-        self.computers = Some(computers);
+        let profile = client
+            .subscribe("profile:get", BTreeMap::new())
+            .await
+            .map_err(|_| Failure::Unreachable)?;
+        self.settings = Some(
+            client
+                .subscribe("threads:settings", BTreeMap::new())
+                .await
+                .map_err(|_| Failure::Unreachable)?,
+        );
+        self.profile = Some(profile);
+        self.renewals = inbox;
+        self.rooms = Some(rooms);
         self.notifications = Some(notifications);
         Ok(tokens)
-    }
-
-    async fn connect_token(&mut self, node_id: &str) -> Option<(String, String)> {
-        let client = self.client().await.ok()?;
-        let reply = client
-            .mutation(
-                "nodes:issueConnectToken",
-                to_args(json!({ "nodeId": node_id })),
-            )
-            .await
-            .ok()?;
-        let token: ConnectReply = serde_json::from_value(value_of(reply)?).ok()?;
-        Some((token.tunnel_url, token.connect_token))
-    }
-
-    fn on_computers(&self, result: FunctionResult) {
-        let Some(json) = value_of(result) else {
-            (self.deliver)(CloudMsg::Problem(
-                "Couldn't load your computers.".to_owned(),
-            ));
-            return;
-        };
-        match serde_json::from_value::<Vec<WireNode>>(json) {
-            Ok(nodes) => (self.deliver)(CloudMsg::Computers(
-                nodes
-                    .into_iter()
-                    .map(|node| Computer {
-                        id: node.id,
-                        name: node.name,
-                        online: node.status == "online",
-                        active_tasks: node.active_tasks_count as u32,
-                    })
-                    .collect(),
-            )),
-            Err(_) => (self.deliver)(CloudMsg::Problem(
-                "Couldn't load your computers.".to_owned(),
-            )),
-        }
     }
 
     fn on_notifications(&self, result: FunctionResult) {
@@ -539,6 +448,78 @@ fn lock<T>(held: &Mutex<T>) -> MutexGuard<'_, T> {
     held.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+fn decode<T: serde::de::DeserializeOwned>(result: FunctionResult) -> Result<T, ApiError> {
+    let mut value = value_of(result).ok_or(ApiError::Rejected(400))?;
+    // Convex numbers arrive as doubles, even for millisecond timestamps.
+    for row in match &mut value {
+        Json::Array(rows) => rows.as_mut_slice(),
+        row => std::slice::from_mut(row),
+    } {
+        for key in ["createdAt", "updatedAt", "revision"] {
+            if let Some(n) = row.get(key).and_then(Json::as_f64)
+                && n.fract() == 0.0
+            {
+                row[key] = json!(n as i64);
+            }
+        }
+    }
+    serde_json::from_value(value).map_err(|e| ApiError::Malformed(e.to_string()))
+}
+
+async fn workspace(client: &mut ConvexClient, cmd: Cmd) -> Option<Msg> {
+    macro_rules! call {
+        ($kind:ident,$path:literal,$args:expr) => {
+            client
+                .$kind($path, to_args($args))
+                .await
+                .map_err(|e| ApiError::Unreachable(e.to_string()))
+                .and_then(decode)
+        };
+    }
+    Some(match cmd {
+        Cmd::LoadThread(id) => Msg::ThreadLoaded(
+            id.clone(),
+            call!(query, "threads:messages", json!({"roomId":id})),
+        ),
+        Cmd::SaveAiSettings {
+            api_key,
+            clear_api_key,
+            model,
+        } => Msg::AiSettingsSaved(call!(
+            action,
+            "frontDesk:configure",
+            json!({"apiKey":api_key,"clear":clear_api_key,"model":model})
+        )),
+        Cmd::DraftRoom(idea) => {
+            Msg::RoomDrafted(call!(action, "frontDesk:draft", json!({"idea":idea})))
+        }
+        Cmd::CreateRoom { name, purpose } => Msg::RoomCreated(call!(
+            mutation,
+            "threads:create",
+            json!({"name":name,"purpose":purpose})
+        )),
+        Cmd::CreateOnboardingRoom => Msg::RoomCreated(call!(mutation, "threads:create", json!({}))),
+        Cmd::Send(id, submission) => Msg::Sent(
+            submission.request_id.clone(),
+            call!(
+                mutation,
+                "threads:send",
+                json!({"roomId":id,"body":submission.body,"requestId":submission.request_id,"references":submission.references,"decision":submission.decision})
+            ),
+        ),
+        Cmd::PinRoom(id, pinned) => Msg::RoomPinned(call!(
+            mutation,
+            "threads:pin",
+            json!({"roomId":id,"pinned":pinned})
+        )),
+        Cmd::DeleteRoom(id) => Msg::RoomDeleted(
+            id.clone(),
+            call!(mutation, "threads:remove", json!({"roomId":id})),
+        ),
+        _ => return None,
+    })
+}
+
 fn value_of(result: FunctionResult) -> Option<Json> {
     match result {
         FunctionResult::Value(value) => Some(Json::from(value)),
@@ -568,24 +549,6 @@ struct Tokens {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct ConnectReply {
-    tunnel_url: String,
-    connect_token: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct WireNode {
-    #[serde(rename = "_id")]
-    id: String,
-    name: String,
-    status: String,
-    /// Convex numbers are floats on the wire.
-    active_tasks_count: f64,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct WireNotification {
     #[serde(rename = "_id")]
     id: String,
@@ -608,12 +571,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reads_a_computer_as_the_subscription_delivers_it() {
-        // Convex numbers are 64-bit floats, so a count of two arrives as 2.0.
-        let row =
-            json!({ "_id": "n1", "name": "Node 1", "status": "online", "activeTasksCount": 2.0 });
-        let row = Json::from(Value::try_from(row).unwrap());
-        let node: WireNode = serde_json::from_value(row).unwrap();
-        assert_eq!(node.name, "Node 1");
+    fn reads_convex_room_timestamps() {
+        let rows =
+            json!([{"id":"room","name":"Plans","status":"working","createdAt":1700000000000.0}]);
+        let rooms: Vec<crate::Room> =
+            decode(FunctionResult::Value(Value::try_from(rows).unwrap())).unwrap();
+        assert_eq!(rooms[0].created_at, 1700000000000);
     }
 }

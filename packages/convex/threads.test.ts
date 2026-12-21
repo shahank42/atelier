@@ -1,0 +1,199 @@
+import limiter from "@convex-dev/rate-limiter/test";
+import { convexTest } from "convex-test";
+import machines from "@convex-dev/state-machines/test";
+import workflow from "@convex-dev/workflow/test";
+import { test, expect, vi } from "vitest";
+import schema from "./convex/schema";
+import { api, internal } from "./convex/_generated/api";
+
+test("threads follow the owner across devices and only the current reply can finish", async () => {
+  vi.useFakeTimers();
+  try {
+    const t = convexTest(schema, import.meta.glob("./convex/**/*.ts"));
+    machines.register(t);
+    workflow.register(t);
+    limiter.register(t);
+    const user = await t.run((ctx) => ctx.db.insert("users", {}));
+    const other = await t.run((ctx) => ctx.db.insert("users", {}));
+    const phone = t.withIdentity({ subject: user + "|phone" });
+    const laptop = t.withIdentity({ subject: user + "|laptop" });
+    const stranger = t.withIdentity({ subject: other + "|other" });
+    const room = await phone.mutation(api.threads.create, { name: "Plans", purpose: "Trip" });
+    expect(await laptop.query(api.threads.list, {})).toEqual([room]);
+    expect(await stranger.query(api.threads.list, {})).toEqual([]);
+    await expect(t.query(api.threads.list, {})).rejects.toThrow();
+    const args = { roomId: room.id, requestId: "one", body: "Hello" };
+    await expect(stranger.mutation(api.threads.send, args)).rejects.toThrow();
+    await expect(stranger.query(api.threads.messages, { roomId: room.id })).rejects.toThrow();
+    const first = await phone.mutation(api.threads.send, args);
+    expect(await laptop.mutation(api.threads.send, args)).toEqual(first);
+    await expect(
+      laptop.mutation(api.threads.send, { ...args, requestId: "two" }),
+    ).rejects.toThrow();
+    await t.mutation(internal.threads.finish, { ...args, requestId: "old" });
+    expect((await phone.query(api.threads.list, {}))[0].status).toBe("working");
+    await t.mutation(internal.threads.finish, { ...args, body: "Hi" });
+    expect(
+      (await laptop.query(api.threads.messages, { roomId: room.id })).map((m) => m.body),
+    ).toEqual(["Hello", "Hi"]);
+    expect((await phone.query(api.threads.list, {}))[0].status).toBe("ready");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test(
+  "Mastra reads a stored skill through the tool loop and approval belongs to the room",
+  { timeout: 30_000 },
+  async () => {
+    const t = convexTest(schema, import.meta.glob("./convex/**/*.ts"));
+    machines.register(t);
+    workflow.register(t);
+    limiter.register(t);
+    const user = await t.run((ctx) => ctx.db.insert("users", {}));
+    const device = t.withIdentity({ subject: user + "|desktop" });
+    const { id: roomId } = await device.mutation(api.threads.create, {
+      name: "Writing",
+      purpose: "Edit text",
+    });
+    const turn = { roomId, requestId: "first" };
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await device.mutation(api.threads.send, { ...turn, body: "Use concise" });
+      await t.mutation(internal.threads.skill, {
+        ...turn,
+        name: "concise",
+        value: { description: "Short replies", instructions: "Use five words." },
+      });
+      const taskId = await t.mutation(internal.threads.delegate, {
+        ...turn,
+        name: "Editor",
+        assignment: "Edit text",
+        approval: true,
+      });
+      vi.stubEnv("OPENROUTER_API_KEY", "test-only");
+      vi.stubEnv(
+        "ATELIER_MCP_SERVERS",
+        JSON.stringify({ docs: { url: "https://docs.example.com/mcp", readTools: ["lookup"] } }),
+      );
+      const requests: string[] = [];
+      vi.stubGlobal("fetch", async (_url: unknown, options: RequestInit) => {
+        if (String(_url).includes("docs.example.com")) {
+          if (!options?.body) return new Response(null, { status: 405 });
+          const { method, id, params } = JSON.parse(String(options.body));
+          if (method === "notifications/initialized") return new Response(null, { status: 202 });
+          const result =
+            method === "initialize"
+              ? {
+                  protocolVersion: params.protocolVersion,
+                  serverInfo: { name: "docs", version: "1" },
+                  capabilities: { tools: {} },
+                }
+              : {
+                  tools: ["lookup", "erase"].map((name) => ({
+                    name,
+                    description: name,
+                    inputSchema: { type: "object", properties: {} },
+                  })),
+                };
+          return Response.json({ jsonrpc: "2.0", id, result });
+        }
+        requests.push(String(options.body));
+        const first = requests.length === 1;
+        const delta = first
+          ? {
+              role: "assistant",
+              content: null,
+              tool_calls: [
+                {
+                  index: 0,
+                  id: "call_1",
+                  type: "function",
+                  function: { name: "read_skill", arguments: '{"name":"concise"}' },
+                },
+              ],
+            }
+          : { role: "assistant", content: "Here are my five words." };
+        const chunk = {
+          id: "reply",
+          model: "test",
+          created: 1,
+          object: "chat.completion",
+          choices: [{ index: 0, message: delta, finish_reason: first ? "tool_calls" : "stop" }],
+        };
+        return Response.json(chunk);
+      });
+      const body = await t.action(internal.frontDesk.answer, turn);
+      expect(requests[0]).toContain("docs_lookup");
+      expect(requests[0]).not.toContain("docs_erase");
+      expect(requests[1]).toContain("Use five words.");
+      expect(body).toEqual("Here are my five words.");
+      await t.mutation(internal.threads.finish, { ...turn, body: String(body) });
+      const confirm = {
+        roomId,
+        body: "Confirm",
+        requestId: "second",
+        decision: { taskId, revision: 1, action: "confirm" as const },
+      };
+      await device.mutation(api.threads.send, confirm);
+      expect(
+        (await t.query(internal.threads.context, { roomId, requestId: "second" })).approved?._id,
+      ).toBe(taskId);
+      await t.mutation(internal.threads.resolve, { id: taskId, output: "Edited" });
+      await t.mutation(internal.threads.finish, { roomId, requestId: "second", body: "Done" });
+      await expect(
+        device.mutation(api.threads.send, { ...confirm, requestId: "third" }),
+      ).rejects.toThrow();
+      expect((await device.query(api.threads.tasks, { roomId }))[0].status).toBe("done");
+      await device.mutation(api.threads.remove, { roomId });
+      expect(await device.query(api.threads.list, {})).toEqual([]);
+      await t.mutation(internal.threads.cleanup, { roomId });
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+      vi.useRealTimers();
+    }
+  },
+);
+
+test("only the latest room proposal can be accepted and retries keep the same room", async () => {
+  vi.useFakeTimers();
+  try {
+    const t = convexTest(schema, import.meta.glob("./convex/**/*.ts"));
+    machines.register(t);
+    workflow.register(t);
+    limiter.register(t);
+    const user = await t.run((ctx) => ctx.db.insert("users", {}));
+    const device = t.withIdentity({ subject: user + "|desktop" });
+    const created = await device.mutation(api.threads.create, {});
+    expect(created.onboarding).toBe(true);
+    const roomId = created.id;
+    const proposals = [];
+    for (const name of ["Garden", "Kitchen"]) {
+      const turn = { roomId, requestId: name };
+      await device.mutation(api.threads.send, { ...turn, body: name });
+      await t.mutation(internal.threads.finish, {
+        ...turn,
+        body: name,
+        setup: { name, purpose: "Plan " + name },
+      });
+      proposals.push((await device.query(api.threads.messages, { roomId })).at(-1)!.id);
+    }
+    const accept = (replyTo: string) =>
+      device.mutation(api.threads.send, {
+        roomId,
+        requestId: "accept",
+        body: "Yes",
+        references: { replyTo, taskIds: [] },
+        decision: null,
+      });
+    await expect(accept(proposals[0])).rejects.toThrow("Old proposal");
+    const sent = await accept(proposals[1]);
+    expect(await accept(proposals[1])).toEqual(sent);
+    expect(await device.query(api.threads.list, {})).toMatchObject([
+      { id: roomId, name: "Kitchen", purpose: "Plan Kitchen", onboarding: false },
+    ]);
+  } finally {
+    vi.useRealTimers();
+  }
+});

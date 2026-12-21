@@ -1,15 +1,13 @@
 #![forbid(unsafe_code)]
 
 use std::cell::Cell;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use client_core::{
-    Api, Appearance, CloudClient, CloudState, Cmd, Computer, Intent, Link, Model, Msg, NewRoom,
-    Notification, Page, Patience, Profile, Screen, Session, SizeClass, Wait, ZOOM_LEVELS,
-    configured_url, fetch_bytes, size_class,
+    Appearance, CloudClient, CloudState, Cmd, Intent, Model, Msg, NewRoom, Notification, Page,
+    Patience, Profile, Screen, Session, SizeClass, Wait, ZOOM_LEVELS, configured_url, fetch_bytes,
+    size_class,
 };
 use rune::prefs::Prefs;
 use rune::{
@@ -25,14 +23,13 @@ const DISMISSALS: &str = "dismissed_tasks";
 const ZOOM: &str = "zoom";
 const RAIL_WIDTH: &str = "rail_width";
 const PANEL_WIDTH: &str = "panel_width";
-const CLOUD: &str = "cloud";
-const PROFILE: &str = "profile";
+// A refresh token must only be restored against the deployment that issued it.
+fn session_key() -> String {
+    format!("cloud:{}", configured_url().unwrap_or_default())
+}
 
 pub struct State {
     model: Model,
-    api: Api,
-    /// This computer's API address, to go back to.
-    local: String,
     idea: TextEdit,
     composer: TextEdit,
     composer_room: Option<client_core::RoomId>,
@@ -53,8 +50,6 @@ pub struct State {
     waker: Option<Waker>,
     prefs: Prefs,
     cloud: CloudClient,
-    /// Bumped each time the window switches computer; a stream from an older generation goes quiet.
-    generation: Arc<AtomicU64>,
     /// The size class the last frame laid out at, read by Escape handling (which gets no `Cx`).
     size: Cell<SizeClass>,
     /// Phone: how far the chat is pushed right to show the sidebar, live under the finger.
@@ -69,11 +64,8 @@ impl Default for State {
     fn default() -> Self {
         let (outbox, inbox) = channel();
         let (avatar_outbox, avatar_inbox) = channel();
-        let base =
-            std::env::var("ATELIER_API").unwrap_or_else(|_| "http://127.0.0.1:4319".to_owned());
         let prefs =
             std::env::var("ATELIER_PREFS").map_or_else(|_| Prefs::open("atelier"), Prefs::at);
-        let profile: Profile = prefs.get(PROFILE).unwrap_or_default();
         let mut model = Model {
             dismissed: prefs.get(DISMISSALS).unwrap_or_default(),
             appearance: prefs.get(APPEARANCE).unwrap_or_default(),
@@ -81,7 +73,6 @@ impl Default for State {
                 .get::<f32>(ZOOM)
                 .unwrap_or(1.0)
                 .clamp(ZOOM_LEVELS[0], ZOOM_LEVELS[ZOOM_LEVELS.len() - 1]),
-            profile: profile.clone(),
             ..Model::default()
         };
         model.set_cloud_configured(configured_url().is_some());
@@ -94,8 +85,6 @@ impl Default for State {
         ));
         Self {
             model,
-            api: Api::new(base.clone()),
-            local: base.clone(),
             idea: TextEdit::new(""),
             composer: TextEdit::new(""),
             composer_room: None,
@@ -104,20 +93,19 @@ impl Default for State {
             password: TextEdit::new(""),
             ai_api_key: TextEdit::new(""),
             ai_model: TextEdit::new(""),
-            profile_name: TextEdit::new(&profile.name),
-            profile_avatar: TextEdit::new(&profile.avatar_url),
+            profile_name: TextEdit::new(""),
+            profile_avatar: TextEdit::new(""),
             images: None,
             avatar_image: None,
             avatar_loaded_url: String::new(),
             avatar_outbox,
             avatar_inbox,
             // Replaced in setup, once the waker exists; with no address it does nothing.
-            cloud: CloudClient::new(None, base, outbox.clone(), || {}),
+            cloud: CloudClient::new(None, outbox.clone(), || {}),
             outbox,
             inbox,
             waker: None,
             prefs,
-            generation: Arc::new(AtomicU64::new(0)),
             size: Cell::new(SizeClass::Expanded),
             push: rune::Live::new([0.0, 0.0]),
             push_rest: Cell::new(f32::NAN),
@@ -136,7 +124,7 @@ impl State {
     }
 
     fn run(&mut self, cmds: Vec<Cmd>) {
-        if cmds.iter().any(|c| matches!(c, Cmd::Reconnect(..))) {
+        if cmds.iter().any(|c| matches!(c, Cmd::SaveSession(None))) {
             self.saved_composers.clear();
             self.composer_room = None;
             self.composer = TextEdit::new("");
@@ -168,51 +156,8 @@ impl State {
             let Some(cmd) = self.local(cmd) else {
                 continue;
             };
-            let (api, outbox, waker) = (self.api.clone(), self.outbox.clone(), self.waker.clone());
-            let generation = self.generation.load(Ordering::SeqCst);
-            std::thread::spawn(move || {
-                let msg = match cmd {
-                    Cmd::LoadThread(room) => Msg::ThreadLoaded(room.clone(), api.messages(&room)),
-                    Cmd::LoadSubagents(room) => {
-                        Msg::SubagentsLoaded(room.clone(), api.subagents(&room))
-                    }
-                    Cmd::LoadAiSettings => Msg::AiSettingsLoaded(api.ai_settings()),
-                    Cmd::SaveAiSettings {
-                        api_key,
-                        clear_api_key,
-                        model,
-                    } => Msg::AiSettingsSaved(api.update_ai_settings(
-                        api_key.as_deref(),
-                        clear_api_key,
-                        model.as_deref(),
-                    )),
-                    Cmd::DraftRoom(idea) => Msg::RoomDrafted(api.draft_room(&idea)),
-                    Cmd::CreateRoom { name, purpose } => {
-                        Msg::RoomCreated(api.create_room(&name, &purpose))
-                    }
-                    Cmd::CreateOnboardingRoom => Msg::RoomCreated(api.create_onboarding_room()),
-                    Cmd::Send(room, body) => {
-                        Msg::Sent(body.request_id.clone(), api.send(&room, &body))
-                    }
-                    Cmd::PinRoom(room, pinned) => Msg::RoomPinned(api.pin_room(&room, pinned)),
-                    Cmd::DeleteRoom(room) => Msg::RoomDeleted(room.clone(), api.delete_room(&room)),
-                    Cmd::SaveAppearance(_)
-                    | Cmd::SaveDismissals
-                    | Cmd::SaveZoom(_)
-                    | Cmd::SaveLayout(..)
-                    | Cmd::SaveProfile(_)
-                    | Cmd::ResetNewRoom
-                    | Cmd::Cloud(_)
-                    | Cmd::SaveSession(_)
-                    | Cmd::Reconnect(..)
-                    | Cmd::Relink(_) => return,
-                };
-                Self::deliver(
-                    &outbox,
-                    waker.as_ref(),
-                    Msg::Reply(generation, Box::new(msg)),
-                );
-            });
+            self.cloud
+                .send(client_core::CloudCmd::Workspace(Box::new(cmd)));
         }
     }
 
@@ -237,7 +182,7 @@ impl State {
 
     /// Cmds this app answers itself, leaving the ones that need the server.
     fn local(&mut self, cmd: Cmd) -> Option<Cmd> {
-        if let Cmd::Cloud(_) | Cmd::SaveSession(_) | Cmd::Reconnect(..) | Cmd::Relink(_) = cmd {
+        if let Cmd::Cloud(_) | Cmd::SaveSession(_) = cmd {
             self.account(cmd);
             return None;
         }
@@ -250,7 +195,7 @@ impl State {
                     .set(RAIL_WIDTH, rail)
                     .and_then(|()| self.prefs.set(PANEL_WIDTH, panel)),
             ),
-            Cmd::SaveProfile(profile) => {
+            Cmd::DisplayProfile(profile) => {
                 if self.profile_name.text != profile.name {
                     self.profile_name = TextEdit::new(&profile.name);
                 }
@@ -258,7 +203,7 @@ impl State {
                     self.profile_avatar = TextEdit::new(&profile.avatar_url);
                 }
                 self.sync_avatar();
-                Some(self.prefs.set(PROFILE, profile))
+                return None;
             }
             _ => None,
         };
@@ -277,38 +222,29 @@ impl State {
         }
     }
 
-    /// Account commands: the cloud worker, the saved session and the switch between computers.
+    /// Account commands: the cloud worker, the saved session.
     fn account(&mut self, cmd: Cmd) {
         match cmd {
             Cmd::Cloud(cmd) => self.cloud.send(cmd),
             Cmd::SaveSession(session) => {
+                self.password = TextEdit::new("");
+                if session.is_none() {
+                    self.email = TextEdit::new("");
+                    self.ai_api_key = TextEdit::new("");
+                    self.ai_model = TextEdit::new("");
+                    self.idea = TextEdit::new("");
+                    self.local(Cmd::DisplayProfile(Profile::default()));
+                }
                 let saved = match session {
-                    Some(session) => self.prefs.set(CLOUD, &session),
-                    None => self.prefs.remove(CLOUD),
+                    Some(session) => self.prefs.set(&session_key(), &session),
+                    None => self.prefs.remove(&session_key()),
                 };
                 if let Err(err) = saved {
                     self.model.notice = Some(format!("couldn't save your settings: {err}"));
                 }
             }
-            Cmd::Reconnect(generation, link) => self.reconnect(generation, link),
-            Cmd::Relink(link) => self.api.relink(&link),
             _ => {}
         }
-    }
-
-    /// Points the API at a remote computer's tunnel, or back at this one, and streams from it.
-    /// The model picked the generation; the older stream sees it has moved on and goes quiet.
-    fn reconnect(&mut self, generation: u64, link: Option<Link>) {
-        self.generation.store(generation, Ordering::SeqCst);
-        self.api = match link {
-            Some(link) => Api::new(link.base).with_token(Some(link.token)),
-            None => Api::new(self.local.clone()),
-        };
-        self.connect_generation(generation);
-    }
-
-    fn connect(&self) {
-        self.connect_generation(self.generation.load(Ordering::SeqCst));
     }
 
     /// Loads or clears the user's profile picture whenever `model.profile.avatar_url` changes.
@@ -336,34 +272,6 @@ impl State {
         } else if let Some(cache) = &self.images {
             self.avatar_image = Some(cache.url(&url, 80.0, 2.0));
         }
-    }
-
-    fn connect_generation(&self, generation: u64) {
-        let current = Arc::clone(&self.generation);
-        let live = move || current.load(Ordering::SeqCst) == generation;
-        let (api, outbox, waker) = (self.api.clone(), self.outbox.clone(), self.waker.clone());
-        std::thread::spawn(move || {
-            for attempt in 1.. {
-                let reconnecting = Msg::Reconnecting {
-                    generation,
-                    attempt,
-                };
-                if !live() || !Self::deliver(&outbox, waker.as_ref(), reconnecting) {
-                    return;
-                }
-                let down = api.stream_events(|event| {
-                    if live() {
-                        Self::deliver(&outbox, waker.as_ref(), Msg::Event(generation, event));
-                    }
-                });
-                if !live()
-                    || !Self::deliver(&outbox, waker.as_ref(), Msg::StreamDown(generation, down))
-                {
-                    return;
-                }
-                std::thread::sleep(Duration::from_secs(u64::from(attempt.min(5))));
-            }
-        });
     }
 }
 
@@ -759,20 +667,6 @@ pub fn spec() -> AppSpec<State> {
             state.model.cloud = CloudState::SignedIn {
                 email: "sam@example.com".to_owned(),
             };
-            state.model.computers = vec![
-                Computer {
-                    id: "n1".to_owned(),
-                    name: "Studio Mac".to_owned(),
-                    online: true,
-                    active_tasks: 2,
-                },
-                Computer {
-                    id: "n2".to_owned(),
-                    name: "Kitchen PC".to_owned(),
-                    online: false,
-                    active_tasks: 0,
-                },
-            ];
             state.model.notifications = vec![Notification {
                 id: "n-1".to_owned(),
                 title: "Garden is ready".to_owned(),
@@ -785,17 +679,17 @@ pub fn spec() -> AppSpec<State> {
     spec.setup = Some(|state: &mut State, waker| {
         let wake = waker.clone();
         let img_wake = waker.clone();
-        let local = state.local.clone();
+
         state.images = Some(ImageCache::new(img_wake));
-        state.cloud = CloudClient::new(configured_url(), local, state.outbox.clone(), move || {
-            wake()
-        });
+        state.cloud = CloudClient::new(configured_url(), state.outbox.clone(), move || wake());
         state.waker = Some(waker);
         state.sync_avatar();
-        state.connect();
+
         // A saved session signs back in; nothing touches the network without one.
-        if let Some(session) = state.prefs.get::<Session>(CLOUD) {
+        if let Some(session) = state.prefs.get::<Session>(&session_key()) {
             state.dispatch(Intent::RestoreSession(session));
+        } else if configured_url().is_some() {
+            state.dispatch(Intent::OpenAccount);
         }
     });
     spec.poll = Some(|state: &mut State, _, _: &mut Tx| {

@@ -552,7 +552,7 @@ pub fn context_strip<H: Host>(t: &Theme, context: Context<'_>, clear: Intent, li
         .child(close_button::<H>(t, &x, "Remove", clear))
 }
 
-fn close_button<H: Host>(t: &Theme, key: &str, name: &str, intent: Intent) -> El {
+pub(crate) fn close_button<H: Host>(t: &Theme, key: &str, name: &str, intent: Intent) -> El {
     // Touch gets a 44 pt target around the same 24 pt circle.
     let hit = if t.touch() { crate::size::TOUCH } else { 24.0 };
     row()

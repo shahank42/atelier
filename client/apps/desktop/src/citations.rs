@@ -54,7 +54,7 @@ impl State {
             tx.release_stick_bottom("thread");
             tx.scroll_center_unless_visible_in("thread", format!("msg-{}", c.source));
             if c.marks.is_empty() {
-                self.model.message_highlight = Some(c.source.clone());
+                self.model.message_highlight = Some((c.source.clone(), c.quote.clone()));
             }
         }
         self.citing.visible = true;
@@ -70,8 +70,8 @@ impl State {
             self.citing.visible = shown;
             if changed {
                 self.model.editor_highlight = c.range.clone().filter(|_| shown);
-                self.model.message_highlight =
-                    (shown && !c.document && c.marks.is_empty()).then(|| c.source.clone());
+                self.model.message_highlight = (shown && !c.document && c.marks.is_empty())
+                    .then(|| (c.source.clone(), c.quote.clone()));
             }
             if elapsed >= 1.1 {
                 self.citing.flash = None;

@@ -382,7 +382,8 @@ pub struct Model {
     pub edit_markdown: bool,
     pub editor_highlight: Option<std::ops::Range<usize>>,
     /// The message a citation or quote just returned to, while it flashes.
-    pub message_highlight: Option<String>,
+    /// The message to flash, and the quoted words in it; no words flashes all of it.
+    pub message_highlight: Option<(String, String)>,
     pub open_artifact: Option<String>,
     /// Unsaved edits in the selected room; `None` while the artifact is unchanged.
     pub artifact_draft: Option<Artifact>,

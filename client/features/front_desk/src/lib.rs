@@ -211,7 +211,8 @@ fn message_row<H: Host>(t: &Theme, m: &Model, messages: &[Message], index: usize
     let entry = &messages[index];
     let id = entry.id.as_str();
     let mut item = message_column(t).key(format!("msg-{id}"));
-    if m.message_highlight.as_deref() == Some(id) {
+    let flash = m.message_highlight.as_ref().filter(|(at, _)| at == id);
+    if flash.is_some_and(|(_, quote)| quote.is_empty()) {
         item = ui::chat::flashed(t, item);
     }
     if m.is_failed_reply(entry) {
@@ -261,11 +262,14 @@ fn message_row<H: Host>(t: &Theme, m: &Model, messages: &[Message], index: usize
     let proposal = entry.room_proposal();
     let text = message_text(entry);
     if !text.is_empty() {
-        let content = if mine {
+        let mut content = if mine {
             user_bubble(t, text.to_owned(), false)
         } else {
             reply_body(t, format!("{id}-md"), text.to_owned(), false)
         };
+        if let Some((_, quote)) = flash {
+            content = ui::citations::highlighted(t, content, quote);
+        }
         item = item.child(ui::citations::selectable::<H>(
             content,
             id.to_owned(),

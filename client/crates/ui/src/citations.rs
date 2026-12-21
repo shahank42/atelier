@@ -1,4 +1,4 @@
-use crate::{Host, Theme, Tone, font, glyph, hover, icons, styled};
+use crate::{Host, Theme, Tone, font, glyph, hover, icons, space, styled};
 use client_core::{Citation, Intent};
 use rune::{El, TextEdit, Tx, col, row};
 
@@ -25,6 +25,22 @@ pub fn selectable<H: Host>(element: El, source: String, document: bool) -> El {
                 ..Default::default()
             });
         }
+    })
+}
+
+/// Lights up `quote` inside a message. A quote over several blocks matches line by line.
+pub fn highlighted(t: &Theme, content: El, quote: &str) -> El {
+    let color = t.p.accent.alpha(0.3);
+    content.highlight_texts(|text| {
+        quote
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .filter_map(|line| {
+                let start = text.find(line)?;
+                Some(rune::TextHighlight::new(start..start + line.len(), color))
+            })
+            .collect::<Vec<_>>()
     })
 }
 
@@ -110,33 +126,40 @@ pub fn chips<H: Host>(t: &Theme, items: &[Citation]) -> El {
         } else {
             &icons::QUOTE
         };
-        let target = col()
+        // Same icon, spacing, colours and close button as the strips above the box.
+        let target = row()
             .key(format!("citation-{i}"))
             .label(format!("Show original: {}", c.quote))
             .grow(1.0)
             .shrink()
             .min_w(0.0)
-            .gap(1.0)
+            .gap(space::SM)
             .radius(8.0)
-            .px(6.0)
             .hover(hover(t))
             .press(t.kit.c.pressed)
             .child(
                 row()
+                    .h(18.0)
                     .center_y()
-                    .gap(6.0)
-                    .child(glyph(t, icon, 12.0, Tone::Accent))
-                    .child(
-                        styled(c.quote.replace('\n', " "), font::LABEL, t.p.accent)
-                            .truncate()
-                            .shrink()
-                            .min_w(0.0),
-                    ),
+                    .shrink_by(0.0)
+                    .child(glyph(t, icon, 14.0, Tone::Muted)),
             )
             .child(
-                styled(c.note.clone(), font::BODY, t.p.text)
-                    .truncate()
-                    .min_w(0.0),
+                col()
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0)
+                    .gap(1.0)
+                    .child(
+                        styled(c.quote.replace('\n', " "), font::LABEL, t.p.muted)
+                            .truncate()
+                            .min_w(0.0),
+                    )
+                    .child(
+                        styled(c.note.clone(), font::SECTION, t.p.text)
+                            .truncate()
+                            .min_w(0.0),
+                    ),
             )
             .on_press(move |h: &mut H, tx: &mut Tx| h.visit_citation(visit.clone(), tx));
         row()
@@ -144,17 +167,16 @@ pub fn chips<H: Host>(t: &Theme, items: &[Citation]) -> El {
             .w_full()
             .min_w(0.0)
             .center_y()
+            .gap(space::SM)
             .animated_changes()
             .transition(rune::Transition::blur_replace().hold_layout())
             .frame_motion(crate::ease())
             .child(target)
-            .child(crate::icon_button::<H>(
+            .child(crate::chat::close_button::<H>(
                 t,
                 &format!("remove-citation-{i}"),
-                &icons::CLOSE,
                 "Remove citation",
-                true,
-                crate::Action::Dispatch(Intent::RemoveCitation(i)),
+                Intent::RemoveCitation(i),
             ))
     });
     // Rows sit in a plain column: a scroll area would drop `hold_layout` and let a leaving row
@@ -163,7 +185,9 @@ pub fn chips<H: Host>(t: &Theme, items: &[Citation]) -> El {
         .key("citations-list")
         .w_full()
         .min_w(0.0)
-        .padding(8.0)
+        .py(8.0)
+        .pl(space::MD)
+        .pr(space::XS)
         .gap(6.0)
         .animated_changes()
         .frame_motion(crate::ease())

@@ -884,7 +884,11 @@ fn input_field<H: Host>(
     secure: bool,
 ) -> El {
     let input = TextInput::new(edit);
-    let input = if secure { input.secure() } else { input };
+    let input = match draft {
+        Draft::Email => input.input_mode(rune::InputMode::Email),
+        _ if secure => input.secure(),
+        _ => input,
+    };
     input
         .placeholder(placeholder)
         .on_edit(move |host: &mut H| host.draft(draft))

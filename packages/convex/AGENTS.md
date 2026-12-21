@@ -15,3 +15,7 @@ work.
 
 <!-- To turn this off, run npx convex ai-files disable. -->
 <!-- END:convex-agent-rules -->
+
+## Atelier functions
+
+Run `bun run test:convex` from the repository root. Keep Node-only integrations in `convex/frontDesk.ts`. Check room ownership in public functions and the active request ID before applying asynchronous results. Update generated bindings through the Convex CLI.

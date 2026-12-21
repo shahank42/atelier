@@ -7,6 +7,11 @@
       "wait_s": 10
     },
     {
+      "t": 0.6,
+      "focus_key": "composer",
+      "wait_s": 10
+    },
+    {
       "t": 2,
       "type": "key",
       "name": "Escape"

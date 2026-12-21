@@ -3,12 +3,26 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc -p .",
     "dev": "convex dev",
-    "deploy": "convex deploy"
+    "push:dev": "convex dev --once"
   },
   "dependencies": {
     "@auth/core": "0.37.4",
     "@convex-dev/auth": "0.0.100",
-    "convex": "1.51.2"
+    "@convex-dev/rate-limiter": "^0.5.0",
+    "@convex-dev/state-machines": "^0.2.1",
+    "@convex-dev/workflow": "^0.5.1",
+    "@mastra/convex": "^1.9.4",
+    "@mastra/core": "^1.91.0",
+    "@mastra/mcp": "^2.13.2",
+    "convex": "1.51.2",
+    "jose": "^6.3.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "convex-test": "^0.0.76",
+    "vitest": "^5.1.2"
   }
 }

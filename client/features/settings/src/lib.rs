@@ -72,15 +72,18 @@ fn ai_section<H: Host>(
         .ai_settings
         .as_ref()
         .is_some_and(|s| s.api_key_configured);
-    let current_model = model
+    let current_model = model.ai_settings.as_ref().map_or("", |s| s.model.as_str());
+    // Gemini's key lives on the server, so there is nothing to disconnect here.
+    let gemini = model
         .ai_settings
         .as_ref()
-        .map_or("meta/muse-ember-1.1", |s| s.model.as_str());
-    // Gemini's key lives on the server, so there is nothing to disconnect here.
-    let gemini = current_model.starts_with("gemini-");
+        .is_some_and(|s| s.provider == "google");
     let key_detail = match &model.ai_settings {
         Some(s) if gemini && s.api_key_configured => "Connected to Google".to_owned(),
         Some(_) if gemini => "Google isn't set up yet".to_owned(),
+        Some(s) if s.api_key_configured && s.api_key_preview.is_empty() => {
+            "Connected through Atelier".to_owned()
+        }
         Some(s) if s.api_key_configured => {
             format!("Connected to OpenRouter (key ending {})", s.api_key_preview)
         }
@@ -122,11 +125,15 @@ fn ai_section<H: Host>(
         // Wide enough for "Saving…" so Disconnect stays put.
         .min_w(96.0),
     );
-    if configured && !gemini {
+    if model
+        .ai_settings
+        .as_ref()
+        .is_some_and(|s| !s.api_key_preview.is_empty())
+    {
         key_actions = key_actions.child(button::<H>(
             t,
             "ai-key-clear",
-            "Disconnect",
+            "Remove my key",
             ButtonKind::Quiet,
             online && !model.ai_settings_saving,
             Action::Dispatch(Intent::ClearAiApiKey),
@@ -142,7 +149,7 @@ fn ai_section<H: Host>(
                 .child(body(t, "Access key", Tone::Strong))
                 .child(body(
                     t,
-                    "Get a free one at openrouter.ai, under Keys, then paste it here. It stays private on your Atelier server.",
+                    "Create a key at openrouter.ai under Keys, then paste it here. Atelier encrypts your saved key.",
                     Tone::Faint,
                 )),
         )
@@ -279,7 +286,7 @@ fn profile_section<H: Host>(
         CloudState::SignedIn { email } => {
             format!("Signed in as {email} — changes sync to your Atelier account.")
         }
-        _ => "Saved on this computer. Sign in to Atelier Cloud to sync across devices.".to_owned(),
+        _ => "Sign in to save your profile.".to_owned(),
     };
     let preview_col = col()
         .grow(1.0)
@@ -353,7 +360,7 @@ fn profile_section<H: Host>(
             "profile-save",
             "Save profile",
             ButtonKind::Primary,
-            true,
+            matches!(model.cloud, CloudState::SignedIn { .. }),
             Action::Profile,
         )));
 

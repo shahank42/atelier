@@ -14,7 +14,7 @@
     <application
         android:label="Atelier"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
-        android:usesCleartextTraffic="true"
+        android:usesCleartextTraffic="false"
         android:hasCode="true">
         <uses-library
             android:name="androidx.window.extensions"

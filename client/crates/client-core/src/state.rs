@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 
 use crate::api::ApiError;
-use crate::cloud::{CloudCmd, CloudMsg, Computer, Link, Notification, Profile, Session};
+use crate::cloud::{CloudCmd, CloudMsg, Notification, Profile, Session};
 use crate::protocol::{
     AiSettings, Author, Message, MessageId, Room, RoomDraft, RoomId, RoomStatus, ServerEvent,
     Subagent, SubagentStatus,
@@ -31,10 +31,6 @@ pub struct StreamingMessage {
     /// The message this reply answers, known from the first delta so the quote never pops in later.
     pub reply_to: Option<MessageId>,
 }
-
-// shortcut: the server posts a failed reply as an ordinary message, so its exact text is the only
-// signal; switch to a message status when the protocol has one.
-const UNREACHABLE: &str = "I couldn’t reach the assistant. Check your connection and try again.";
 
 /// Where the selected room's reply stands, as the chat shows it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,7 +108,7 @@ pub enum Page {
 /// Atelier Cloud: whether this computer can reach an account at all, and where the account stands.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CloudState {
-    /// No cloud address is configured: the app is only this computer.
+    /// The build has no Convex deployment URL.
     Unavailable,
     SignedOut,
     SigningIn,
@@ -121,13 +117,6 @@ pub enum CloudState {
     },
     /// The last sign-in attempt failed; the sign-in form shows why.
     Error(String),
-}
-
-/// The computer the window is showing: this one, or one of the account's computers.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Target {
-    ThisComputer,
-    Remote { node_id: String },
 }
 
 /// The window's width class. Derived from the window size each frame; never stored.
@@ -267,8 +256,6 @@ pub enum Intent {
     SignOut,
     /// Signs back in with a session saved by an earlier launch.
     RestoreSession(Session),
-    /// Shows this computer or one of the account's computers. Offline computers are ignored.
-    SwitchTarget(Target),
     /// Saves the OpenRouter API key and/or model in Settings.
     SaveAiSettings {
         api_key: String,
@@ -282,18 +269,10 @@ pub enum Intent {
     DismissNotice,
 }
 
-/// Stream messages carry the generation of the connection that sent them. A switch of computer
-/// bumps the model's generation, so anything from the connection left behind is ignored.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Msg {
-    Reconnecting {
-        generation: u64,
-        attempt: u32,
-    },
-    Event(u64, ServerEvent),
-    StreamDown(u64, ApiError),
-    /// An HTTP reply, tagged with the generation that was live when the request went out.
-    Reply(u64, Box<Msg>),
+    Event(ServerEvent),
+    StreamDown(ApiError),
     ThreadLoaded(RoomId, Result<Vec<Message>, ApiError>),
     SubagentsLoaded(RoomId, Result<Vec<Subagent>, ApiError>),
     AiSettingsLoaded(Result<AiSettings, ApiError>),
@@ -311,7 +290,6 @@ pub enum Msg {
 pub enum Cmd {
     LoadThread(RoomId),
     LoadSubagents(RoomId),
-    LoadAiSettings,
     SaveAiSettings {
         api_key: Option<String>,
         clear_api_key: bool,
@@ -330,17 +308,12 @@ pub enum Cmd {
     SaveDismissals,
     /// Rail width and right panel width, in points.
     SaveLayout(f32, f32),
-    SaveProfile(Profile),
+    DisplayProfile(Profile),
     PinRoom(RoomId, bool),
     DeleteRoom(RoomId),
     Cloud(CloudCmd),
     /// Saves the session for the next launch, or forgets it.
     SaveSession(Option<Session>),
-    /// Reads the rooms and threads from another computer, or from this one when `None`.
-    /// The generation is the one the new connection must tag its messages with.
-    Reconnect(u64, Option<Link>),
-    /// Gives the API of the computer on screen a renewed connect token.
-    Relink(Link),
 }
 
 /// The two foldable groups at the foot of the agents panel.
@@ -358,8 +331,8 @@ pub struct Model {
     pub threads: HashMap<RoomId, Thread>,
     /// Live and completed subagents per room, newest first.
     pub subagents: HashMap<RoomId, Vec<Subagent>>,
-    // Live events can populate a room before its first complete snapshot is requested.
-    pub task_snapshots_requested: HashSet<RoomId>,
+    /// The cloud worker watches one room’s tasks at a time.
+    pub watched_tasks: Option<RoomId>,
     /// In-flight streaming Front Desk reply per room.
     pub streaming: HashMap<RoomId, Vec<StreamingMessage>>,
     /// Your messages that arrived while a reply was still streaming; they join the thread after it.
@@ -401,7 +374,7 @@ pub struct Model {
     pub right_panel_tab: RightPanelTab,
     /// Active section in the Settings dialog.
     pub settings_tab: SettingsTab,
-    /// User's display name and profile picture (cached locally and synced to Convex when signed in).
+    /// User's display name and profile picture (from the current Convex subscription).
     pub profile: Profile,
     /// Which screen a compact window shows.
     pub screen: Screen,
@@ -414,12 +387,7 @@ pub struct Model {
     /// Rooms with a reply the user has not opened yet.
     pub unread: HashSet<RoomId>,
     pub cloud: CloudState,
-    /// The account's computers, while signed in.
-    pub computers: Vec<Computer>,
     pub notifications: Vec<Notification>,
-    pub target: Target,
-    /// The connection generation: bumped on every switch of computer.
-    pub generation: u64,
 }
 
 impl Default for Model {
@@ -430,7 +398,7 @@ impl Default for Model {
             selected: None,
             threads: HashMap::new(),
             subagents: HashMap::new(),
-            task_snapshots_requested: HashSet::new(),
+            watched_tasks: None,
             streaming: HashMap::new(),
             held: HashMap::new(),
             waiting: HashMap::new(),
@@ -465,10 +433,7 @@ impl Default for Model {
             groups_open: [true, false],
             unread: HashSet::new(),
             cloud: CloudState::Unavailable,
-            computers: Vec::new(),
             notifications: Vec::new(),
-            target: Target::ThisComputer,
-            generation: 0,
         }
     }
 }
@@ -524,7 +489,7 @@ impl Model {
             .map_or(&[], Vec::as_slice)
     }
     pub fn is_failed_reply(&self, message: &Message) -> bool {
-        message.author == Author::FrontDesk && message.body == UNREACHABLE
+        message.author == Author::FrontDesk && message.failed
     }
 
     pub fn reply_state(&self) -> ReplyState {
@@ -540,7 +505,8 @@ impl Model {
         }
         // Offline, the room's status is stale: the reply may never be heard of on this stream.
         if self.connection != ConnectionState::Online
-            || room.status != RoomStatus::Working
+            || (room.status != RoomStatus::Working
+                && !self.sending.values().any(|(id, _)| id == &room.id))
             || !self.selected_streaming().is_empty()
             || last.is_some_and(|m| m.author != Author::You)
         {
@@ -701,6 +667,23 @@ impl Model {
         }
     }
     fn submit(&mut self, room: RoomId, submission: Submission) -> Vec<Cmd> {
+        if let Some(Thread::Ready(messages)) = self.threads.get_mut(&room) {
+            messages.push(Message {
+                id: MessageId(submission.request_id.clone()),
+                request_id: Some(submission.request_id.clone()),
+                room_id: room.clone(),
+                author: Author::You,
+                body: submission.body.clone(),
+                reply_to: submission.references.reply_to.clone(),
+                task_ids: submission.references.task_ids.clone(),
+                setup: None,
+                failed: false,
+                created_at: std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis() as i64,
+            });
+        }
         self.sending.insert(
             submission.request_id.clone(),
             (room.clone(), submission.clone()),
@@ -711,7 +694,12 @@ impl Model {
         if msg.author == Author::You
             && let Some(id) = &msg.request_id
         {
-            self.sending.remove(id);
+            if self.sending.remove(id).is_some()
+                && let Some(Thread::Ready(messages)) = self.threads.get_mut(&msg.room_id)
+                && let Some(local) = messages.iter_mut().find(|m| m.id.as_str() == id)
+            {
+                *local = msg.clone();
+            }
             self.failed.retain(|(_, s)| &s.request_id != id);
         }
         if let Some(streams) = self.streaming.get_mut(&msg.room_id) {
@@ -728,7 +716,11 @@ impl Model {
     }
 
     pub fn can_send(&self) -> bool {
-        self.connection == ConnectionState::Online && self.selected_room().is_some()
+        self.connection == ConnectionState::Online
+            && self.selected_room().is_some_and(|room| {
+                room.status == RoomStatus::Ready
+                    && !self.sending.values().any(|(id, _)| id == &room.id)
+            })
     }
     /// The user's display name in chat: saved profile name, or email local part when signed in,
     /// falling back to "You".
@@ -1098,24 +1090,6 @@ impl Model {
                 }
                 self.sign_out()
             }
-            Intent::SwitchTarget(target) => {
-                if self.target == target {
-                    return Vec::new();
-                }
-                match target {
-                    Target::ThisComputer => self.reconnect(Target::ThisComputer, None),
-                    Target::Remote { node_id } => {
-                        let online = self
-                            .computers
-                            .iter()
-                            .any(|computer| computer.id == node_id && computer.online);
-                        if !online || !matches!(self.cloud, CloudState::SignedIn { .. }) {
-                            return Vec::new();
-                        }
-                        vec![Cmd::Cloud(CloudCmd::ConnectTo(node_id))]
-                    }
-                }
-            }
             Intent::SetSubmenu(section) => {
                 self.menu_section = section;
                 Vec::new()
@@ -1153,19 +1127,10 @@ impl Model {
                 Vec::new()
             }
             Intent::SaveProfile { name, avatar_url } => {
-                let profile = Profile {
-                    name: name.trim().to_owned(),
-                    avatar_url: avatar_url.trim().to_owned(),
-                };
-                self.profile = profile.clone();
-                let mut cmds = vec![Cmd::SaveProfile(profile.clone())];
-                if matches!(self.cloud, CloudState::SignedIn { .. }) {
-                    cmds.push(Cmd::Cloud(CloudCmd::UpdateProfile {
-                        name: profile.name,
-                        avatar_url: profile.avatar_url,
-                    }));
+                if !matches!(self.cloud, CloudState::SignedIn { .. }) {
+                    return Vec::new();
                 }
-                cmds
+                vec![Cmd::Cloud(CloudCmd::UpdateProfile { name, avatar_url })]
             }
             Intent::Zoom(dir) => {
                 let zoom = step_zoom(self.zoom, dir);
@@ -1240,25 +1205,13 @@ impl Model {
 
     pub fn apply(&mut self, msg: Msg) -> Vec<Cmd> {
         match msg {
-            Msg::Reconnecting {
-                generation,
-                attempt,
-            } if generation == self.generation => {
-                self.connection = ConnectionState::Connecting { attempt };
-                Vec::new()
-            }
-            Msg::StreamDown(generation, err) if generation == self.generation => {
+            Msg::StreamDown(err) => {
                 self.connection = ConnectionState::Offline {
                     reason: err.to_string(),
                 };
                 Vec::new()
             }
-            Msg::Event(generation, event) if generation == self.generation => self.on_event(event),
-            // A connection the window has left behind cannot change what it shows.
-            Msg::Reply(generation, reply) if generation == self.generation => self.apply(*reply),
-            Msg::Reconnecting { .. } | Msg::StreamDown(..) | Msg::Event(..) | Msg::Reply(..) => {
-                Vec::new()
-            }
+            Msg::Event(event) => self.on_event(event),
             Msg::ThreadLoaded(room, Ok(messages)) => {
                 if self.room_exists(&room)
                     || matches!(self.connection, ConnectionState::Connecting { .. })
@@ -1266,13 +1219,12 @@ impl Model {
                     for m in &messages {
                         self.accepted(m);
                     }
-                    if let Some(Thread::Ready(previous)) =
-                        self.threads.insert(room.clone(), Thread::Ready(messages))
-                    {
-                        for msg in previous {
-                            self.append(msg);
-                        }
+                    let mut messages = messages;
+                    if let Some(Thread::Ready(previous)) = self.threads.remove(&room) {
+                        let known: HashSet<_> = messages.iter().map(|m| m.id.clone()).collect();
+                        messages.extend(previous.into_iter().filter(|m| !known.contains(&m.id)));
                     }
+                    self.threads.insert(room.clone(), Thread::Ready(messages));
                     for msg in self.arriving.remove(&room).unwrap_or_default() {
                         self.append(msg);
                     }
@@ -1295,18 +1247,22 @@ impl Model {
                 Vec::new()
             }
             Msg::SubagentsLoaded(room, Err(_)) => {
-                self.task_snapshots_requested.remove(&room);
+                if self.watched_tasks.as_ref() == Some(&room) {
+                    self.watched_tasks = None;
+                }
                 Vec::new()
             }
             Msg::AiSettingsLoaded(Ok(settings)) => {
                 self.ai_settings = Some(settings);
                 Vec::new()
             }
-            Msg::AiSettingsLoaded(Err(_)) => Vec::new(),
-            Msg::AiSettingsSaved(Ok(settings)) => {
+            Msg::AiSettingsLoaded(Err(err)) => {
+                self.ai_settings_notice = Some(err.to_string());
+                Vec::new()
+            }
+            Msg::AiSettingsSaved(Ok(_)) => {
                 self.ai_settings_saving = false;
                 self.ai_settings_notice = None;
-                self.ai_settings = Some(settings);
                 Vec::new()
             }
             Msg::AiSettingsSaved(Err(err)) => {
@@ -1314,14 +1270,16 @@ impl Model {
                 self.ai_settings_notice = Some(err.to_string());
                 Vec::new()
             }
-            Msg::Sent(id, Ok(message)) => {
-                self.sending.remove(&id);
+            Msg::Sent(_, Ok(message)) => {
                 self.accepted(&message);
                 self.push_message(message);
                 Vec::new()
             }
             Msg::Sent(id, Err(_)) => {
                 if let Some(copy) = self.sending.remove(&id) {
+                    if let Some(Thread::Ready(messages)) = self.threads.get_mut(&copy.0) {
+                        messages.retain(|m| m.id.as_str() != id);
+                    }
                     self.failed.push(copy)
                 }
                 Vec::new()
@@ -1378,7 +1336,22 @@ impl Model {
 
     fn on_cloud(&mut self, msg: CloudMsg) -> Vec<Cmd> {
         match msg {
+            CloudMsg::Workspace(msg) => {
+                if !matches!(self.cloud, CloudState::SignedIn { .. }) {
+                    return Vec::new();
+                }
+                match *msg {
+                    Msg::Event(event) => {
+                        if matches!(self.connection, ConnectionState::Connecting { .. }) {
+                            self.page = Page::Rooms;
+                        }
+                        self.on_event(event)
+                    }
+                    other => self.apply(other),
+                }
+            }
             CloudMsg::SignedIn(session) => {
+                self.connection = ConnectionState::Connecting { attempt: 1 };
                 self.cloud = CloudState::SignedIn {
                     email: session.email.clone(),
                 };
@@ -1389,6 +1362,7 @@ impl Model {
                 Vec::new()
             }
             CloudMsg::RestoreFailed => {
+                self.page = Page::Account;
                 self.cloud = CloudState::SignedOut;
                 vec![Cmd::SaveSession(None)]
             }
@@ -1404,18 +1378,12 @@ impl Model {
                     return Vec::new();
                 }
                 self.notice = Some(
-                    "Your Atelier Cloud sign-in has ended. Sign in again to see your computers."
+                    "Your Atelier Cloud sign-in has ended. Sign in again to see your rooms."
                         .to_owned(),
                 );
                 self.sign_out()
             }
             // Lists that arrive after sign-out are dropped.
-            CloudMsg::Computers(computers) => {
-                if matches!(self.cloud, CloudState::SignedIn { .. }) {
-                    self.computers = computers;
-                }
-                Vec::new()
-            }
             CloudMsg::Notifications(notifications) => {
                 if matches!(self.cloud, CloudState::SignedIn { .. }) {
                     self.notifications = notifications;
@@ -1424,31 +1392,13 @@ impl Model {
             }
             CloudMsg::Profile(profile) => {
                 if matches!(self.cloud, CloudState::SignedIn { .. }) {
-                    if !profile.name.trim().is_empty() {
-                        self.profile.name = profile.name.trim().to_owned();
+                    if self.profile == profile {
+                        return Vec::new();
                     }
-                    if !profile.avatar_url.trim().is_empty() {
-                        self.profile.avatar_url = profile.avatar_url.trim().to_owned();
-                    }
-                    return vec![Cmd::SaveProfile(self.profile.clone())];
+                    self.profile = profile.clone();
+                    return vec![Cmd::DisplayProfile(profile)];
                 }
                 Vec::new()
-            }
-            CloudMsg::Connected { node_id, link } => {
-                if !matches!(self.cloud, CloudState::SignedIn { .. }) {
-                    return Vec::new();
-                }
-                self.reconnect(Target::Remote { node_id }, Some(link))
-            }
-            // A renewal for a computer that is no longer on screen is dropped.
-            CloudMsg::Refreshed { generation, link } => {
-                let remote = matches!(self.target, Target::Remote { .. });
-                let signed_in = matches!(self.cloud, CloudState::SignedIn { .. });
-                if signed_in && remote && generation == self.generation {
-                    vec![Cmd::Relink(link)]
-                } else {
-                    Vec::new()
-                }
             }
             CloudMsg::Problem(reason) => {
                 self.notice = Some(reason);
@@ -1457,32 +1407,15 @@ impl Model {
         }
     }
 
-    /// Drops the account's state and, when a remote computer was showing, goes back to this one.
     fn sign_out(&mut self) -> Vec<Cmd> {
+        self.profile = Profile::default();
+        self.page = Page::Account;
         self.cloud = CloudState::SignedOut;
-        self.computers.clear();
         self.notifications.clear();
-        let mut cmds = vec![Cmd::Cloud(CloudCmd::SignOut), Cmd::SaveSession(None)];
-        if self.target != Target::ThisComputer {
-            cmds.extend(self.reconnect(Target::ThisComputer, None));
-        }
-        cmds
-    }
-
-    /// Points the window at another computer: the rooms and threads of the last one are dropped.
-    /// Starts a new generation, so the stream of the computer left behind goes quiet.
-    fn reconnect(&mut self, target: Target, link: Option<Link>) -> Vec<Cmd> {
-        self.generation += 1;
-        // Only a remote computer's connect token expires, so only that one is kept fresh.
-        let keep = match &target {
-            Target::Remote { node_id } => Some((node_id.clone(), self.generation)),
-            Target::ThisComputer => None,
-        };
-        self.target = target;
         self.rooms.clear();
         self.threads.clear();
         self.subagents.clear();
-        self.task_snapshots_requested.clear();
+        self.watched_tasks = None;
         self.streaming.clear();
         self.held.clear();
         self.drafts.clear();
@@ -1497,10 +1430,7 @@ impl Model {
         self.room_menu = None;
         self.confirm_delete = None;
         self.connection = ConnectionState::Connecting { attempt: 1 };
-        vec![
-            Cmd::Reconnect(self.generation, link),
-            Cmd::Cloud(CloudCmd::KeepFresh(keep)),
-        ]
+        vec![Cmd::Cloud(CloudCmd::SignOut), Cmd::SaveSession(None)]
     }
 
     /// A draft only matters while the dialog waits for it; a late one is dropped.
@@ -1552,21 +1482,41 @@ impl Model {
     fn on_event(&mut self, event: ServerEvent) -> Vec<Cmd> {
         match event {
             ServerEvent::Connected { rooms } => {
+                let reconnect = self.connection != ConnectionState::Online;
+                let changed: HashSet<_> = rooms
+                    .iter()
+                    .filter(|r| {
+                        reconnect
+                            || self
+                                .rooms
+                                .iter()
+                                .find(|old| old.id == r.id)
+                                .is_none_or(|old| {
+                                    old.status != r.status || old.last_reply != r.last_reply
+                                })
+                    })
+                    .map(|r| r.id.clone())
+                    .collect();
                 self.connection = ConnectionState::Online;
                 self.notice = None;
                 self.rooms = rooms;
                 self.drop_stale_room_ui();
-                self.threads.clear();
-                self.subagents.clear();
-                self.task_snapshots_requested.clear();
-                // Threads reload from the server, which already has these in order.
-                self.held.clear();
+                let keep = |id: &RoomId| {
+                    self.rooms.iter().any(|r| r.id == *id)
+                        && (Some(id) == self.selected.as_ref() || !changed.contains(id))
+                };
+                self.threads.retain(|id, _| keep(id));
+                self.subagents.retain(|id, _| keep(id));
+                if reconnect || self.watched_tasks.as_ref().is_some_and(|id| !keep(id)) {
+                    self.watched_tasks = None;
+                }
+                self.arriving.retain(|id, _| keep(id));
+                self.held.retain(|id, _| keep(id));
                 self.streaming.retain(|id, _| {
                     self.rooms
                         .iter()
                         .any(|r| &r.id == id && r.status == RoomStatus::Working)
                 });
-                self.arriving.clear();
                 self.drafts
                     .retain(|id, _| self.rooms.iter().any(|r| &r.id == id));
                 self.failed
@@ -1575,7 +1525,7 @@ impl Model {
                     .retain(|_, (id, _)| self.rooms.iter().any(|r| r.id == *id));
                 self.seen
                     .retain(|(id, _), _| self.rooms.iter().any(|r| &r.id == id));
-                let mut cmds = vec![Cmd::LoadAiSettings];
+                let mut cmds = Vec::new();
                 let keep = self
                     .selected
                     .take()
@@ -1583,6 +1533,9 @@ impl Model {
                 if let Some(id) =
                     keep.or_else(|| self.ordered_rooms().first().map(|room| room.id.clone()))
                 {
+                    if changed.contains(&id) && self.threads.contains_key(&id) {
+                        cmds.push(Cmd::LoadThread(id.clone()));
+                    }
                     cmds.extend(self.select(id));
                 }
                 cmds
@@ -1644,10 +1597,6 @@ impl Model {
                 self.upsert_subagent(subagent);
                 Vec::new()
             }
-            ServerEvent::AiSettingsUpdated { settings } => {
-                self.ai_settings = Some(settings);
-                Vec::new()
-            }
         }
     }
 
@@ -1679,7 +1628,9 @@ impl Model {
         self.rooms.retain(|room| &room.id != id);
         self.threads.remove(id);
         self.subagents.remove(id);
-        self.task_snapshots_requested.remove(id);
+        if self.watched_tasks.as_ref() == Some(id) {
+            self.watched_tasks = None;
+        }
         self.streaming.remove(id);
         self.held.remove(id);
         self.drafts.remove(id);
@@ -1713,7 +1664,8 @@ impl Model {
             self.threads.insert(id.clone(), Thread::Loading);
             cmds.push(Cmd::LoadThread(id.clone()));
         }
-        if self.task_snapshots_requested.insert(id.clone()) {
+        if self.watched_tasks.as_ref() != Some(&id) {
+            self.watched_tasks = Some(id.clone());
             cmds.push(Cmd::LoadSubagents(id));
         }
         cmds
@@ -1817,7 +1769,7 @@ mod tests {
 
     fn online() -> Model {
         let mut model = Model::default();
-        model.apply(Msg::Event(0, event(
+        model.apply(Msg::Event(event(
             r#"{"_tag":"Connected","rooms":[{"id":"r1","name":"Travel","status":"ready","createdAt":1}]}"#,
         )));
         model
@@ -1840,8 +1792,8 @@ mod tests {
         m.apply(Msg::ThreadLoaded(room.clone(), Ok(vec![])));
         assert_eq!(m.reply_state(), ReplyState::Idle);
 
-        m.apply(Msg::Event(0, message("u1", "you", "Hi")));
-        m.apply(Msg::Event(0, status("working")));
+        m.apply(Msg::Event(message("u1", "you", "Hi")));
+        m.apply(Msg::Event(status("working")));
         let wait = m.track_reply().expect("a new wait");
         assert_eq!(m.track_reply(), None);
         assert_eq!(m.reply_state(), ReplyState::Pending);
@@ -1850,25 +1802,26 @@ mod tests {
         m.apply(Msg::Waited(wait.clone(), Patience::VerySlow));
         assert_eq!(m.reply_state(), ReplyState::VerySlow);
 
-        m.apply(Msg::StreamDown(0, ApiError::Unreachable("gone".into())));
+        m.apply(Msg::StreamDown(ApiError::Unreachable("gone".into())));
         assert_eq!(m.reply_state(), ReplyState::Idle);
         m.connection = ConnectionState::Online;
 
-        m.apply(Msg::Event(0, message("f1", "front_desk", UNREACHABLE)));
+        m.apply(Msg::Event(event(r#"{"_tag":"MessageAdded","message":{"id":"f1","roomId":"r1","author":"front_desk","body":"Try again","failed":true,"createdAt":1}}"#)));
         assert_eq!(m.reply_state(), ReplyState::Failed);
         assert_eq!(m.track_reply(), None);
+        m.apply(Msg::Event(status("ready")));
         let sent = m.intent(Intent::ResendLast);
         assert!(matches!(sent.as_slice(), [Cmd::Send(_, s)] if s.body == "Hi"));
         assert!(m.intent(Intent::ResendLast).is_empty());
 
         // A late timer for an answered prompt changes nothing.
-        m.apply(Msg::Event(0, message("u2", "you", "Hi")));
+        m.apply(Msg::Event(message("u2", "you", "Hi")));
         assert!(m.track_reply().is_some());
         m.apply(Msg::Waited(wait, Patience::VerySlow));
         assert_eq!(m.reply_state(), ReplyState::Pending);
-        m.apply(Msg::Event(0, message("f2", "front_desk", "Done")));
+        m.apply(Msg::Event(message("f2", "front_desk", "Done")));
         assert_eq!(m.reply_state(), ReplyState::Idle);
-        m.apply(Msg::Event(0, status("ready")));
+        m.apply(Msg::Event(status("ready")));
         assert_eq!(m.track_reply(), None);
         assert!(m.waiting.is_empty());
     }
@@ -1878,14 +1831,12 @@ mod tests {
         let mut m = online();
         let room = m.selected.clone().unwrap();
         m.apply(Msg::ThreadLoaded(room, Ok(vec![])));
-        m.apply(Msg::Event(
-            0,
-            event(r#"{"_tag":"MessageDelta","roomId":"r1","messageId":"A","delta":"Hi","replyTo":"Q"}"#),
-        ));
-        m.apply(Msg::Event(
-            0,
-            event(r#"{"_tag":"MessageDelta","roomId":"r1","messageId":"A","delta":" there"}"#),
-        ));
+        m.apply(Msg::Event(event(
+            r#"{"_tag":"MessageDelta","roomId":"r1","messageId":"A","delta":"Hi","replyTo":"Q"}"#,
+        )));
+        m.apply(Msg::Event(event(
+            r#"{"_tag":"MessageDelta","roomId":"r1","messageId":"A","delta":" there"}"#,
+        )));
         let live = &m.selected_streaming()[0];
         assert_eq!(live.body, "Hi there");
         assert_eq!(live.reply_to.as_ref().map(|r| r.as_str()), Some("Q"));
@@ -1896,16 +1847,15 @@ mod tests {
         let mut m = online();
         let room = m.selected.clone().unwrap();
         m.apply(Msg::ThreadLoaded(room.clone(), Ok(vec![])));
-        m.apply(Msg::Event(
-            0,
-            event(r#"{"_tag":"MessageDelta","roomId":"r1","messageId":"A","delta":"Here"}"#),
-        ));
-        m.apply(Msg::Event(0, event(
+        m.apply(Msg::Event(event(
+            r#"{"_tag":"MessageDelta","roomId":"r1","messageId":"A","delta":"Here"}"#,
+        )));
+        m.apply(Msg::Event(event(
             r#"{"_tag":"MessageAdded","message":{"id":"B","roomId":"r1","author":"you","body":"And?","createdAt":3}}"#,
         )));
         assert!(matches!(m.selected_thread(), Some(Thread::Ready(rows)) if rows.is_empty()));
         assert_eq!(m.selected_held().len(), 1);
-        m.apply(Msg::Event(0, event(
+        m.apply(Msg::Event(event(
             r#"{"_tag":"MessageAdded","message":{"id":"A","roomId":"r1","author":"front_desk","body":"Here it is","createdAt":2}}"#,
         )));
         assert!(m.selected_held().is_empty());
@@ -1921,15 +1871,13 @@ mod tests {
         let mut m = online();
         let room = m.selected.clone().unwrap();
         m.apply(Msg::ThreadLoaded(room, Ok(vec![])));
-        m.apply(Msg::Event(
-            0,
-            event(r#"{"_tag":"MessageDelta","roomId":"r1","messageId":"A","delta":"On it"}"#),
-        ));
-        m.apply(Msg::Event(
-            0,
-            event(r#"{"_tag":"MessageDelta","roomId":"r1","messageId":"B","delta":"Hi"}"#),
-        ));
-        m.apply(Msg::Event(0, event(
+        m.apply(Msg::Event(event(
+            r#"{"_tag":"MessageDelta","roomId":"r1","messageId":"A","delta":"On it"}"#,
+        )));
+        m.apply(Msg::Event(event(
+            r#"{"_tag":"MessageDelta","roomId":"r1","messageId":"B","delta":"Hi"}"#,
+        )));
+        m.apply(Msg::Event(event(
             r#"{"_tag":"MessageAdded","message":{"id":"A-partial","roomId":"r1","author":"front_desk","body":"On it","createdAt":2}}"#,
         )));
         assert_eq!(m.selected_streaming().len(), 1);
@@ -1948,17 +1896,17 @@ mod tests {
             ))
         };
         for id in ["A", "B", "A"] {
-            m.apply(Msg::Event(0, delta(id)));
+            m.apply(Msg::Event(delta(id)));
         }
         assert_eq!(m.selected_streaming().len(), 2);
         let b = event(
             r#"{"_tag":"MessageAdded","message":{"id":"B","roomId":"r1","author":"front_desk","body":"B","createdAt":2}}"#,
         );
-        m.apply(Msg::Event(0, b.clone()));
-        m.apply(Msg::Event(0, delta("B")));
+        m.apply(Msg::Event(b.clone()));
+        m.apply(Msg::Event(delta("B")));
         assert_eq!(m.selected_streaming().len(), 1);
-        m.apply(Msg::Event(0, event(rooms)));
-        m.apply(Msg::Event(0, b));
+        m.apply(Msg::Event(event(rooms)));
+        m.apply(Msg::Event(b));
         m.apply(Msg::ThreadLoaded(room.clone(), Ok(vec![])));
         assert_eq!(m.selected, Some(room));
         assert_eq!(m.selected_streaming()[0].body, "AA");
@@ -2015,9 +1963,9 @@ mod tests {
     fn reply_in_another_room_marks_it_unread_until_opened() {
         let mut m = online();
         let other = r#"{"_tag":"RoomCreated","room":{"id":"r9","name":"Other","status":"ready","createdAt":9}}"#;
-        m.apply(Msg::Event(0, serde_json::from_str(other).unwrap()));
+        m.apply(Msg::Event(serde_json::from_str(other).unwrap()));
         let added = r#"{"_tag":"MessageAdded","message":{"id":"x","roomId":"r9","author":"front_desk","body":"hi","createdAt":10}}"#;
-        m.apply(Msg::Event(0, serde_json::from_str(added).unwrap()));
+        m.apply(Msg::Event(serde_json::from_str(added).unwrap()));
         let r9: RoomId = serde_json::from_str("\"r9\"").unwrap();
         assert!(m.unread.contains(&r9));
         m.intent(Intent::SelectRoom(r9.clone()));
@@ -2054,10 +2002,7 @@ mod tests {
         )
         .unwrap();
         receipt.request_id = Some(s.request_id.clone());
-        m.apply(Msg::Event(
-            0,
-            ServerEvent::MessageAdded { message: receipt },
-        ));
+        m.apply(Msg::Event(ServerEvent::MessageAdded { message: receipt }));
         m.apply(Msg::Sent(
             s.request_id.clone(),
             Err(ApiError::Rejected(400)),
@@ -2100,15 +2045,15 @@ mod tests {
     #[test]
     fn only_the_current_room_proposal_can_be_accepted_once() {
         let mut model = Model::default();
-        model.apply(Msg::Event(0, event(
-            r#"{"_tag":"Connected","rooms":[{"id":"r1","name":"New room","status":"ready","createdAt":1}]}"#,
+        model.apply(Msg::Event(event(
+            r#"{"_tag":"Connected","rooms":[{"id":"r1","name":"New room","onboarding":true,"status":"ready","createdAt":1}]}"#,
         )));
         let room = model.selected.clone().unwrap();
         model.apply(Msg::ThreadLoaded(room.clone(), Ok(Vec::new())));
-        model.apply(Msg::Event(0, event(r#"{"_tag":"MessageAdded","message":{"id":"m1","roomId":"r1","author":"front_desk","body":"Describe it","setup":"purpose","createdAt":2}}"#)));
+        model.apply(Msg::Event(event(r#"{"_tag":"MessageAdded","message":{"id":"m1","roomId":"r1","author":"front_desk","body":"Describe it","setup":"purpose","createdAt":2}}"#)));
         let initial = model.last_message(&room).unwrap().id.clone();
         assert!(model.room_proposal(&initial).is_none());
-        model.apply(Msg::Event(0, event(r#"{"_tag":"MessageAdded","message":{"id":"m2","roomId":"r1","author":"front_desk","body":"Suggestion","setup":{"name":"Garden","purpose":"Plan planting"},"createdAt":3}}"#)));
+        model.apply(Msg::Event(event(r#"{"_tag":"MessageAdded","message":{"id":"m2","roomId":"r1","author":"front_desk","body":"Suggestion","setup":{"name":"Garden","purpose":"Plan planting"},"createdAt":3}}"#)));
         let id = model.last_message(&room).unwrap().id.clone();
         assert_eq!(
             model.room_proposal(&id),
@@ -2120,14 +2065,55 @@ mod tests {
             matches!(model.intent(accept.clone()).as_slice(), [Cmd::Send(r,s)] if r == &room && s.body == "Yes" && s.references.reply_to.as_ref() == Some(&id))
         );
         assert!(model.intent(accept).is_empty());
-        model.apply(Msg::Event(0, event(r#"{"_tag":"RoomUpdated","room":{"id":"r1","name":"Garden","purpose":"Plan planting","status":"ready","createdAt":1}}"#)));
+        model.apply(Msg::Event(event(r#"{"_tag":"RoomUpdated","room":{"id":"r1","name":"Garden","purpose":"Plan planting","status":"ready","createdAt":1}}"#)));
         assert_eq!(model.selected_room().unwrap().name, "Garden");
+    }
+
+    #[test]
+    fn optimistic_send_survives_refresh_and_acknowledges_once() {
+        let mut m = online();
+        let room = m.selected.clone().unwrap();
+        m.apply(Msg::ThreadLoaded(room.clone(), Ok(vec![])));
+        let cmds = m.intent(Intent::Send("hi".into()));
+        let [Cmd::Send(_, submission)] = cmds.as_slice() else {
+            panic!()
+        };
+        let mut row = m.last_message(&room).unwrap().clone();
+        assert_eq!(row.body, "hi");
+        assert_eq!(m.reply_state(), ReplyState::Pending);
+        assert!(
+            m.apply(Msg::Event(ServerEvent::Connected {
+                rooms: m.rooms.clone()
+            }))
+            .is_empty()
+        );
+        let mut rooms = m.rooms.clone();
+        rooms[0].last_reply = Some("turn".into());
+        assert!(
+            m.apply(Msg::Event(ServerEvent::Connected { rooms }))
+                .contains(&Cmd::LoadThread(room.clone()))
+        );
+        assert_eq!(m.last_message(&room), Some(&row));
+        row.id = MessageId("confirmed".into());
+        m.apply(Msg::ThreadLoaded(room.clone(), Ok(vec![row.clone()])));
+        m.apply(Msg::Sent(submission.request_id.clone(), Ok(row.clone())));
+        assert!(matches!(m.selected_thread(),Some(Thread::Ready(rows)) if rows==&[row]));
+        let cmds = m.intent(Intent::Send("retry".into()));
+        let [Cmd::Send(_, submission)] = cmds.as_slice() else {
+            panic!()
+        };
+        m.apply(Msg::Sent(
+            submission.request_id.clone(),
+            Err(ApiError::Rejected(400)),
+        ));
+        assert_eq!(m.failed.len(), 1);
+        assert_eq!(m.last_message(&room).unwrap().body, "hi");
     }
 
     #[test]
     fn connect_select_send_and_dedupe_round_trip() {
         let mut model = Model::default();
-        let cmds = model.apply(Msg::Event(0, event(
+        let cmds = model.apply(Msg::Event(event(
             r#"{"_tag":"Connected","rooms":[{"id":"r1","name":"Travel","status":"ready","createdAt":1}]}"#,
         )));
         assert_eq!(model.connection, ConnectionState::Online);
@@ -2135,7 +2121,6 @@ mod tests {
         assert_eq!(
             cmds,
             vec![
-                Cmd::LoadAiSettings,
                 Cmd::LoadThread(room.clone()),
                 Cmd::LoadSubagents(room.clone()),
             ]
@@ -2145,18 +2130,17 @@ mod tests {
         );
         model.apply(Msg::ThreadLoaded(room.clone(), Ok(Vec::new())));
         let added = r#"{"_tag":"MessageAdded","message":{"id":"m1","roomId":"r1","author":"you","body":"hi","createdAt":2}}"#;
-        model.apply(Msg::Event(0, event(added)));
-        model.apply(Msg::Event(0, event(added)));
-        model.apply(Msg::Event(
-            0,
-            event(r#"{"_tag":"RoomStatusChanged","roomId":"r1","status":"working"}"#),
-        ));
+        model.apply(Msg::Event(event(added)));
+        model.apply(Msg::Event(event(added)));
+        model.apply(Msg::Event(event(
+            r#"{"_tag":"RoomStatusChanged","roomId":"r1","status":"working"}"#,
+        )));
         assert!(
             matches!(model.selected_thread(), Some(Thread::Ready(messages)) if messages.len() == 1)
         );
         assert!(
-            !model.intent(Intent::Send("again".into())).is_empty(),
-            "busy room accepts sending"
+            model.intent(Intent::Send("again".into())).is_empty(),
+            "busy room preserves the next draft"
         );
 
         assert!(model.intent(Intent::OpenSettings).is_empty() && model.page == Page::Settings);
@@ -2188,7 +2172,7 @@ mod tests {
             "a room without a purpose still reads"
         );
 
-        model.apply(Msg::StreamDown(0, ApiError::Unreachable("down".into())));
+        model.apply(Msg::StreamDown(ApiError::Unreachable("down".into())));
         assert!(matches!(model.connection, ConnectionState::Offline { .. }));
         model.intent(Intent::OpenNewRoom);
         assert!(
@@ -2212,8 +2196,9 @@ mod tests {
             "clicking new room twice while saving sends nothing more"
         );
 
-        let garden =
-            room(r#"{"id":"r2","name":"New room","purpose":"","status":"ready","createdAt":3}"#);
+        let garden = room(
+            r#"{"id":"r2","name":"New room","onboarding":true,"purpose":"","status":"ready","createdAt":3}"#,
+        );
         assert_eq!(
             model.apply(Msg::RoomCreated(Ok(garden.clone()))),
             vec![
@@ -2327,7 +2312,7 @@ mod tests {
     #[test]
     fn offline_blocks_creating_a_new_room() {
         let mut model = online();
-        model.apply(Msg::StreamDown(0, ApiError::Unreachable("down".into())));
+        model.apply(Msg::StreamDown(ApiError::Unreachable("down".into())));
 
         assert!(model.intent(Intent::OpenNewRoom).is_empty());
         assert_eq!(model.new_room, NewRoom::Closed);
@@ -2434,7 +2419,7 @@ mod room_tests {
     /// Rooms "a" (created 1) and "b" (created 2), with "a" selected.
     fn two_rooms() -> Model {
         let mut model = Model::default();
-        model.apply(Msg::Event(0, event(
+        model.apply(Msg::Event(event(
             r#"{"_tag":"Connected","rooms":[{"id":"a","name":"Alpha","status":"ready","createdAt":1},{"id":"b","name":"Beta","status":"ready","createdAt":2}]}"#,
         )));
         model
@@ -2486,16 +2471,28 @@ mod room_tests {
     }
 
     #[test]
+    fn task_subscription_follows_selection_even_for_cached_threads() {
+        let mut model = two_rooms();
+        for room in ["b", "a", "b"] {
+            let cmds = model.intent(Intent::SelectRoom(id(room)));
+            assert!(cmds.contains(&Cmd::LoadSubagents(id(room))));
+            let mut rooms = model.rooms.clone();
+            for row in &mut rooms {
+                row.status = RoomStatus::Working;
+            }
+            let update = model.apply(Msg::Event(ServerEvent::Connected { rooms }));
+            assert!(!update.contains(&Cmd::LoadSubagents(id(room))));
+        }
+    }
+
+    #[test]
     fn reconnect_recovers_missed_tasks_even_after_a_live_update_in_another_room() {
         let mut model = two_rooms();
         model.intent(Intent::SetRightPanelTab(RightPanelTab::Widgets));
-        model.apply(Msg::StreamDown(0, ApiError::Unreachable("offline".into())));
-        let cmds = model.apply(Msg::Event(
-            0,
-            ServerEvent::Connected {
-                rooms: model.rooms.clone(),
-            },
-        ));
+        model.apply(Msg::StreamDown(ApiError::Unreachable("offline".into())));
+        let cmds = model.apply(Msg::Event(ServerEvent::Connected {
+            rooms: model.rooms.clone(),
+        }));
         assert!(cmds.contains(&Cmd::LoadSubagents(id("a"))));
         let task = |name: &str, status: &str| -> Subagent {
             serde_json::from_value(serde_json::json!({
@@ -2505,12 +2502,9 @@ mod room_tests {
             .unwrap()
         };
         let live = task("one", "done");
-        model.apply(Msg::Event(
-            0,
-            ServerEvent::SubagentUpdated {
-                subagent: live.clone(),
-            },
-        ));
+        model.apply(Msg::Event(ServerEvent::SubagentUpdated {
+            subagent: live.clone(),
+        }));
         let select = model.intent(Intent::SelectRoom(id("b")));
         assert!(select.contains(&Cmd::LoadSubagents(id("b"))));
         model.apply(Msg::SubagentsLoaded(
@@ -2602,13 +2596,13 @@ mod room_tests {
             "pinned rooms come first"
         );
 
-        model.apply(Msg::Event(0, event(
+        model.apply(Msg::Event(event(
             r#"{"_tag":"RoomUpdated","room":{"id":"b","name":"Beta","status":"ready","createdAt":2,"pinned":false}}"#,
         )));
         assert!(!is_pinned(&model, "b"), "an unpin event unpins the room");
         assert_eq!(ordered_ids(&model), vec!["a", "b"]);
 
-        model.apply(Msg::Event(0, event(
+        model.apply(Msg::Event(event(
             r#"{"_tag":"RoomUpdated","room":{"id":"zz","name":"Ghost","status":"ready","createdAt":9,"pinned":true}}"#,
         )));
         assert_eq!(
@@ -2630,10 +2624,7 @@ mod room_tests {
     #[test]
     fn a_late_pin_result_cannot_bring_back_a_deleted_room() {
         let mut model = two_rooms();
-        model.apply(Msg::Event(
-            0,
-            event(r#"{"_tag":"RoomDeleted","roomId":"b"}"#),
-        ));
+        model.apply(Msg::Event(event(r#"{"_tag":"RoomDeleted","roomId":"b"}"#)));
         assert!(
             model
                 .apply(Msg::RoomPinned(Ok(room(
@@ -2657,7 +2648,7 @@ mod room_tests {
         let cmds = model.apply(Msg::RoomDeleted(id("b"), Ok(())));
         assert_eq!(room_ids(&model), vec!["a"]);
         assert_eq!(model.selected, Some(id("a")));
-        assert!(cmds.is_empty(), "a's thread is already loading");
+        assert_eq!(cmds, vec![Cmd::LoadSubagents(id("a"))]);
         assert!(model.threads.contains_key(&id("a")));
         assert!(
             !model.threads.contains_key(&id("b")),
@@ -2668,15 +2659,12 @@ mod room_tests {
     #[test]
     fn reselection_follows_pinned_order_and_loads_the_thread() {
         let mut model = two_rooms();
-        model.apply(Msg::Event(0, event(
+        model.apply(Msg::Event(event(
             r#"{"_tag":"RoomCreated","room":{"id":"c","name":"Gamma","status":"ready","createdAt":3,"pinned":true}}"#,
         )));
         model.intent(Intent::SelectRoom(id("b")));
 
-        let cmds = model.apply(Msg::Event(
-            0,
-            event(r#"{"_tag":"RoomDeleted","roomId":"b"}"#),
-        ));
+        let cmds = model.apply(Msg::Event(event(r#"{"_tag":"RoomDeleted","roomId":"b"}"#)));
         assert_eq!(model.selected, Some(id("c")), "the pinned room comes first");
         assert_eq!(
             cmds,
@@ -2697,10 +2685,7 @@ mod room_tests {
     fn deleting_the_last_room_leaves_nothing_selected() {
         let mut model = two_rooms();
         model.apply(Msg::RoomDeleted(id("b"), Ok(())));
-        model.apply(Msg::Event(
-            0,
-            event(r#"{"_tag":"RoomDeleted","roomId":"a"}"#),
-        ));
+        model.apply(Msg::Event(event(r#"{"_tag":"RoomDeleted","roomId":"a"}"#)));
         assert!(model.rooms.is_empty());
         assert_eq!(model.selected, None);
         assert!(model.threads.is_empty());
@@ -2748,10 +2733,7 @@ mod room_tests {
     fn a_delete_from_the_server_closes_a_dialog_for_that_room() {
         let mut model = two_rooms();
         model.intent(Intent::AskDeleteRoom(id("b")));
-        model.apply(Msg::Event(
-            0,
-            event(r#"{"_tag":"RoomDeleted","roomId":"b"}"#),
-        ));
+        model.apply(Msg::Event(event(r#"{"_tag":"RoomDeleted","roomId":"b"}"#)));
         assert_eq!(model.confirm_delete, None);
         assert!(model.intent(Intent::ConfirmDeleteRoom).is_empty());
     }
@@ -2762,7 +2744,7 @@ mod room_tests {
         model.intent(Intent::AskDeleteRoom(id("b")));
         model.intent(Intent::OpenRoomMenu(id("a"), 1.0, 2.0));
 
-        model.apply(Msg::Event(0, event(
+        model.apply(Msg::Event(event(
             r#"{"_tag":"Connected","rooms":[{"id":"a","name":"Alpha","status":"ready","createdAt":1}]}"#,
         )));
         assert_eq!(model.confirm_delete, None, "the dialog's room is gone");
@@ -2776,7 +2758,7 @@ mod room_tests {
     #[test]
     fn offline_blocks_pin_and_delete() {
         let mut model = two_rooms();
-        model.apply(Msg::StreamDown(0, ApiError::Unreachable("down".into())));
+        model.apply(Msg::StreamDown(ApiError::Unreachable("down".into())));
 
         assert!(model.intent(Intent::PinRoom(id("a"), true)).is_empty());
         assert!(!is_pinned(&model, "a"));
@@ -2794,10 +2776,10 @@ mod room_tests {
     #[test]
     fn ordered_rooms_puts_pinned_first_then_by_creation() {
         let mut model = two_rooms();
-        model.apply(Msg::Event(0, event(
+        model.apply(Msg::Event(event(
             r#"{"_tag":"RoomCreated","room":{"id":"c","name":"Gamma","status":"ready","createdAt":0}}"#,
         )));
-        model.apply(Msg::Event(0, event(
+        model.apply(Msg::Event(event(
             r#"{"_tag":"RoomUpdated","room":{"id":"b","name":"Beta","status":"ready","createdAt":2,"pinned":true}}"#,
         )));
         assert_eq!(ordered_ids(&model), vec!["b", "c", "a"]);
@@ -2815,8 +2797,7 @@ mod layout_tests {
     /// Rooms "a" and "b", online, with "a" selected.
     fn online() -> Model {
         let mut model = Model::default();
-        model.apply(Msg::Event(0,
-            serde_json::from_str(
+        model.apply(Msg::Event(serde_json::from_str(
                 r#"{"_tag":"Connected","rooms":[{"id":"a","name":"Alpha","status":"ready","createdAt":1},{"id":"b","name":"Beta","status":"ready","createdAt":2}]}"#,
             )
             .expect("server event json"),
@@ -2905,8 +2886,7 @@ mod layout_tests {
     fn a_server_selection_on_connect_does_not_change_the_screen() {
         let mut model = Model::default();
         model.intent(Intent::ShowRooms);
-        model.apply(Msg::Event(0,
-            serde_json::from_str(
+        model.apply(Msg::Event(serde_json::from_str(
                 r#"{"_tag":"Connected","rooms":[{"id":"a","name":"Alpha","status":"ready","createdAt":1}]}"#,
             )
             .expect("server event json"),
@@ -2927,15 +2907,6 @@ mod cloud_tests {
         }
     }
 
-    fn computer(id: &str, online: bool) -> Computer {
-        Computer {
-            id: id.to_owned(),
-            name: format!("Desk {id}"),
-            online,
-            active_tasks: 0,
-        }
-    }
-
     fn configured() -> Model {
         let mut model = Model::default();
         model.set_cloud_configured(true);
@@ -2945,18 +2916,7 @@ mod cloud_tests {
     fn signed_in() -> Model {
         let mut model = configured();
         model.apply(Msg::Cloud(CloudMsg::SignedIn(session("a@example.com"))));
-        model.apply(Msg::Cloud(CloudMsg::Computers(vec![
-            computer("n1", true),
-            computer("n2", false),
-        ])));
         model
-    }
-
-    fn link() -> Link {
-        Link {
-            base: "https://tunnel.example".to_owned(),
-            token: "connect-1".to_owned(),
-        }
     }
 
     #[test]
@@ -3103,140 +3063,6 @@ mod cloud_tests {
     }
 
     #[test]
-    fn computer_lists_are_kept_only_while_signed_in() {
-        let mut model = configured();
-        model.apply(Msg::Cloud(CloudMsg::Computers(vec![computer("n1", true)])));
-        assert!(
-            model.computers.is_empty(),
-            "a late list after sign-out is dropped"
-        );
-
-        let model = signed_in();
-        assert_eq!(model.computers.len(), 2);
-    }
-
-    #[test]
-    fn switching_to_an_online_computer_connects_and_then_points_the_window_there() {
-        let mut model = signed_in();
-        assert!(
-            model
-                .intent(Intent::SwitchTarget(Target::Remote {
-                    node_id: "n2".into()
-                }))
-                .is_empty(),
-            "an offline computer cannot be opened"
-        );
-        assert_eq!(
-            model.intent(Intent::SwitchTarget(Target::Remote {
-                node_id: "n1".into()
-            })),
-            vec![Cmd::Cloud(CloudCmd::ConnectTo("n1".into()))]
-        );
-        assert_eq!(
-            model.target,
-            Target::ThisComputer,
-            "the switch waits for the link"
-        );
-
-        assert_eq!(
-            model.apply(Msg::Cloud(CloudMsg::Connected {
-                node_id: "n1".into(),
-                link: link(),
-            })),
-            vec![
-                Cmd::Reconnect(1, Some(link())),
-                Cmd::Cloud(CloudCmd::KeepFresh(Some(("n1".into(), 1)))),
-            ]
-        );
-        assert_eq!(
-            model.target,
-            Target::Remote {
-                node_id: "n1".into()
-            }
-        );
-        assert!(model.rooms.is_empty(), "this computer's rooms are dropped");
-        assert_eq!(model.connection, ConnectionState::Connecting { attempt: 1 });
-
-        assert_eq!(
-            model.intent(Intent::SwitchTarget(Target::ThisComputer)),
-            vec![
-                Cmd::Reconnect(2, None),
-                Cmd::Cloud(CloudCmd::KeepFresh(None)),
-            ]
-        );
-        assert_eq!(model.target, Target::ThisComputer);
-    }
-
-    /// A stream from the computer left behind must not touch what the window shows now.
-    #[test]
-    fn events_from_a_connection_left_behind_are_ignored_after_a_switch() {
-        let mut model = signed_in();
-        let before = model.generation;
-        model.apply(Msg::Cloud(CloudMsg::Connected {
-            node_id: "n1".into(),
-            link: link(),
-        }));
-        let after = model.generation;
-        assert_ne!(before, after, "a switch starts a new generation");
-
-        let room = serde_json::from_str::<ServerEvent>(
-            r#"{"_tag":"Connected","rooms":[{"id":"r1","name":"Travel","status":"ready","createdAt":1}]}"#,
-        )
-        .expect("a room event");
-        assert!(model.apply(Msg::Event(before, room.clone())).is_empty());
-        assert!(model.rooms.is_empty(), "the old stream's room is dropped");
-        assert!(
-            model
-                .apply(Msg::StreamDown(
-                    before,
-                    ApiError::Unreachable("down".into())
-                ))
-                .is_empty()
-        );
-        assert_eq!(
-            model.connection,
-            ConnectionState::Connecting { attempt: 1 },
-            "the old stream's drop does not mark the new computer offline"
-        );
-
-        model.apply(Msg::Reconnecting {
-            generation: before,
-            attempt: 7,
-        });
-        assert_eq!(model.connection, ConnectionState::Connecting { attempt: 1 });
-
-        model.apply(Msg::Event(after, room));
-        assert_eq!(model.rooms.len(), 1, "the new stream's room is shown");
-    }
-
-    /// A slow reply from the computer left behind must not land in the new computer's rooms.
-    #[test]
-    fn http_replies_from_a_connection_left_behind_are_ignored_after_a_switch() {
-        let mut model = signed_in();
-        let before = model.generation;
-        model.apply(Msg::Cloud(CloudMsg::Connected {
-            node_id: "n1".into(),
-            link: link(),
-        }));
-        let after = model.generation;
-        let loaded = || {
-            Box::new(Msg::ThreadLoaded(
-                serde_json::from_str("\"g\"").expect("room id"),
-                Ok(Vec::new()),
-            ))
-        };
-
-        assert!(model.apply(Msg::Reply(before, loaded())).is_empty());
-        assert!(
-            model.threads.is_empty(),
-            "the old computer's reply is dropped"
-        );
-
-        model.apply(Msg::Reply(after, loaded()));
-        assert_eq!(model.threads.len(), 1, "the new computer's reply is shown");
-    }
-
-    #[test]
     fn a_renewed_token_is_saved_and_a_failed_renewal_signs_out_with_a_notice() {
         let mut model = signed_in();
         assert_eq!(
@@ -3248,23 +3074,12 @@ mod cloud_tests {
         );
         assert!(matches!(model.cloud, CloudState::SignedIn { .. }));
 
-        model.apply(Msg::Cloud(CloudMsg::Connected {
-            node_id: "n1".into(),
-            link: link(),
-        }));
         let cmds = model.apply(Msg::Cloud(CloudMsg::SessionExpired));
         assert_eq!(
             cmds,
-            vec![
-                Cmd::Cloud(CloudCmd::SignOut),
-                Cmd::SaveSession(None),
-                Cmd::Reconnect(2, None),
-                Cmd::Cloud(CloudCmd::KeepFresh(None)),
-            ]
+            vec![Cmd::Cloud(CloudCmd::SignOut), Cmd::SaveSession(None),]
         );
         assert_eq!(model.cloud, CloudState::SignedOut);
-        assert_eq!(model.target, Target::ThisComputer);
-        assert!(model.computers.is_empty());
         assert!(model.notice.is_some(), "the user is told why");
 
         assert!(
@@ -3281,112 +3096,55 @@ mod cloud_tests {
     }
 
     #[test]
-    fn signing_out_while_on_a_remote_computer_goes_back_to_this_one() {
+    fn profile_changes_only_when_confirmed_and_clearing_syncs() {
         let mut model = signed_in();
-        model.apply(Msg::Cloud(CloudMsg::Connected {
-            node_id: "n1".into(),
-            link: link(),
-        }));
-        let cmds = model.intent(Intent::SignOut);
-        assert_eq!(
-            cmds,
-            vec![
-                Cmd::Cloud(CloudCmd::SignOut),
-                Cmd::SaveSession(None),
-                Cmd::Reconnect(2, None),
-                Cmd::Cloud(CloudCmd::KeepFresh(None)),
-            ]
-        );
-        assert_eq!(model.cloud, CloudState::SignedOut);
-        assert_eq!(model.target, Target::ThisComputer);
-        assert!(model.computers.is_empty());
-        assert!(
-            model.intent(Intent::SignOut).is_empty(),
-            "signing out twice does nothing"
-        );
-    }
-
-    #[test]
-    fn a_renewed_link_for_the_computer_on_screen_relinks_and_changes_nothing_else() {
-        let mut model = signed_in();
-        model.apply(Msg::Cloud(CloudMsg::Connected {
-            node_id: "n1".into(),
-            link: link(),
-        }));
-        model.apply(Msg::Event(
-            model.generation,
-            serde_json::from_str::<ServerEvent>(
-                r#"{"_tag":"Connected","rooms":[{"id":"r1","name":"Travel","status":"ready","createdAt":1}]}"#,
-            )
-            .expect("a room event"),
-        ));
-        let (rooms, selected, generation) = (
-            model.rooms.clone(),
-            model.selected.clone(),
-            model.generation,
-        );
-
-        let renewed = Link {
-            base: "https://tunnel.example".to_owned(),
-            token: "connect-2".to_owned(),
+        let profile = Profile {
+            name: "Sam".into(),
+            avatar_url: "https://example.com/avatar".into(),
         };
-        assert_eq!(
-            model.apply(Msg::Cloud(CloudMsg::Refreshed {
-                generation,
-                link: renewed.clone(),
-            })),
-            vec![Cmd::Relink(renewed)]
-        );
-        assert_eq!(model.rooms, rooms);
-        assert_eq!(model.selected, selected);
-        assert_eq!(model.generation, generation);
+        model.intent(Intent::SaveProfile {
+            name: profile.name.clone(),
+            avatar_url: profile.avatar_url.clone(),
+        });
+        assert_eq!(model.profile, Profile::default());
+        model.apply(Msg::Cloud(CloudMsg::Profile(profile.clone())));
+        assert_eq!(model.profile, profile);
+        model.apply(Msg::Cloud(CloudMsg::Profile(Profile::default())));
+        assert_eq!(model.profile, Profile::default());
+        model.apply(Msg::Cloud(CloudMsg::Profile(profile.clone())));
+        model.intent(Intent::SignOut);
+        model.apply(Msg::Cloud(CloudMsg::Profile(profile)));
+        assert_eq!(model.profile, Profile::default());
     }
 
     #[test]
-    fn a_renewed_link_for_a_computer_left_behind_is_ignored() {
+    fn sign_out_drops_rooms_and_ignores_late_snapshots() {
         let mut model = signed_in();
-        model.apply(Msg::Cloud(CloudMsg::Connected {
-            node_id: "n1".into(),
-            link: link(),
-        }));
-        let first = model.generation;
-        model.apply(Msg::Cloud(CloudMsg::Connected {
-            node_id: "n2".into(),
-            link: link(),
-        }));
-        assert!(
-            model
-                .apply(Msg::Cloud(CloudMsg::Refreshed {
-                    generation: first,
-                    link: link(),
-                }))
-                .is_empty(),
-            "a computer switched away from cannot be relinked"
-        );
-
-        model.intent(Intent::SwitchTarget(Target::ThisComputer));
-        assert!(
-            model
-                .apply(Msg::Cloud(CloudMsg::Refreshed {
-                    generation: model.generation,
-                    link: link(),
-                }))
-                .is_empty(),
-            "a renewal while this computer is on screen does nothing"
-        );
-        assert_eq!(model.target, Target::ThisComputer);
+        let snapshot = Msg::Cloud(CloudMsg::Workspace(Box::new(Msg::Event(
+            ServerEvent::Connected {
+                rooms: vec![
+                    serde_json::from_str(
+                        r#"{"id":"x","name":"Private","status":"ready","createdAt":1}"#,
+                    )
+                    .unwrap(),
+                ],
+            },
+        ))));
+        model.apply(snapshot.clone());
+        assert_eq!(model.rooms.len(), 1);
+        model.intent(Intent::SignOut);
+        model.apply(snapshot);
+        assert!(model.rooms.is_empty());
+        assert!(model.selected.is_none());
     }
 
     #[test]
     fn problems_show_as_notices_and_the_account_page_opens_and_closes() {
         let mut model = configured();
         model.apply(Msg::Cloud(CloudMsg::Problem(
-            "Couldn't load your computers.".into(),
+            "Couldn't load your rooms.".into(),
         )));
-        assert_eq!(
-            model.notice.as_deref(),
-            Some("Couldn't load your computers.")
-        );
+        assert_eq!(model.notice.as_deref(), Some("Couldn't load your rooms."));
 
         model.intent(Intent::OpenAccount);
         assert_eq!(model.page, Page::Account);

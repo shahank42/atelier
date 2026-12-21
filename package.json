@@ -6,25 +6,24 @@
     "packages/*"
   ],
   "devDependencies": {
-    "@anomaly/tear": "^0.3.1",
-    "@effect/tsgo": "0.78.0",
     "@types/bun": "1.4.5",
     "oxlint": "1.98.0",
     "typescript": "7.0.2"
   },
   "scripts": {
-    "dev": "bash scripts/dev.sh",
-    "dev:server": "bun packages/server/src/main.ts",
-    "dev:desktop": "cd client && ATELIER_CLOUD_URL=\"${ATELIER_CLOUD_URL:-$CONVEX_URL}\" cargo run -p atelier-desktop",
-    "typecheck": "effect-tsgo tsc -p tsconfig.json",
+    "release": "gh workflow run release.yml --ref main",
+    "dev": "bun --env-file=client/dev.env --env-file=packages/convex/.env.local run dev:desktop",
+    "dev:desktop": "cd client && cargo run -p atelier-desktop --",
+    "typecheck": "bun run --cwd packages/convex typecheck",
     "lint": "oxlint --deny-warnings",
     "clippy": "cd client && cargo clippy --workspace --all-targets -- -D warnings",
     "fmt:check": "cd client && cargo fmt --all --check",
-    "test:server": "bun test packages/server",
+    "test:convex": "bun run --cwd packages/convex test",
     "test:client": "cd client && cargo test -p client-core",
     "e2e:desktop": "bun scripts/e2e-desktop.ts",
-    "ready": "bun run typecheck && bun run lint && bun run clippy && bun run fmt:check && bun run test:server && bun run test:tear && bun run test:client && bun run e2e:desktop",
-    "test:tear": "cd packages/server && tear test --runs 200",
-    "android": "bash scripts/android.sh"
+    "ready": "bun run typecheck && bun run lint && bun run clippy && bun run fmt:check && bun run test:convex && bun run test:client && bun run e2e:desktop",
+    "android": "bun --env-file=client/dev.env --env-file=packages/convex/.env.local run android:build",
+    "android:build": "bash scripts/android.sh",
+    "e2e:development": "bun --env-file=packages/convex/.env.local scripts/e2e-desktop.ts --development"
   }
 }

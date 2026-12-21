@@ -1,22 +1,6 @@
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { ConvexError, v } from "convex/values";
 import { mutation, query } from "./_generated/server";
-import { nodeBySecret, nodeCredential } from "./nodes";
-
-// Only a linked server sends; the note goes to whoever owns it.
-export const send = mutation({
-  args: { ...nodeCredential, title: v.string(), body: v.string() },
-  handler: async (ctx, { nodeId, nodeSecret, title, body }) => {
-    const { userId } = await nodeBySecret(ctx, nodeId, nodeSecret);
-    await ctx.db.insert("notifications", {
-      userId,
-      fromNodeId: nodeId,
-      title,
-      body,
-      createdAt: Date.now(),
-    });
-  },
-});
 
 export const list = query({
   args: {},

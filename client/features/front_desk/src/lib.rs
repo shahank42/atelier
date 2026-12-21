@@ -339,23 +339,21 @@ fn message_row<H: Host>(
     }
     let links = linked
         .into_iter()
-        .map(|task| {
+        .filter_map(|task| {
             let key = format!("reference-{id}-{}", task.as_str());
-            match m.selected_subagents().iter().find(|a| &a.id == task) {
-                Some(a) => handoff_link::<H>(
-                    t,
-                    key,
-                    &a.name,
-                    Signal::of(a.status),
-                    if a.summary.is_empty() {
-                        a.status.label()
-                    } else {
-                        &a.summary
-                    },
-                    Intent::TargetTask(a.id.clone()),
-                ),
-                None => body(t, "Task unavailable", Tone::Faint).key(key),
-            }
+            let a = m.selected_subagents().iter().find(|a| &a.id == task)?;
+            Some(handoff_link::<H>(
+                t,
+                key,
+                &a.name,
+                Signal::of(a.status),
+                if a.summary.is_empty() {
+                    a.status.label()
+                } else {
+                    &a.summary
+                },
+                Intent::TargetTask(a.id.clone()),
+            ))
         })
         .collect();
     item.child(handoffs(t, links))
@@ -610,17 +608,34 @@ fn tail_row<H: Host>(t: &Theme, m: &Model, index: usize, avatar: Option<&rune::P
         }
         return item.child(el().w_full().px(ui::chat::inset(t)).child(block));
     }
-    let detail = match m.active_subagent_count() {
-        0 => String::new(),
-        1 => "Working with 1 helper…".to_owned(),
-        n => format!("Working with {n} helpers…"),
-    };
+    let active: Vec<_> = m
+        .selected_subagents()
+        .iter()
+        .filter(|task| task.status == client_core::SubagentStatus::Working)
+        .map(|task| {
+            handoff_link::<H>(
+                t,
+                format!("working-{}", task.id.as_str()),
+                &task.name,
+                Signal::of(task.status),
+                &task.task,
+                Intent::TargetTask(task.id.clone()),
+            )
+        })
+        .collect();
+    if !active.is_empty() {
+        return col()
+            .w_full()
+            .min_w(0.0)
+            .child(typing_row(t, room_name, room, "Working…"))
+            .child(handoffs(t, active));
+    }
     let wait_note = match m.reply_state() {
         ReplyState::Slow => Some("Still thinking…"),
         ReplyState::VerySlow => Some("Taking longer than usual"),
         ReplyState::Idle | ReplyState::Pending | ReplyState::Failed => None,
     };
-    typing_row(t, room_name, room, wait_note.unwrap_or(&detail))
+    typing_row(t, room_name, room, wait_note.unwrap_or_default())
 }
 
 pub(crate) fn excerpt(m: &Model, msg: &Message) -> String {

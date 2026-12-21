@@ -4,5 +4,5 @@ client/target/
 *.db-shm
 *.db-wal
 .artifacts/
-.tear-failures/
+.convex/
 .env*

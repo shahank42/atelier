@@ -12,7 +12,7 @@ impl RoomId {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
-pub struct MessageId(String);
+pub struct MessageId(pub(crate) String);
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -60,6 +60,9 @@ pub struct Room {
     pub purpose: String,
     #[serde(default)]
     pub pinned: bool,
+    #[serde(default)]
+    pub onboarding: bool,
+    pub last_reply: Option<String>,
     pub status: RoomStatus,
     pub created_at: i64,
 }
@@ -67,7 +70,7 @@ pub struct Room {
 impl Room {
     /// A room the Front Desk has not named yet (made by New room, before the first answer).
     pub fn unnamed(&self) -> bool {
-        self.purpose.is_empty() && self.name == "New room"
+        self.onboarding
     }
 }
 
@@ -90,6 +93,8 @@ pub enum RoomSetup {
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Message {
+    #[serde(default)]
+    pub failed: bool,
     pub(crate) setup: Option<RoomSetup>,
     pub id: MessageId,
     pub room_id: RoomId,
@@ -143,6 +148,7 @@ pub struct Subagent {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AiSettings {
+    pub provider: String,
     pub model: String,
     pub api_key_configured: bool,
     pub api_key_preview: String,
@@ -179,9 +185,6 @@ pub enum ServerEvent {
     },
     SubagentUpdated {
         subagent: Subagent,
-    },
-    AiSettingsUpdated {
-        settings: AiSettings,
     },
 }
 

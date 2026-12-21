@@ -88,6 +88,12 @@ try {
       tap(0.2, "artifact-done"),
     ]);
     assert(drawer.includes("artifact-editor"));
+    const revealed = capture("password-visible", ["--scene", "error", "--size", "390x844"], [
+      tap(0.2, "password-visibility"),
+    ]);
+    assert(revealed.includes("Hide password") && !revealed.includes("example123"));
+    const offline = capture("offline", ["--scene", "offline", "--size", "390x844"]);
+    assert(offline.includes("Try again") && offline.includes("Offline. Sends"));
     const email = "sam+mobile@example.com";
     const compact = capture(
       "account-keyboard",

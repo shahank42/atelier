@@ -371,6 +371,11 @@ fn tool<H: Host>(
         apply(host.draft(Draft::Artifact));
         save(host);
     });
+    let button = if t.touch() {
+        button.size(36.0, 36.0)
+    } else {
+        button
+    };
     ui::pressed_in(t, button, active)
 }
 
@@ -460,7 +465,11 @@ fn toolbar<H: Host>(t: &Theme, model: &Model, edit: &TextEdit, layer: &mut Vec<E
         ));
     row()
         .key("artifact-toolbar")
-        .px(space::XXL - 3.0)
+        .px(if t.touch() {
+            space::SM
+        } else {
+            space::XXL - 3.0
+        })
         .pb(space::SM)
         .child(ui::toolbar_tray(t, tools))
 }

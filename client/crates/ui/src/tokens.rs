@@ -89,7 +89,7 @@ impl Tokens {
             failed_tile: Color::srgb(0x3A2219),
             done: Color::srgb(0x6FC48D),
             done_tile: Color::srgb(0x1F3326),
-            offline_strip: Color::srgb(0x2A1D17),
+            offline_strip: Color::srgb(0x302715),
             scrim_light: Color::BLACK.alpha(0.45),
             scrim_dark: Color::BLACK.alpha(0.65),
         }
@@ -128,7 +128,7 @@ impl Tokens {
             failed_tile: Color::srgb(0xFCE6DB),
             done: Color::srgb(0x2F8A55),
             done_tile: Color::srgb(0xE0F2E7),
-            offline_strip: Color::srgb(0xFCEDE5),
+            offline_strip: Color::srgb(0xFFF4D6),
             scrim_light: Color::BLACK.alpha(0.12),
             scrim_dark: Color::BLACK.alpha(0.32),
         }

@@ -144,7 +144,9 @@ pub(super) fn workspace(state: &mut State, scene: &str) {
             m.creating_account = scene == "signup";
             m.cloud = match scene {
                 "busy" => CloudState::SigningIn,
-                "error" => CloudState::Error("Check your email and password.".into()),
+                "error" => {
+                    CloudState::Error("Couldn't sign in. Check your email and password.".into())
+                }
                 _ => CloudState::SignedOut,
             };
         }

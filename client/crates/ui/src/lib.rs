@@ -409,7 +409,7 @@ pub fn dropdown<H: Host>(
     choices: Vec<(&'static str, bool, fn(&mut H))>,
     layer: &mut Vec<El>,
 ) -> El {
-    let hit = if t.touch() { size::TOUCH } else { 28.0 };
+    let hit = if t.touch() { 36.0 } else { 28.0 };
     let trigger = row()
         .key(format!("{key}-button"))
         .label(value.to_owned())
@@ -532,7 +532,25 @@ pub fn filled_field<H: Host>(
     let input = TextInput::new(edit);
     let input = match draft {
         Draft::Email => input.input_mode(rune::InputMode::Email),
-        Draft::Password | Draft::AiApiKey => input.secure(),
+        Draft::Password => {
+            let shown = edit.is_revealed();
+            let (icon, label) = if shown {
+                (&icons::EYE_OFF, "Hide password")
+            } else {
+                (&icons::EYE, "Show password")
+            };
+            input.secure().trailing(
+                rune_kit::IconButton::new(icon)
+                    .label(label)
+                    .on_press(|host: &mut H| {
+                        let password = host.draft(Draft::Password);
+                        password.set_revealed(!password.is_revealed());
+                    })
+                    .build(&t.kit)
+                    .key("password-visibility"),
+            )
+        }
+        Draft::AiApiKey => input.secure(),
         _ => input,
     };
     let field = input
@@ -579,7 +597,7 @@ pub fn form_button<H: Host>(
         .radius(12.0)
         .fill(fill)
         .opacity(if enabled || busy { 1.0 } else { 0.5 })
-        .children(busy.then(|| rune_kit::Spinner::new().size(14.0).color(ink).build(&t.kit)))
+        .children(busy.then(|| rail::spinner(t, 14.0, ink)))
         .child(styled(name, font::ROW, ink));
     if enabled {
         button.on_press(move |host: &mut H| host.perform(&action))
@@ -1098,9 +1116,14 @@ pub fn button<H: Host>(
         ButtonKind::Quiet => ButtonVariant::Outline,
         ButtonKind::Danger => ButtonVariant::Danger,
     };
+    let discard = matches!(action, Action::Dispatch(Intent::DiscardArtifact));
+    let danger = t.p.failed;
     let button = Button::new(name)
         .variant(variant)
         .skin_with(move |skin| {
+            if discard {
+                return darker_states(skin.fill(danger).ink(Color::WHITE).ring(None));
+            }
             if kind == ButtonKind::Primary {
                 darker_states(skin)
             } else {
@@ -1625,7 +1648,8 @@ pub fn dialog_sized<H: Host>(
         return;
     }
     let close = spec.close;
-    let dialog = Dialog::new(spec.key, spec.title);
+    let dialog =
+        Dialog::new(spec.key, spec.title).close_button(!matches!(close, Intent::CancelDiscard));
     let dialog = if spec.description.is_empty() {
         dialog
     } else {

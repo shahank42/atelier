@@ -190,3 +190,18 @@ pub static QUOTE: Icon = lucide(
     "atelier-quote",
     stroke!(r#"<path d="M17 6H3M21 12H8M21 18H8M3 12v6"/>"#),
 );
+
+pub static EYE: Icon = lucide(
+    "atelier-eye",
+    stroke!(r#"<path d="M2 12Q12 -4 22 12Q12 28 2 12ZM15 12a3 3 0 1 1-6 0a3 3 0 1 1 6 0"/>"#),
+);
+
+pub static EYE_OFF: Icon = lucide(
+    "atelier-eye-off",
+    stroke!(r#"<path d="M3 3l18 18M9 5Q17 3 22 12l-3 4M5 8l-3 4q5 9 14 6M10 10a3 3 0 0 0 4 4"/>"#),
+);
+
+pub static LOG_OUT: Icon = lucide(
+    "atelier-log-out",
+    stroke!(r#"<path d="M10 3H4v18h6M10 12h12m-5-5 5 5-5 5"/>"#),
+);

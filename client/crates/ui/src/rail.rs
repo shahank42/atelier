@@ -54,7 +54,7 @@ pub fn status_icon(t: &Theme, signal: Signal, side: f32) -> El {
 }
 
 /// A turning arc for work in progress. Reduced motion stops it; e2e pauses it.
-fn spinner(t: &Theme, side: f32, ink: Color) -> El {
+pub(super) fn spinner(t: &Theme, side: f32, ink: Color) -> El {
     el().size(side, side).shrink_by(0.0).child(
         rune_kit::Loader::new()
             .size(side)

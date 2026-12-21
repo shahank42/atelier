@@ -404,12 +404,22 @@ fn cloud_section<H: Host>(t: &Theme, model: &Model) -> El {
     } else {
         button::<H>(t, "cloud-open", label, kind, enabled, open)
     };
-    let row_el = setting_row(t, "Atelier Cloud", detail, control);
+    let row_el = row()
+        .w_full()
+        .gap(space::SM)
+        .center_y()
+        .child(glyph(t, &icons::CLOUD, 18.0, Tone::Faint))
+        .child(
+            setting_row(t, "Atelier Cloud", detail, control)
+                .min_w(0.0)
+                .shrink(),
+        );
     let mut page = col().w_full().gap(space::MD).child(group(t, vec![row_el]));
     if matches!(model.cloud, CloudState::SignedIn { .. }) {
-        let sign_out = row().w_full().child(button::<H>(
+        let sign_out = row().w_full().child(ui::icon_text_button::<H>(
             t,
             "cloud-sign-out",
+            &icons::LOG_OUT,
             "Sign out",
             ButtonKind::Danger,
             true,

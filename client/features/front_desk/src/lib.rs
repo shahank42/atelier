@@ -201,11 +201,12 @@ fn message_row<H: Host>(t: &Theme, m: &Model, messages: &[Message], index: usize
     let id = entry.id.as_str();
     let mut item = message_column(t).key(format!("msg-{id}"));
     if m.is_failed_reply(entry) {
-        let latest = index + 1 == messages.len() && m.can_send();
+        let latest = index + 1 == messages.len();
         return item.child(failed_note::<H>(
             t,
             format!("failed-{id}"),
-            latest.then_some(Intent::ResendLast),
+            latest,
+            m.can_send(),
         ));
     }
     let mine = entry.author == Author::You;

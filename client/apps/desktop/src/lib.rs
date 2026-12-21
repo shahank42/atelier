@@ -321,6 +321,15 @@ impl Host for State {
     }
 
     fn dispatch(&mut self, intent: Intent) -> bool {
+        if matches!(
+            intent,
+            Intent::CloseAccount
+                | Intent::SetCreatingAccount(_)
+                | Intent::SignIn { .. }
+                | Intent::SignUp { .. }
+        ) {
+            self.password.set_revealed(false);
+        }
         let cmds = self.model.intent(intent);
         let issued = !cmds.is_empty();
         self.run(cmds);

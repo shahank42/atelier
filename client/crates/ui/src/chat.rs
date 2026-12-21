@@ -342,8 +342,8 @@ pub fn thinking_row(t: &Theme, status: &str) -> El {
         )
 }
 
-/// In place of a failed reply. `retry` is absent once the conversation has moved on.
-pub fn failed_note<H: Host>(t: &Theme, key: String, retry: Option<Intent>) -> El {
+/// In place of a failed reply. Only the latest reply can be retried.
+pub fn failed_note<H: Host>(t: &Theme, key: String, latest: bool, enabled: bool) -> El {
     let mut note = row()
         .key(key)
         .min_h(36.0)
@@ -360,12 +360,21 @@ pub fn failed_note<H: Host>(t: &Theme, key: String, retry: Option<Intent>) -> El
             font::LABEL,
             t.p.failed,
         ));
-    if let Some(retry) = retry {
-        note = note
-            .child(styled("Try again", font::SECTION, t.p.text))
-            .on_press(move |h: &mut H| {
-                h.dispatch(retry.clone());
-            });
+    if latest {
+        note = note.child(styled(
+            "Try again",
+            font::SECTION,
+            if enabled { t.p.text } else { t.p.faint },
+        ));
+        if enabled {
+            note = note
+                .label("Couldn't finish this reply. Try again")
+                .hover(t.p.selected_strong)
+                .press(t.kit.c.pressed)
+                .on_press(|h: &mut H| {
+                    h.dispatch(Intent::ResendLast);
+                });
+        }
     }
     col().w_full().items_start().child(note)
 }
@@ -548,9 +557,9 @@ pub fn offline_strip<H: Host>(t: &Theme, retry: Option<Intent>) -> El {
         .center_y()
         .radius(18.0)
         .fill(t.p.offline_strip)
-        .child(glyph(t, &icons::WIFI_OFF, 14.0, Tone::Danger))
+        .child(glyph(t, &icons::WIFI_OFF, 14.0, Tone::Working))
         .child(
-            styled("Offline. Sends when you're back.", font::LABEL, t.p.failed)
+            styled("Offline. Sends when you're back.", font::LABEL, t.p.working)
                 .wrap()
                 .grow(1.0)
                 .shrink()

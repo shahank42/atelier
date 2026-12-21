@@ -327,6 +327,10 @@ impl Host for State {
         issued
     }
 
+    fn set_resizing(&mut self, on: bool) {
+        self.model.resizing = on;
+    }
+
     fn mark_copied(&mut self, key: String, until: f64) {
         self.model.copied = Some((key, until));
     }
@@ -359,6 +363,7 @@ fn rail_column(state: &State, t: &Theme, width: f32, layer: &mut Vec<El>) -> El 
     collapsible_rail(
         state.model.rail_open,
         width,
+        state.model.resizing,
         feature_rooms::rail::<State>(t, &state.model, state.user_avatar(), layer),
     )
 }
@@ -369,7 +374,11 @@ fn panel_column(state: &State, t: &Theme, width: f32) -> El {
     col()
         .key("panel-slot")
         .animated_changes()
-        .reflow_motion(ui::RAIL_SPRING)
+        .reflow_motion(if state.model.resizing {
+            rune::Anim::INSTANT
+        } else {
+            ui::RAIL_SPRING.into()
+        })
         .w(width)
         .shrink_by(0.0)
         .h_full()
@@ -454,6 +463,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
             None => {
                 shell = shell.child(animated_main_slot(
                     &t,
+                    state.model.resizing,
                     feature_front_desk::front_desk::<State>(
                         &t,
                         &state.model,

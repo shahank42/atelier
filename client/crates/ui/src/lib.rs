@@ -286,6 +286,7 @@ pub trait Host: 'static {
         tx.wake_at(until);
     }
     fn mark_copied(&mut self, _key: String, _until: f64) {}
+    fn set_resizing(&mut self, _on: bool) {}
     /// Decoded profile picture pixels for the current user, if loaded.
     fn user_avatar(&self) -> Option<&Pixels> {
         None
@@ -645,7 +646,15 @@ pub const TAB_SPRING: Spring = Spring::new(0.22, 0.0);
 
 /// Animated collapsible sidebar slot: smoothly springs between the full sidebar width and the
 /// collapsed icon rail while inner rows grow and shrink fluidly.
-pub fn collapsible_rail(open: bool, width: f32, content: El) -> El {
+fn pane_motion(resizing: bool) -> rune::Anim {
+    if resizing {
+        rune::Anim::INSTANT
+    } else {
+        RAIL_SPRING.into()
+    }
+}
+
+pub fn collapsible_rail(open: bool, width: f32, resizing: bool, content: El) -> El {
     col()
         .key("rail-slot")
         .w(if open { width } else { size::RAIL_COLLAPSED })
@@ -654,7 +663,7 @@ pub fn collapsible_rail(open: bool, width: f32, content: El) -> El {
         .min_h(0.0)
         .clip_x()
         .animated_changes()
-        .frame_motion(RAIL_SPRING)
+        .frame_motion(pane_motion(resizing))
         // Laid out at the full width always, so the slide only clips; text never reflows.
         .child(
             col()
@@ -669,7 +678,7 @@ pub fn collapsible_rail(open: bool, width: f32, content: El) -> El {
 /// Center pane slot beside the collapsible sidebar: draws the panel surface directly on the
 /// animated frame so its background, border, and clip track the exact width between the left rail
 /// and right panel with zero gap or lag at every frame.
-pub fn animated_main_slot(t: &Theme, content: El) -> El {
+pub fn animated_main_slot(t: &Theme, resizing: bool, content: El) -> El {
     panel(
         t,
         col()
@@ -683,7 +692,7 @@ pub fn animated_main_slot(t: &Theme, content: El) -> El {
             .animated_changes()
             // Reflow, not just frame: the chat re-wraps to the width drawn each frame, so it
             // slides with the rail instead of snapping to its final width first.
-            .reflow_motion(RAIL_SPRING)
+            .reflow_motion(pane_motion(resizing))
             .child(content),
     )
 }
@@ -1682,15 +1691,18 @@ pub fn resize_handle<H: Host>(
                 drag.data = width;
             }
             if drag.cancelled() {
+                host.set_resizing(false);
                 return;
             }
             let was_open = host.model().rail_open;
             host.dispatch(to_intent(drag.data + sign * drag.dx));
             // Track the pointer 1:1 while dragging so Markdown reflows in lockstep with the panel;
             // only let RAIL_SPRING run if the drag crossed the auto-collapse/expand threshold.
-            if host.model().rail_open == was_open {
+            let follows = host.model().rail_open == was_open;
+            if follows {
                 tx.instant();
             }
+            host.set_resizing(follows && !matches!(drag.phase, rune::Phase::Up));
             if matches!(drag.phase, rune::Phase::Up) {
                 host.dispatch(Intent::SaveLayout);
             }

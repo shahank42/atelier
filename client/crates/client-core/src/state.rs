@@ -343,6 +343,8 @@ pub enum TaskGroup {
 pub struct Model {
     /// The copy button that just copied, and the app clock time its check mark ends.
     pub copied: Option<(String, f64)>,
+    /// A resize handle is being dragged, so panes follow the pointer with no spring.
+    pub resizing: bool,
     pub connection: ConnectionState,
     pub rooms: Vec<Room>,
     pub selected: Option<RoomId>,
@@ -425,6 +427,7 @@ impl Default for Model {
     fn default() -> Self {
         Self {
             copied: None,
+            resizing: false,
             connection: ConnectionState::Connecting { attempt: 1 },
             rooms: Vec::new(),
             selected: None,

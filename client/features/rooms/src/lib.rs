@@ -189,7 +189,9 @@ pub fn rail<H: Host>(t: &Theme, model: &Model, avatar: Option<&Pixels>, layer: &
         .px(space::XS)
         .child(rail_brand::<H>(t, compact))
         .child(if model.loading() {
-            ui::chat::loading_rows(t).key("rooms-loading").grow(1.0)
+            ui::chat::loading_list(t, "Loading rooms")
+                .key("rooms-loading")
+                .grow(1.0)
         } else {
             room_rows::<H>(t, model, layer, compact)
         })
@@ -211,7 +213,9 @@ pub fn rooms_screen<H: Host>(
         .px(space::SM)
         .child(rail_brand::<H>(t, false))
         .child(if model.loading() {
-            ui::chat::loading_rows(t).key("rooms-loading").grow(1.0)
+            ui::chat::loading_list(t, "Loading rooms")
+                .key("rooms-loading")
+                .grow(1.0)
         } else {
             room_rows::<H>(t, model, layer, false)
         })

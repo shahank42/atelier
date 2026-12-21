@@ -266,7 +266,7 @@ fn updating(model: &Model, id: &str) -> bool {
 
 fn artifact_list<H: Host>(t: &Theme, model: &Model) -> El {
     if model.loading() || matches!(model.selected_thread(), Some(Thread::Loading)) {
-        return ui::chat::loading_rows(t).key("artifacts-loading");
+        return ui::chat::loading_list(t, "Loading documents").key("artifacts-loading");
     }
     let found = artifacts(model);
     if found.is_empty() {

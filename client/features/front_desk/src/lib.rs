@@ -280,7 +280,6 @@ fn message_row<H: Host>(t: &Theme, m: &Model, messages: &[Message], index: usize
             &artifact.title,
             meta,
             edited,
-            m.open_artifact.as_ref() == Some(&artifact.id),
             Intent::OpenArtifact(artifact.id.clone()),
         ));
     }

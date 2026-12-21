@@ -172,7 +172,6 @@ pub fn artifact_card<H: Host>(
     title: &str,
     meta: &str,
     edited: bool,
-    selected: bool,
     open: Intent,
 ) -> El {
     let card = row()
@@ -185,12 +184,9 @@ pub fn artifact_card<H: Host>(
         .center_y()
         .radius(12.0)
         .fill(t.p.card)
-        .box_shadow(crate::hairline(if selected {
-            t.p.accent
-        } else {
-            t.p.field_edge
-        }))
+        .border(1.0, t.p.field_edge)
         .hover(t.p.selected)
+        .hover_border(t.p.accent)
         .focus_ring(2.0, 2.0, t.p.accent)
         .label(format!("Open {title}"))
         .child(
@@ -375,6 +371,38 @@ pub fn failed_note<H: Host>(t: &Theme, key: String, retry: Option<Intent>) -> El
 }
 
 /// Placeholders in the shape of the conversation while a room's messages load.
+/// Placeholders shaped like list rows (a tile and two lines), for rooms and documents.
+pub fn loading_list(t: &Theme, label: &str) -> El {
+    let bar = |w: f32, h: f32| el().w_full().max_w(w).h(h).radius(4.0).fill(t.p.selected);
+    col()
+        .w_full()
+        .gap(space::LG)
+        .px(space::MD)
+        .py(space::MD)
+        .children([120.0, 90.0, 150.0, 105.0].map(|title| {
+            row()
+                .w_full()
+                .gap(space::MD)
+                .center_y()
+                .child(
+                    el().size(40.0, 40.0)
+                        .shrink_by(0.0)
+                        .radius(8.0)
+                        .fill(t.p.selected),
+                )
+                .child(
+                    col()
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .gap(space::SM)
+                        .child(bar(title, 12.0))
+                        .child(bar(title + 50.0, 10.0)),
+                )
+        }))
+        .label(label.to_owned())
+}
+
 pub fn loading_rows(t: &Theme) -> El {
     let bar = |w: f32, h: f32| el().w_full().max_w(w).h(h).radius(6.0).fill(t.p.selected);
     let mut rows = col()
